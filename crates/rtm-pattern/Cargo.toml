@@ -1,0 +1,13 @@
+[package]
+name = "rtm-pattern"
+description = "Pattern matching (including associative-commutative) and rewrite rules."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

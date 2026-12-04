@@ -1,0 +1,17 @@
+[package]
+name = "rt-math"
+description = "Command-line REPL and script runner for RT-Math."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rtm"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

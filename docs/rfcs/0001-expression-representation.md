@@ -1,0 +1,274 @@
+# RFC 0001: Expression representation
+
+- **Status:** Accepted (2026-12-03)
+- **Created:** 2026-12-02
+- **Affects:** `rtm-core`, `rtm-num`
+
+## Summary
+
+Every value in RT-Math is an **expression**: either an atom (symbol, number,
+string) or a *normal expression* `head[arg1, arg2, ...]` whose head is itself
+an expression. This is the Wolfram model. This RFC fixes the in-memory
+representation, symbol handling, attributes, canonical ordering and the number
+tower, because everything else is built on them and they are expensive to
+change later.
+
+## Motivation
+
+Expression representation decides the performance of everything else.
+Symbolic HEP calculations routinely produce sums with 10⁵–10⁸ terms. Equality
+tests, hashing, sorting of commutative arguments and memory overhead per term
+dominate the running time. Getting this wrong is the most common reason
+computer algebra systems become unusable at scale.
+
+## Design
+
+### The expression type
+
+```rust
+pub struct Expr(Arc<Node>);          // cheap clone, shareable across threads
+
+enum Node {
+    Symbol(SymbolId),                // interned, see below
+    Integer(Integer),                // small-int fast path, big-int fallback
+    Rational(Rational),              // always normalized, denominator > 1
+    Real(Real),                      // see "Number tower"
+    String(Arc<str>),
+    Normal { head: Expr, args: Box<[Expr]>, meta: Meta },
+}
+
+struct Meta {
+    hash: u64,                       // structural hash, computed once at construction
+    flags: Flags,                    // e.g. "fully evaluated", "contains patterns", "numeric"
+}
+```
+
+- `Expr` is **immutable**. Transformations build new expressions and share
+  unchanged subtrees.
+- The structural hash is computed at construction, so hashing and the fast
+  path of equality (`hash differs ⇒ not equal`) are O(1).
+- `flags` cache facts the evaluator needs often. In particular, an
+  "evaluated against definitions version N" stamp lets the evaluator skip
+  re-evaluating unchanged subexpressions. Wolfram does the same. The stamp is
+  the only part of a node that changes after construction. It is updated
+  atomically and never affects the expression's value, hash or order.
+  Because definitions are per session (see "Symbols") while nodes are
+  shared, the stamp records **both the session id and the definitions
+  version** *(decided 2026-12-04)*. Any other session treats the node as
+  unstamped, so one session's stamp never makes another skip an evaluation.
+- The `Node` layout stays private. All access goes through methods on `Expr`,
+  so the storage can change later (see Alternatives) without breaking
+  dependents.
+
+### Symbols
+
+- Symbols are interned into a global `SymbolTable` and referenced by a
+  `SymbolId(u32)`. Testing two symbols for equality is an integer comparison
+  (their *order* is by name, see "Canonical order"). The global
+  table holds **only names and ids**, plus a creation flag for temporary
+  symbols (see below) *(decided 2026-12-04)*; nothing in it
+  changes the meaning of a symbol.
+- Every symbol has a **context** (namespace), using Wolfram conventions:
+  ``System` `` for built-ins, ``Global` `` for user code, ``Package`Private` ``
+  for package internals.
+- Symbols have **attributes**, stored as a bitset **per session** in the
+  evaluator (`rtm-eval`), not in the global table. Two sessions in one
+  process (e.g. two notebooks served by one kernel, or tests run in parallel)
+  are therefore independent: `SetAttributes[f, Listable]` in one does not
+  change `f` in the other, yet both can share expressions because ids are
+  global. The initial set mirrors Wolfram's semantics, since users will
+  expect it: `Flat`, `Orderless`, `OneIdentity`,
+  `Listable`, `HoldFirst`, `HoldRest`, `HoldAll`, `HoldAllComplete`,
+  `SequenceHold`, `NumericFunction`, `Protected`, `Locked`, `ReadProtected`,
+  `Constant`, `Temporary`.
+- Definitions (`DownValues`, `UpValues`, `OwnValues`, …) are also stored per
+  session in the evaluator, so the core stays free of evaluation semantics.
+- **Temporary symbols are collected** *(decided 2026-12-04)*. Symbols created
+  by `Module` and similar constructs (`x$123`) carry the `Temporary`
+  attribute and are reference-counted. Once no expression or definition
+  refers to one any more, it is forgotten and its id is reused. Ordinary
+  symbols are never freed. Whether a symbol is temporary is fixed when it is
+  created and stored as a **creation flag in the global table**, next to its
+  name and id; the per-session `Temporary` attribute mirrors that flag, so no
+  session decides for another *(decided 2026-12-04)*.
+
+### Canonical order
+
+A total order on expressions, used to sort arguments of `Orderless` heads
+(`Plus`, `Times`, …) into a canonical form. **RT-Math defines its own order**
+(resolved Q4). It does not try to match Wolfram's `Sort` order. The order is
+**structural** *(decided 2026-12-04)*: it does not compare hashes, so the hash
+function can change without changing any output. **Symbols are ordered by
+their full name** (context and name), never by `SymbolId`, because ids depend
+on the order in which symbols were created *(decided 2026-12-04)*. It is
+designed so that two flat-encoded terms can be compared by their bytes
+(resolved Q5), and it must be:
+
+- **total and deterministic** across runs, platforms and thread counts,
+  because the same input must always print the same output for reproducibility;
+- **stable within a major engine version.** It changes only in a major
+  release, with a release note. Stored results record the order version they
+  were written with and are re-sorted in memory when an engine with another
+  order reads them (RFC 0004, "Large data") *(decided 2026-12-04)*;
+- **documented** in the user docs, since output follows it unless a printer
+  reorders terms for display (see below).
+
+Hashes are still used for the fast path of equality and for hash tables.
+
+The canonical order is **not** the order users sort with. `Sort`, `Order`,
+`OrderedQ` and `Union` use a separate, documented **user order**: numbers by
+value, then strings and symbols alphabetically, then normal expressions, close
+to Wolfram's. Balls that overlap are ordered by midpoint and, for equal
+midpoints, smaller radius first, so the user order stays total *(decided
+2026-12-04)*. Numbers of different kinds with equal value are ordered exact
+first, then machine reals, then balls: `1`, `1.`, then a ball around 1.
+The canonical order is only how `Orderless` arguments are stored
+([RFC 0002](0002-language-syntax.md), deviation 9).
+
+The canonical order (used internally) is kept separate from the **display
+order**. Printers may reorder terms for readability (e.g. polynomial terms by
+descending degree) without changing the stored expression.
+
+### Number tower (`rtm-num`)
+
+| Type | Representation |
+|---|---|
+| `Integer` | `i64` inline; promoted to a big integer on overflow |
+| `Rational` | pair of integers, normalized; demoted to `Integer` when the denominator is 1 |
+| `Real` | either a machine `f64` or an arbitrary-precision **ball** (see below) |
+| `Complex` | `Complex[re, im]` normal expression over the above |
+| Finite fields | `Zp` elements for modular algorithms (polynomial GCD, rational reconstruction) |
+
+**Arbitrary-precision reals use ball arithmetic** (resolved Q3). A real number
+is a midpoint `m` plus a rigorous error radius `r`, meaning the true value lies
+in `[m − r, m + r]`, as in Arb/FLINT. Every operation propagates the radius,
+so every printed digit is guaranteed correct, and a result that has lost all
+precision says so instead of printing wrong digits. This deliberately differs
+from Wolfram's significance arithmetic. `N[expr, n]` means "give `n` *guaranteed*
+digits", and it raises the working precision internally until the ball is
+small enough or a limit is hit. A literal with a precision mark, such as
+``1.5`30``, is the ball `1.5 ± 1.5·10⁻³⁰`: it claims 30 correct digits
+*(decided 2026-12-04)*.
+
+**Machine reals are outside the guarantee** *(decided 2026-12-04)*. As with
+Mathematica's `MachinePrecision`, they are plain `f64` values with no radius
+and no guaranteed digits. `N[expr]` gives a machine real and `N[expr, n]`
+gives a ball. An operation that mixes a machine real with a ball gives a
+machine real.
+
+**Comparing balls** *(decided 2026-12-04)*. For `a == b` with two balls:
+
+| Balls | Result |
+|---|---|
+| One lies entirely inside the other | `True` |
+| Disjoint | `False` |
+| Overlap only partly | `Failure` ("not enough precision", RFC 0002 deviation 10) |
+
+`True` therefore means "equal to the available precision", not "proven
+equal", and this equality is not transitive. The first such comparison in a
+session gives a warning saying so, and the warning can be silenced like the
+warnings of RFC 0002 deviations 5, 6 and 8. `SameQ` (`===`) compares midpoint
+and radius exactly, and the hash and canonical order use both.
+
+*Phasing:* Phase 1 ships plain fixed-precision reals behind the `Real` API,
+with the radius field present but not yet maintained. Ball arithmetic proper
+lands in `rtm-num` in Phase 3, alongside `rtm-numeric`. The API does not
+change between the two, but **results do** *(decided 2026-12-04)*: before
+Phase 3 every radius is 0, so `==` on reals compares exactly and ``1.5`30``
+carries no error radius. The Phase 3 release notes must say so.
+
+**Backend:** pure-Rust [`dashu`](https://crates.io/crates/dashu) (MIT/Apache)
+by default. `rug` (GMP/MPFR, LGPL) is an optional, off-by-default Cargo
+feature for speed (see `LICENSING.md`, rule 4). `rtm-num` hides the backend
+behind its own types.
+
+### Thread safety
+
+`Expr: Send + Sync`. Symbol interning uses a concurrent table. Parallel
+evaluation is not designed here, but nothing in this RFC may rule it out.
+
+## Alternatives considered
+
+1. **Global hash-consing** (every distinct expression stored exactly once;
+   `Expr` is an index into an arena). Equality becomes O(1) everywhere and
+   memory use drops for repetitive expressions. The costs are a global lock or
+   sharded table on every construction, and needing a garbage collector for the
+   arena. **Deferred:** the `Arc` design can add an optional weak-reference
+   interner later without changing the API.
+2. **Flat byte-encoded terms** (FORM and Symbolica style): sums of products
+   stored as contiguous byte buffers. This is excellent for huge polynomial-like
+   expressions and cache use, but awkward for general tree manipulation.
+   **Deferred:** likely the right representation *inside* `rtm-poly` and for
+   large `Plus` expressions, chosen by benchmark in Phase 4. It is also the
+   basis for a future FORM-style streaming mode (resolved Q5).
+3. **E-graphs** (`egg`): a powerful representation for simplification with
+   equality saturation, but not a general expression store. It may be used
+   inside `Simplify` later.
+
+## Resolved questions
+
+1. **`Arc` or `Rc`?** Resolved (2026-12-03): **`Arc`**, which keeps parallel
+   evaluation possible. Overhead is measured in Phase 1 and the decision is
+   revisited only if the benchmarks show it matters.
+2. **Inline small argument lists?** Resolved (2026-12-03): **deferred to Phase 1
+   benchmarks.** This is an internal detail behind the `Expr` API.
+3. **Arbitrary-precision reals:** Resolved (2026-12-03): **ball arithmetic**
+   (see "Number tower"), with plain fixed precision as the Phase 1 stepping stone.
+4. **Canonical order:** Resolved (2026-12-03): **RT-Math's own documented
+   order**, not Wolfram's (see "Canonical order").
+5. **FORM-style out-of-core expressions:** Resolved (2026-12-03): **later, but
+   the design must not block it.** No streaming mode is built in the early
+   phases. These constraints keep it possible:
+   - **Self-contained terms.** The flat term encoding in `rtm-poly` (alternative
+     2) must encode each term without pointers into process memory. Terms
+     written to disk refer to symbols by **rank in a name-sorted symbol table
+     stored with them**, never by in-memory `SymbolId` *(decided 2026-12-04)*.
+     Ids therefore never reach disk, and reusing the id of a collected
+     temporary symbol cannot corrupt spilled terms.
+   - **Byte-comparable order.** The canonical order of resolved Q4 is chosen
+     so that two flat-encoded terms *in that on-disk form* can be compared by
+     comparing their bytes (decided 2026-12-04: the order does not use hashes,
+     and symbol ranks follow name order). That is what makes fast external
+     merge sort possible. Byte comparison holds **within one table**: each
+     spilled run, and each `data.rtmb` file (RFC 0004), has its own
+     name-sorted table, so a symbol met later never shifts ranks already
+     written. **Merging runs or files first remaps their ranks to a combined
+     table**, a linear pass that the merge makes over every term anyway
+     *(decided 2026-12-04)*.
+   - **Term-local rules are identifiable.** The evaluator should be able to
+     tell when a set of rules only rewrites individual terms of a sum. Those are
+     the rules that could later run in streaming mode.
+   - **A serializable symbol table** within a session, written with the
+     spilled terms as the name-sorted rank table above.
+
+   Until a streaming mode exists, very large multi-loop calculations stay in
+   FORM. An interface for calling FORM from RT-Math is a candidate plugin.
+6. **Symbol table and sessions:** Resolved (2026-12-04): the global table
+   holds only names and ids (plus a creation flag for temporary symbols since
+   the second gap review). Attributes and definitions are per session.
+   Temporary symbols are reference-counted and their ids reused. See
+   "Symbols".
+7. **Canonical order basis and stability:** Resolved (2026-12-04):
+   structural and byte-comparable (no hashes), stable within a major engine
+   version. `Sort` and related functions use a separate user order. See
+   "Canonical order".
+8. **Machine reals and ball comparison:** Resolved (2026-12-04): machine
+   reals are outside the ball guarantee. `==` on balls is `True` when one
+   contains the other, `False` when disjoint and a `Failure` on partial
+   overlap, with a one-time warning that such comparisons depend on precision
+   and are not transitive. See "Number tower".
+9. **Gap review:** Resolved (2026-12-04): evaluation stamps carry the
+   session id; symbols are ordered by name, and terms on disk refer to
+   symbols by rank in a name-sorted table; overlapping balls sort by
+   midpoint, then radius; ``1.5`30`` is a ball claiming 30 digits. See "The
+   expression type", "Canonical order" and "Number tower".
+10. **Second gap review:** Resolved (2026-12-04): temporariness is a creation
+    flag in the global table; equal numbers sort exact, machine, ball; ball
+    arithmetic lands in `rtm-num` in Phase 3, and results (not the API)
+    change then.
+11. **Third gap review:** Resolved (2026-12-04): each spilled run and
+    `data.rtmb` has its own rank table, byte comparison holds within it, and
+    merging remaps ranks to a combined table.
+12. **Sixth gap review:** Resolved (2026-12-04): stored results record the
+    canonical-order version and are re-sorted in memory when it differs from
+    the reader's.

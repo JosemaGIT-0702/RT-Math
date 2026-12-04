@@ -1,0 +1,15 @@
+[package]
+name = "rtm-plugin-api"
+description = "Stable interface for RT-Math plugins. Permissively licensed so plugins may use any license."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Deliberately NOT the workspace license. This crate must never depend on,
+# or copy code from, any MPL-2.0 crate in this workspace. See LICENSING.md.
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

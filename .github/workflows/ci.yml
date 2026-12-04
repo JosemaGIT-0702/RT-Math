@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      # Enforce LICENSING.md rule 1: the plugin API must not depend on MPL crates.
+      - name: rtm-plugin-api has no workspace dependencies
+        run: |
+          if cargo tree -p rtm-plugin-api --prefix none | grep -E '^rtm-' | grep -v '^rtm-plugin-api '; then
+            echo "rtm-plugin-api must not depend on other rtm-* crates (see LICENSING.md)"; exit 1
+          fi
+
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check Signed-off-by on every commit
+        run: |
+          missing=0
+          for c in $(git rev-list ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}); do
+            if ! git show -s --format=%B "$c" | grep -q '^Signed-off-by: '; then
+              echo "Commit $c is missing a Signed-off-by line (use git commit -s)"; missing=1
+            fi
+          done
+          exit $missing

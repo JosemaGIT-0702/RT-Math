@@ -1,0 +1,249 @@
+# RFC 0002: Language syntax
+
+- **Status:** Accepted (2026-12-03)
+- **Created:** 2026-12-02
+- **Affects:** `rtm-lang`, `stdlib/`, everything user-facing
+
+## Summary
+
+The RT-Math language uses **Wolfram-like syntax** in most cases. Code that a
+Mathematica user writes by habit should parse and mean the same thing. Every
+deliberate deviation must be listed in this RFC with a reason.
+
+## Motivation
+
+The project's main goal is to lower the cost of leaving a proprietary tool.
+Syntax people already know, and the ability to import expressions saved from
+Mathematica, are the cheapest way to do that. Copyright does not protect a
+programming language's syntax or functionality (CJEU, *SAS Institute v. World
+Programming*, C-406/10, 2012), and open implementations such as Mathics
+already exist. The trademarks "Wolfram" and "Mathematica" must not be used in
+the project's name or branding.
+
+## Design
+
+### Adopted unchanged
+
+| Construct | Example | Meaning |
+|---|---|---|
+| Function application | `f[x, y]` | Normal expression with head `f` |
+| Lists | `{a, b, c}` | `List[a, b, c]` |
+| Arithmetic and implicit multiplication | `2 a b + c^2` | `Plus[Times[2, a, b], Power[c, 2]]` |
+| Patterns | `x_`, `x__`, `x___`, `x_h`, `x_?test`, `x_:default` | Blank, sequence and conditional patterns |
+| Conditions | `f[x_] /; x > 0 := ...` | `Condition` |
+| Definitions | `=`, `:=`, `^=`, `^:=`, `=.` | `Set`, `SetDelayed`, `UpSet`, `UpSetDelayed`, `Unset` |
+| Rules | `->`, `:>`, `/.`, `//.` | `Rule`, `RuleDelayed`, `ReplaceAll`, `ReplaceRepeated` |
+| Pure functions | `#^2 &`, `#1 + #2 &`, `Function[{x}, x^2]` | `Function` |
+| Prefix/postfix application | `f @ x`, `x // f`, `f /@ list`, `f @@ list` | `Map`, `Apply`, … |
+| Comparisons and logic | `==`, `===`, `!=`, `=!=`, `&&`, `\|\|`, `!` | |
+| Compound expressions | `a; b; c` | `CompoundExpression` |
+| Parts and spans | `expr[[1, 2]]`, `expr[[2 ;; -1]]` | `Part`, `Span` |
+| Strings | `"abc" <> "def"` | `StringJoin` |
+| Contexts | ``Global`x``, ``MyPackage`f`` | Namespaced symbols |
+| Comments | `(* ... *)` (nesting allowed) | |
+| Numbers | `123`, `1/3`, `1.5`, `16^^FF`, `1.2*^-5` | Exact, rational, machine real, radix, exponent (``1.5`30``: see deviation 10) |
+| `FullForm` | `Plus[a, Times[2, b]]` | Always valid input; output in this form round-trips exactly |
+
+- Operator precedence and associativity follow Wolfram's documented operator
+  table. `rtm-lang` will include that table as data, with a test for every
+  entry.
+- Built-in functions keep familiar names where the semantics match (`Plus`,
+  `Expand`, `D`, `Integrate`, `Simplify`, `NIntegrate`, …). Where RT-Math's
+  semantics differ, the function's docs must have a "Differences from
+  Mathematica" section.
+- The language is case-sensitive. Built-in symbols start with a capital letter,
+  and user symbols should start lowercase (a convention, not enforced).
+- Unicode letters are valid in symbol names (`α`, `μ`, `ψ`), which physics
+  notation needs.
+
+### Files and import
+
+- RT-Math source files use the **`.rtm`** extension (resolved Q4).
+- **Wolfram data import only** (resolved Q1). Expressions saved from
+  Mathematica in `FullForm` or `InputForm` (e.g. an amplitude written to a `.m`
+  file with `>>` or `Put`) are guaranteed to load via `Import["file.m"]` /
+  `Get["file.m"]`. **Wolfram programs (`.wl` packages) are explicitly not
+  supported** and must be rewritten for RT-Math. Loading a file that contains
+  definitions (`:=`, `=` with patterns, `BeginPackage`) in Wolfram-data mode is
+  an error that explains this.
+- **Artifact data files use the same data-only mode** *(decided 2026-12-04)*.
+  Files such as a result's `data.rtm` or a solution's `fields.rtm`
+  ([RFC 0004](0004-results.md), [RFC 0005](0005-artifact-types.md)) may contain
+  only expressions and plain assignments `sym = expr` to symbols in the
+  artifact's own context. Delayed or pattern definitions, `Unprotect` and
+  assignments to other contexts are errors. Code belongs in packages and
+  methods.
+- Data import maps the reserved names RT-Math freed (deviation 7) to their
+  RT-Math equivalents, so imported results keep their meaning, and turns
+  `ComplexInfinity` and `Indeterminate` into `Failure` (deviation 4).
+
+### Named characters and `Method` names
+
+- The first parser supports these `\[...]` named characters (resolved Q2):
+  all Greek letters, lower and upper case (`\[Alpha]` … `\[Omega]`,
+  `\[CapitalGamma]`, …), plus `\[Infinity]`, `\[PartialD]`, `\[Rule]`,
+  `\[RuleDelayed]`, `\[Element]`, `\[Degree]`, `\[ImaginaryI]` and
+  `\[ExponentialE]`. The list can grow in later phases. Writing the Unicode
+  characters directly (`α`, `∞`, `∂`) is always equivalent.
+- As in Mathematica, **`\[Pi]`/`π` means the constant `Pi`**, not a Greek
+  symbol, and `\[ImaginaryI]`/`ⅈ` and `\[ExponentialE]`/`ⅇ` mean `I` and `E`
+  *(decided 2026-12-04)*. All other Greek letters are ordinary symbols.
+- `Method` names are **case-sensitive strings**, as in Mathematica
+  (`Method -> "GaussKronrod"`) (resolved Q3).
+
+### Deliberate deviations
+
+1. **Packages are versioned and resolved by a package manager.**
+   `BeginPackage`/`Begin`/`End`/`EndPackage` are kept for compatibility, but
+   ``Needs["Name`"]`` resolves through a manifest (`rtm.toml`) and a lockfile
+   rather than Wolfram's `$Path` search path, so the exact package versions
+   used are recorded ([RFC 0006](0006-project-manifest.md)). Local and
+   bundled packages are found in fixed places (RFC 0003, "Resolution order")
+   and locked when used.
+   *Reason: reproducibility.*
+2. **`Method` options go through the method registry.**
+   `Method -> "GaussKronrod"` looks the name up in the method registry
+   ([RFC 0003](0003-method-registry.md)). A fully qualified name such as
+   `Method -> "example-lab:hep/MyRule@1.2"` (`registry:namespace/Name@version`)
+   names a specific, possibly remote, method and version. The version may be
+   partial (`@1.2` means any compatible `1.x` from `1.2` on) or omitted, and
+   the lockfile fixes the exact version (RFC 0003, "Names and versions").
+   *Reason: the open-methods goal.*
+3. **Plain-text input only (initially).** No 2D box input and no notebook
+   `\[...]` named characters beyond a supported subset. Typeset *output* is
+   provided via `TeXForm`.
+   *Reason: scope. Revisit in Phase 8.*
+4. **Errors are structured values.** Messages (`f::tag`) exist as in Wolfram,
+   but each message is also recorded as an inspectable `Failure[...]` object
+   carrying source location and context, not only printed. For warnings the
+   return value is the same as in Mathematica.
+   **Undefined results are failures** *(decided 2026-12-04)*. Where
+   Mathematica returns `ComplexInfinity` (`1/0`) or `Indeterminate` (`0/0`,
+   `0^0`, `Infinity - Infinity`), RT-Math returns a `Failure[...]`, because the
+   value is not well defined (`1/0` does not say which infinity it is).
+   Directed infinities (`Infinity`, `-Infinity`, `DirectedInfinity[z]`, e.g.
+   from a one-sided `Limit`) remain ordinary values.
+   - A `Failure` **propagates**: functions with the `NumericFunction`
+     attribute (`Plus`, `Times`, `Power`, `Sin`, …) return it unchanged, so
+     the final result points to where the problem first occurred. Combining
+     several failures gives one `Failure` that lists all of them.
+   - Containers keep it as an element: `{1, 1/0}` gives `{1, Failure[...]}`.
+   - Wolfram data containing `ComplexInfinity` or `Indeterminate` is imported
+     as `Failure` (see "Files and import").
+   *Reason: debuggability and programmatic error handling; an undefined value
+   should never flow silently into later results.*
+
+The following deviations fix well-known Mathematica pitfalls (resolved Q5).
+Deviations 5, 6 and 8 are **warnings**: the code still runs exactly as in
+Mathematica, and each warning can be silenced individually.
+
+5. **Typo warnings.** Using an undefined symbol that starts with a capital
+   letter and is close to a built-in name (by edit distance) gives a warning
+   such as *"`Sinn` is not defined; did you mean `Sin`?"*. Mathematica silently
+   leaves `Sinn[x]` unevaluated.
+   *Reason: a common source of silently wrong results.*
+6. **No silent multiplication across line breaks.** Inside brackets,
+   Mathematica reads `(a` ⏎ `b)` as `a*b`. RT-Math still parses it that way
+   but warns, suggesting an explicit `*` if the product is intended. Data
+   imported from Mathematica is unaffected, because `InputForm` output always
+   writes `*` explicitly.
+   *Reason: a classic silent bug in long expressions split over lines.*
+7. **Fewer reserved single-letter symbols.** Mathematica reserves `C`, `D`,
+   `E`, `I`, `K`, `N` and `O`. RT-Math keeps `D` (derivative), `E` (Euler's
+   number), `I` (imaginary unit) and `N` (numerical value), because they are
+   used too widely to change. `O` is also kept, so series remainders keep
+   their familiar form `O[x]^n` (decided 2026-12-03). RT-Math **frees `C` and
+   `K`** for users (e.g. a Casimir `C`). Integration constants `C[n]` get a new
+   name, `Const[n]`, and dummy summation and product indices `K[n]` become
+   `Dummy[n]` (both provisional, fixed when the functions are designed).
+   Wolfram data import converts both automatically.
+   *Reason: clashes with standard physics notation.*
+8. **`Set` versus `SetDelayed` hints.** A warning is given for `f[x_] = rhs`
+   when evaluating `rhs` has side effects or depends on random or
+   time-dependent functions (`RandomReal`, `Print`, `AbsoluteTime`, …). In
+   those cases `:=` was almost certainly intended.
+   *Reason: one of the most common beginner mistakes.*
+
+The following deviations come from the expression and number design of
+[RFC 0001](0001-expression-representation.md) *(listed 2026-12-04)*.
+
+9. **Own canonical and sorting orders.** The order in which `Orderless`
+   arguments are stored is RT-Math's own, and output follows it unless a
+   printer reorders terms for display (RFC 0001). `Sort`, `Order`,
+   `OrderedQ` and `Union` use a separate documented user order that is close
+   to, but not guaranteed identical with, Wolfram's.
+   *Reason: speed and byte-comparable terms for out-of-core work; a readable
+   user order where people see it.*
+10. **Ball arithmetic.** Arbitrary-precision reals are balls, not
+    significance-arithmetic numbers. `N[expr, n]` gives `n` *guaranteed*
+    digits. `==` on balls is `True` when one ball contains the other, `False`
+    when they are disjoint, and a `Failure` ("not enough precision") on
+    partial overlap, with a one-time warning that such comparisons depend on
+    precision and are not transitive. That warning can be silenced like those
+    of deviations 5, 6 and 8. A literal with a precision mark, such as
+    ``1.5`30``, is the ball `1.5 ± 1.5·10⁻³⁰` (30 claimed digits). Machine
+    reals behave as in Mathematica, except that undefined results are
+    failures (deviation 4).
+    *Reason: every printed digit is correct.*
+
+The following deviation comes from the package rules of
+[RFC 0006](0006-project-manifest.md) *(listed 2026-12-04)*.
+
+11. **Packages own one context and run with declared capabilities.** A
+    package defines symbols only in its one top-level context and its
+    subcontexts; defining them anywhere else is an error. Two packages (or a
+    package and a result) that claim the same context are an error, and the
+    top-level context may not be the name of a ``System` `` symbol, an
+    interface owner of the engine or an official module, or a prefix of one
+    of the project's plugins or an engine module. A package that performs I/O it did not declare
+    in its `[capabilities]` table fails. Local packages and the user's own
+    session code are trusted.
+    *Reason: packages from different authors cannot overwrite each other or
+    built-ins, and installed code cannot reach files or the network
+    unannounced.*
+
+### Parser implementation
+
+`rtm-lang` uses a hand-written lexer and a Pratt (precedence-climbing) parser
+driven by the operator table. Hand-written parsers give the best error messages
+and handle Wolfram's context-sensitive cases (implicit multiplication, `;;`,
+`.` as `Dot` versus a decimal point, the `&` precedence) more easily than parser
+generators.
+
+Every parsed node keeps a **source span** for error messages, and
+`FullForm[Parse[s]]` must round-trip for every test input.
+
+## Alternatives considered
+
+- **Lisp-like syntax** (`(Plus a (Times 2 b))`): trivial to parse and close to
+  `FullForm`, but foreign to the target users. Rejected; `FullForm` already
+  serves this purpose.
+- **A new modern syntax** (Julia- or Python-like): could fix Wolfram's warts,
+  but every user would pay the switching cost the project exists to remove.
+  Rejected as the primary syntax. Python *bindings* are planned (Phase 8) for
+  users who prefer Python.
+
+## Resolved questions
+
+All resolved on 2026-12-03.
+
+1. **Wolfram import scope:** data only (`FullForm`/`InputForm` expressions).
+   Programs are not supported. See "Files and import".
+2. **Named characters:** Greek letters plus a short list of math symbols. See
+   "Named characters and `Method` names".
+3. **`Method` names:** case-sensitive strings.
+4. **File extension:** `.rtm`. `.m` files are accepted for data import only.
+5. **Pitfalls to fix:** typo warnings, line-break multiplication warnings,
+   freeing `C`/`K`, and `Set`/`SetDelayed` hints. See deviations 5–8.
+
+Amended on 2026-12-04: undefined results return `Failure` (deviation 4),
+`K[n]` becomes `Dummy[n]` (deviation 7), `π` means `Pi`, artifact data files
+are data-only, and deviations 9 and 10 list the RFC 0001 differences.
+
+Amended again on 2026-12-04 (gap review): ``1.5`30`` is a ball with 30
+claimed digits (deviation 10), the ball-comparison warning can be silenced,
+and machine reals follow deviation 4.
+
+Amended again on 2026-12-04 (seventh gap review): deviation 11 lists the
+package rules of RFC 0006 (one context per package, context clashes,
+reserved context names, declared capabilities).
