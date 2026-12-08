@@ -165,7 +165,7 @@ proptest! {
     }
 
     #[test]
-    fn pow_and_recip(a in any_rational(), e in 0u32..12) {
+    fn pow_and_recip(a in any_rational(), e in 0u64..12) {
         prop_assume!(!(a.is_zero() && e == 0));
         let p = a.pow(e).unwrap();
         prop_assert!(is_canonical(&p));

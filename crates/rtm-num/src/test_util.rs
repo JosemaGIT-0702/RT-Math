@@ -9,7 +9,7 @@
 use dashu_int::IBig;
 use proptest::prelude::*;
 
-use crate::{Integer, Rational};
+use crate::{Integer, Number, Rational};
 
 /// Integers from every region that matters: small, around the i64
 /// boundaries (where promotion happens) and big.
@@ -37,5 +37,13 @@ pub(crate) fn any_rational() -> impl Strategy<Value = Rational> {
         any_integer().prop_map(Rational::from),
         (any_integer(), any_integer())
             .prop_filter_map("zero denominator", |(n, d)| Rational::new(n, d).ok()),
+    ]
+}
+
+/// Numbers of every type, through the normalizing constructors.
+pub(crate) fn any_number() -> impl Strategy<Value = Number> {
+    prop_oneof![
+        any_integer().prop_map(Number::from),
+        any_rational().prop_map(Number::from),
     ]
 }

@@ -167,17 +167,18 @@ impl Rational {
     }
 
     /// `self` raised to the power `exp`. For a negative power use
-    /// `x.recip()?.pow(n)`.
+    /// `x.recip()?.pow(n)`, or [`Number::pow`](crate::Number::pow), which
+    /// takes any exponent.
     ///
     /// The result is in lowest terms without any reduction, because powers
-    /// of coprime integers are coprime. As for [`Integer::pow`], the result
-    /// can be huge, and callers taking exponents from user input should bound
-    /// them first.
+    /// of coprime integers are coprime. As for [`Integer::pow`], there is no
+    /// size limit here.
     ///
     /// # Errors
     ///
-    /// [`NumError::Indeterminate`] for `0^0`.
-    pub fn pow(&self, exp: u32) -> Result<Rational, NumError> {
+    /// [`NumError::Indeterminate`] for `0^0`, and [`NumError::Overflow`] as
+    /// for [`Integer::pow`].
+    pub fn pow(&self, exp: u64) -> Result<Rational, NumError> {
         Ok(Rational {
             num: self.num.pow(exp)?,
             den: self.den.pow(exp)?, // den >= 1, so never 0^0

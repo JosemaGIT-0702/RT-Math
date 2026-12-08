@@ -107,7 +107,7 @@ fn powers() {
     assert_eq!(i(0).pow(0), Err(NumError::Indeterminate));
     assert_eq!(i(5).pow(0), Ok(i(1)));
     assert_eq!(i(0).pow(5), Ok(i(0)));
-    assert_eq!(i(-1).pow(u32::MAX), Ok(i(-1)));
+    assert_eq!(i(-1).pow(u64::MAX), Ok(i(-1)));
     assert_eq!(i(-2).pow(63), Ok(i(i64::MIN)));
     assert_eq!(i(2).pow(63), Ok(two_63()));
     assert_eq!(i(2).pow(64).unwrap().to_string(), "18446744073709551616");
@@ -203,7 +203,7 @@ proptest! {
     }
 
     #[test]
-    fn pow_matches_backend(a in any_integer(), e in 0u32..40) {
+    fn pow_matches_backend(a in any_integer(), e in 0u64..40) {
         prop_assume!(!(a.is_zero() && e == 0));
         let p = a.pow(e).unwrap();
         prop_assert!(is_canonical(&p));

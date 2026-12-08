@@ -130,6 +130,14 @@ impl Integer {
         }
     }
 
+    /// The value as a `u64`, if it fits.
+    pub fn to_u64(&self) -> Option<u64> {
+        match &self.0 {
+            Repr::Small(n) => u64::try_from(*n).ok(),
+            Repr::Big(b) => u64::try_from(&**b).ok(),
+        }
+    }
+
     /// The absolute value.
     pub fn abs(&self) -> Integer {
         if self.is_negative() {
@@ -225,13 +233,15 @@ impl Integer {
 
     /// `self` raised to the power `exp`.
     ///
-    /// The result can be huge: `2.pow(u32::MAX)` needs 512 MiB. Callers that
-    /// take exponents from user input should bound them first.
+    /// There is no size limit here: `2.pow(1 << 32)` needs 512 MiB. Limits on
+    /// result size are the evaluator's policy, checked before calling this.
     ///
     /// # Errors
     ///
-    /// [`NumError::Indeterminate`] for `0^0` (RFC 0002, deviation 4).
-    pub fn pow(&self, exp: u32) -> Result<Integer, NumError> {
+    /// [`NumError::Indeterminate`] for `0^0` (RFC 0002, deviation 4), and
+    /// [`NumError::Overflow`] if the result could not fit in memory at all
+    /// (`exp` beyond `usize`, possible only on 32-bit targets).
+    pub fn pow(&self, exp: u64) -> Result<Integer, NumError> {
         NumError::check_power(self.is_zero(), exp.cmp(&0))?;
         if exp == 0 {
             return Ok(Integer::ONE);
@@ -241,13 +251,33 @@ impl Integer {
                 0 | 1 => return Ok(self.clone()),
                 -1 => return Ok(Integer::from(if exp % 2 == 0 { 1 } else { -1 })),
                 _ => {
-                    if let Some(p) = n.checked_pow(exp) {
+                    // |n| >= 2 here, so an exponent beyond u32 overflows i64
+                    // anyway and goes straight to the big path.
+                    if let Some(p) = u32::try_from(exp).ok().and_then(|e| n.checked_pow(e)) {
                         return Ok(Integer::from(p));
                     }
                 }
             }
         }
-        Ok(Integer::from_ibig(self.ibig().pow(exp as usize)))
+        // |self| >= 2, so the result has at least `exp` bits.
+        let exp = usize::try_from(exp).map_err(|_| NumError::Overflow)?;
+        Ok(Integer::from_ibig(self.ibig().pow(exp)))
+    }
+
+    /// The exact `n`-th root of `self`, if `self >= 0` is a perfect `n`-th
+    /// power: `root_exact(8, 3) == Some(2)`, `root_exact(9, 3) == None`.
+    ///
+    /// # Panics
+    ///
+    /// If `self` is negative or `n` is 0.
+    pub(crate) fn root_exact(&self, n: usize) -> Option<Integer> {
+        assert!(!self.is_negative() && n > 0, "root_exact({self}, {n})");
+        if n == 1 || self.is_zero() || self.is_one() {
+            return Some(self.clone());
+        }
+        let x = self.ibig();
+        let r = x.nth_root(n); // rounded down
+        (r.pow(n) == *x).then(|| Integer::from_ibig(r))
     }
 
     /// Greatest common divisor, never negative, like `GCD`.

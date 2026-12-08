@@ -22,6 +22,10 @@ pub enum NumError {
     DivisionByZero,
     /// A result with no defined value, such as `0/0` or `0^0`.
     Indeterminate,
+    /// A result too large to exist in memory at all, such as `2^(2^70)`,
+    /// where Mathematica returns `Overflow[]`. This is a physical limit, not
+    /// a policy: limits on result size are the evaluator's job.
+    Overflow,
 }
 
 impl fmt::Display for NumError {
@@ -29,6 +33,7 @@ impl fmt::Display for NumError {
         f.write_str(match self {
             NumError::DivisionByZero => "division by zero",
             NumError::Indeterminate => "indeterminate result",
+            NumError::Overflow => "result too large to represent",
         })
     }
 }
