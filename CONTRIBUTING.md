@@ -1,8 +1,10 @@
 # Contributing to RT-Math
 
-Thanks for your interest! RT-Math is in **Phase 0** (design). The most
-valuable contributions right now are comments on the RFCs in
-[`docs/rfcs/`](docs/rfcs/).
+Thanks for your interest! RT-Math is in **Phase 1**: the design is settled
+in the RFCs in [`docs/rfcs/`](docs/rfcs/), the number library `rtm-num` is
+done, and the expression core, the parser and printer, and the REPL are being
+built. The most valuable contributions right now are comments on the RFCs and
+reviews of `rtm-num`.
 
 ## Developer Certificate of Origin (DCO)
 

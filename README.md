@@ -4,8 +4,11 @@ An open-source engine for **analytic (symbolic) and numerical computation**,
 written in Rust, aimed first at High Energy Physics and useful across the
 sciences.
 
-> **Status: Phase 0 (design).** Nothing is usable yet. The design is being
-> written down in [`docs/rfcs/`](docs/rfcs/).
+> **Status: Phase 1 (in progress).** The design is settled in
+> [`docs/rfcs/`](docs/rfcs/), and the number library `rtm-num` is done:
+> integers, rationals, arbitrary-precision reals and prime fields. The
+> expression core, the parser and printer, and the REPL come next. Nothing is
+> usable as a program yet.
 
 ## Goals
 
