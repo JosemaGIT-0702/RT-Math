@@ -52,14 +52,7 @@ impl Precision {
     /// `None` unless `digits` is finite and positive, and the bits fit in a
     /// `u32` (about 1.29 billion digits).
     pub fn from_digits(digits: f64) -> Option<Precision> {
-        if !(digits.is_finite() && digits > 0.0) {
-            return None;
-        }
-        let bits = (digits * LOG2_10).ceil();
-        if bits > f64::from(u32::MAX) {
-            return None;
-        }
-        NonZeroU32::new(bits as u32).map(Precision::Bits) // bits >= 1 here
+        precision_for_digits(digits, LOG2_10)
     }
 
     /// The number of significand bits: 53 for machine reals.
@@ -75,6 +68,20 @@ impl Precision {
     pub fn digits(self) -> f64 {
         f64::from(self.bits()) * LOG10_2
     }
+}
+
+/// The precision of `digits` digits in a base with `log2_radix` bits per
+/// digit: `ceil(digits * log2_radix)` bits. `None` unless `digits` is finite
+/// and positive and the bits fit in a `u32`.
+fn precision_for_digits(digits: f64, log2_radix: f64) -> Option<Precision> {
+    if !(digits.is_finite() && digits > 0.0) {
+        return None;
+    }
+    let bits = (digits * log2_radix).ceil();
+    if bits > f64::from(u32::MAX) {
+        return None;
+    }
+    NonZeroU32::new(bits as u32).map(Precision::Bits) // bits >= 1 here
 }
 
 /// An approximate real number: RT-Math's `Real`.
@@ -583,7 +590,8 @@ impl PartialOrd for Real {
 }
 
 impl fmt::Debug for Real {
-    /// The exact stored form. Decimal printing comes with step 5b.
+    /// The exact stored form, for debugging. [`Display`](fmt::Display)
+    /// gives the decimal text.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Repr::Machine(x) => write!(f, "Real({x:?})"),
@@ -597,6 +605,9 @@ impl fmt::Debug for Real {
         }
     }
 }
+
+mod scale;
+mod text;
 
 #[cfg(test)]
 mod tests;

@@ -317,14 +317,8 @@ impl Integer {
     /// See [`ParseNumberError`].
     pub fn from_str_radix(s: &str, radix: u32) -> Result<Integer, ParseNumberError> {
         ParseNumberError::check_radix(radix)?;
-        let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
-        if digits.is_empty() {
-            return Err(ParseNumberError::Empty);
-        }
         // Validate here rather than trusting the backend, which accepts `_`.
-        if !digits.chars().all(|c| c.is_digit(radix)) {
-            return Err(ParseNumberError::InvalidDigit);
-        }
+        ParseNumberError::check_digits(s.strip_prefix(['+', '-']).unwrap_or(s), radix)?;
         if let Ok(n) = i64::from_str_radix(s, radix) {
             return Ok(Integer(Repr::Small(n)));
         }

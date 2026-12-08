@@ -83,6 +83,14 @@ pub enum ParseNumberError {
     InvalidDigit,
     /// A base outside `2..=36`.
     InvalidRadix(u32),
+    /// A precision mark that is not a positive decimal number, as in
+    /// ``1.5`0`` or ``1.5`x``. Accuracy marks (``1.5``30``) are not
+    /// supported yet either: they come with ball arithmetic (Phase 3).
+    InvalidPrecision,
+    /// A real whose magnitude lies beyond the range of big reals (about
+    /// `2^(±2^63)`), such as `1.*^(10^30)`, where Mathematica returns
+    /// `Overflow[]` or `Underflow[]`.
+    OutOfRange,
 }
 
 impl fmt::Display for ParseNumberError {
@@ -93,6 +101,8 @@ impl fmt::Display for ParseNumberError {
             ParseNumberError::InvalidRadix(r) => {
                 write!(f, "base {r} is not between 2 and 36")
             }
+            ParseNumberError::InvalidPrecision => f.write_str("invalid precision mark"),
+            ParseNumberError::OutOfRange => f.write_str("number out of range"),
         }
     }
 }
@@ -106,6 +116,19 @@ impl ParseNumberError {
             Ok(())
         } else {
             Err(ParseNumberError::InvalidRadix(radix))
+        }
+    }
+
+    /// Checks a run of digits in base `radix`: at least one, and nothing but
+    /// digits. Separators such as `_` are rejected even where a backend would
+    /// accept them.
+    pub(crate) fn check_digits(digits: &str, radix: u32) -> Result<(), ParseNumberError> {
+        if digits.is_empty() {
+            Err(ParseNumberError::Empty)
+        } else if digits.chars().all(|c| c.is_digit(radix)) {
+            Ok(())
+        } else {
+            Err(ParseNumberError::InvalidDigit)
         }
     }
 }
@@ -141,5 +164,16 @@ mod tests {
         assert_eq!(check(36), Ok(()));
         assert_eq!(check(1), Err(ParseNumberError::InvalidRadix(1)));
         assert_eq!(check(37), Err(ParseNumberError::InvalidRadix(37)));
+    }
+
+    #[test]
+    fn digits_rule() {
+        let check = ParseNumberError::check_digits;
+        assert_eq!(check("019", 10), Ok(()));
+        assert_eq!(check("fF", 16), Ok(()));
+        assert_eq!(check("", 10), Err(ParseNumberError::Empty));
+        assert_eq!(check("2", 2), Err(ParseNumberError::InvalidDigit));
+        assert_eq!(check("1_0", 10), Err(ParseNumberError::InvalidDigit));
+        assert_eq!(check("-1", 10), Err(ParseNumberError::InvalidDigit));
     }
 }
