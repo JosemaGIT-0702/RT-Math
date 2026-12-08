@@ -30,9 +30,7 @@
 //! `FiniteFieldElement` is not `NumberQ`. Exact numbers enter a field through
 //! [`PrimeField::reduce`] and [`PrimeField::reduce_rational`].
 
-use core::fmt;
-
-use crate::error::NumError;
+use crate::error::{ModulusError, NumError};
 use crate::{Integer, Rational};
 
 #[cfg(test)]
@@ -56,28 +54,6 @@ pub struct PrimeField {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Zp(u64);
 
-/// The modulus given to [`PrimeField::new`] cannot define a field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum ModulusError {
-    /// The modulus is not a prime, as in `FiniteField[6]`.
-    NotPrime,
-    /// The modulus is not below `2^63`. Mathematica accepts primes of any
-    /// size; here elements must fit in a machine word.
-    TooLarge,
-}
-
-impl fmt::Display for ModulusError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            ModulusError::NotPrime => "modulus is not a prime",
-            ModulusError::TooLarge => "modulus is not below 2^63",
-        })
-    }
-}
-
-impl std::error::Error for ModulusError {}
-
 impl Zp {
     /// Whether this is the field's 0, the same in every field.
     pub fn is_zero(self) -> bool {
@@ -100,6 +76,18 @@ impl PrimeField {
         } else {
             Ok(PrimeField { p })
         }
+    }
+
+    /// The fields of the primes below `2^63`, largest prime first:
+    /// `2^63 - 25`, `2^63 - 165`, `2^63 - 259`, ... The same sequence on every
+    /// run and platform, so modular algorithms that use it are reproducible.
+    ///
+    /// Each step tests about 22 odd numbers on average.
+    pub fn largest() -> impl Iterator<Item = PrimeField> {
+        (2..1u64 << 63)
+            .rev()
+            .filter(|&n| is_prime(n))
+            .map(|p| PrimeField { p })
     }
 
     /// The prime `p`.

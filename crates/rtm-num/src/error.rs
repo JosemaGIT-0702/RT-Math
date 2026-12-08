@@ -72,6 +72,49 @@ impl NumError {
     }
 }
 
+/// A modulus that cannot be used: for a prime field ([`PrimeField::new`]),
+/// Chinese remainders ([`Integer::chinese_remainder`]) or rational
+/// reconstruction ([`Rational::reconstruct`]).
+///
+/// [`PrimeField::new`]: crate::PrimeField::new
+/// [`Integer::chinese_remainder`]: crate::Integer::chinese_remainder
+/// [`Rational::reconstruct`]: crate::Rational::reconstruct
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ModulusError {
+    /// A prime field's modulus is not a prime, as in `FiniteField[6]`.
+    NotPrime,
+    /// A prime field's modulus is not below `2^63`. Mathematica accepts
+    /// primes of any size; here elements must fit in a machine word.
+    TooLarge,
+    /// A modulus is 0 or negative, as in `ChineseRemainder[{1, 2}, {0, 3}]`.
+    NotPositive,
+    /// A rational reconstruction modulo 1 or 2. A fraction `a/b` is
+    /// reconstructed only when `2 max(|a|, b)^2 < m`, and below 3 not even
+    /// `0/1` qualifies.
+    TooSmall,
+    /// Chinese remainders of no residues at all, as in
+    /// `ChineseRemainder[{}, {}]`.
+    NoModuli,
+}
+
+impl fmt::Display for ModulusError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ModulusError::NotPrime => "modulus is not a prime",
+            ModulusError::TooLarge => "modulus is not below 2^63",
+            ModulusError::NotPositive => "modulus is not positive",
+            ModulusError::TooSmall => {
+                "modulus is below 3, too small to reconstruct any fraction \
+                 (a/b needs 2 max(|a|, b)^2 < modulus)"
+            }
+            ModulusError::NoModuli => "no moduli given",
+        })
+    }
+}
+
+impl std::error::Error for ModulusError {}
+
 /// The text could not be read as a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]

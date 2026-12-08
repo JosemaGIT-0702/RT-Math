@@ -13,11 +13,12 @@
 //!
 //! Status: Phase 1, in progress. Done: [`Integer`], [`Rational`], [`Real`],
 //! [`Number`], which holds any of them, and prime fields ([`PrimeField`],
-//! whose elements are [`Zp`]). Still to come: the tools of modular
-//! algorithms (Chinese remainders, rational reconstruction).
+//! whose elements are [`Zp`]), with the tools of modular algorithms:
+//! [`Integer::chinese_remainder`] and [`Rational::reconstruct`].
 
 mod error;
 mod integer;
+mod modular;
 mod number;
 mod rational;
 mod real;
@@ -25,9 +26,9 @@ mod real;
 mod test_util;
 mod zp;
 
-pub use error::{NumError, ParseNumberError};
+pub use error::{ModulusError, NumError, ParseNumberError};
 pub use integer::Integer;
 pub use number::Number;
 pub use rational::Rational;
 pub use real::{Precision, Real};
-pub use zp::{ModulusError, PrimeField, Zp};
+pub use zp::{PrimeField, Zp};

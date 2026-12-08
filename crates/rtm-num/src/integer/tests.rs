@@ -192,7 +192,13 @@ proptest! {
     fn gcd_and_lcm_laws(a in any_integer(), b in any_integer()) {
         let g = a.gcd(&b);
         prop_assert!(is_canonical(&g) && !g.is_negative());
-        prop_assert_eq!(reference(&g), IBig::from((&reference(&a)).gcd(&reference(&b))));
+        // The backend panics on gcd(0, 0), which is 0 here (GCD[0, 0] = 0).
+        let want = if a.is_zero() && b.is_zero() {
+            IBig::ZERO
+        } else {
+            IBig::from((&reference(&a)).gcd(&reference(&b)))
+        };
+        prop_assert_eq!(reference(&g), want);
         if !g.is_zero() {
             prop_assert!(a.rem_floor(&g).unwrap().is_zero());
             prop_assert!(b.rem_floor(&g).unwrap().is_zero());
