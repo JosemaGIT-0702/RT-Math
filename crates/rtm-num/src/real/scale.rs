@@ -4,8 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Correctly rounded scaling by a power of a base, `x * B^k`: the core of
-//! reading reals from text and writing them as text.
+//! Correctly rounded scaling by a power, `x * a^n` for a positive dyadic
+//! `a`: the core of reading and writing reals as text (`a` = 10), and of
+//! powers of reals.
 //!
 //! The backend's own base conversion is not used: for large exponents it
 //! estimates `B^k` through logarithms without an error bound, so its last
@@ -20,7 +21,7 @@
 //! exact. Ties (a value exactly on a boundary) only occur when the exact
 //! computation is cheap.
 
-use dashu_int::ops::{BitTest, DivRem, UnsignedAbs};
+use dashu_int::ops::{BitTest, DivRem, PowerOfTwo, UnsignedAbs};
 use dashu_int::{IBig, UBig};
 
 use super::{Mid, round, round_op};
@@ -62,19 +63,43 @@ pub(super) enum IntRule {
     Nearest,
 }
 
-/// `x * base^k`, correctly rounded to `bits` significant bits, ties to even.
+/// A power `base^n` or `base^-n` of a positive dyadic base.
+#[derive(Clone, Debug)]
+pub(super) struct Power {
+    pub base: Dyadic,
+    pub n: UBig,
+    /// `base^-n` instead of `base^n`.
+    pub negative: bool,
+}
+
+impl Power {
+    /// `base^k` for a small integer base, as in `10^k`.
+    pub fn int(base: u32, k: i128) -> Power {
+        Power {
+            base: Dyadic {
+                sig: UBig::from(base),
+                exp: 0,
+            },
+            n: UBig::from(k.unsigned_abs()),
+            negative: k < 0,
+        }
+    }
+
+    /// Is the power greater than 1? (Only asked when it is not 1.)
+    pub fn grows(&self) -> bool {
+        let base = &self.base;
+        let above_one = base.lead() > 1 || (base.lead() == 1 && !base.sig.is_power_of_two());
+        above_one != self.negative
+    }
+}
+
+/// `x * power`, correctly rounded to `bits` significant bits, ties to even.
 ///
 /// # Errors
 ///
 /// [`NumError::Overflow`] or [`NumError::Underflow`] if the result lies
 /// beyond the exponent range of big reals.
-pub(super) fn to_bits(
-    x: &Dyadic,
-    base: u32,
-    k: i128,
-    bits: u32,
-    limit: u128,
-) -> Result<Mid, NumError> {
+pub(super) fn to_bits(x: &Dyadic, power: &Power, bits: u32, limit: u128) -> Result<Mid, NumError> {
     let exact = |num: UBig, num_exp: i128, den: UBig| {
         let exp = isize::try_from(num_exp).map_err(|_| out_of_range(num_exp))?;
         let num = Mid::new(IBig::from(num), exp);
@@ -85,27 +110,28 @@ pub(super) fn to_bits(
             round_op(bits, |ctx| ctx.div(&num, &den))
         }
     };
+    let beyond = |grows| {
+        Err(if grows {
+            NumError::Overflow
+        } else {
+            NumError::Underflow
+        })
+    };
     drive(
         x,
-        base,
-        k,
+        power,
         u128::from(bits),
         limit,
         |sig, exp| round_dyadic(sig, exp, bits),
         exact,
+        beyond,
     )
 }
 
-/// `x * base^k` rounded to an integer by `rule`. `bits` is a guess of the
-/// result's size, used only to pick the first working precision.
-pub(super) fn to_int(
-    x: &Dyadic,
-    base: u32,
-    k: i128,
-    rule: IntRule,
-    bits: u128,
-    limit: u128,
-) -> UBig {
+/// `x * power` rounded to an integer by `rule`. `bits` is a guess of the
+/// result's size, used only to pick the first working precision. The result
+/// must be small enough to exist.
+pub(super) fn to_int(x: &Dyadic, power: &Power, rule: IntRule, bits: u128, limit: u128) -> UBig {
     let exact = |num: UBig, num_exp: i128, den: UBig| {
         let shift = usize::try_from(num_exp.unsigned_abs()).expect("exact path is cheap");
         if num_exp >= 0 {
@@ -116,40 +142,52 @@ pub(super) fn to_int(
     };
     drive(
         x,
-        base,
-        k,
+        power,
         bits,
         limit,
         |sig, exp| dyadic_to_int(sig, exp, rule),
         exact,
+        |_| unreachable!("integer results are in range"),
     )
 }
 
-/// Runs `approx` on bounds of `x * base^k` until both bounds agree, or
-/// `exact` on `num * 2^num_exp / den` = `x * base^k`.
+/// Runs `approx` on bounds of `x * power` until both bounds agree, or
+/// `exact` on `num * 2^num_exp / den` = `x * power`. Calls `beyond(grows)`
+/// when the power is too far out of range to track its exponent at all.
 fn drive<T: PartialEq>(
     x: &Dyadic,
-    base: u32,
-    k: i128,
+    power: &Power,
     target_bits: u128,
     limit: u128,
     approx: impl Fn(&UBig, i128) -> T,
     exact: impl FnOnce(UBig, i128, UBig) -> T,
+    beyond: impl FnOnce(bool) -> T,
 ) -> T {
+    let Power { base, n, negative } = power;
     // A power of two only moves the exponent.
-    if base.is_power_of_two() {
-        return approx(&x.sig, x.exp + k * i128::from(base.trailing_zeros()));
+    if base.sig == UBig::ONE {
+        let shift = i128::try_from(n)
+            .ok()
+            .and_then(|n| n.checked_mul(base.exp))
+            .map(|s| if *negative { -s } else { s })
+            .and_then(|s| x.exp.checked_add(s));
+        return match shift {
+            Some(exp) => approx(&x.sig, exp),
+            None => beyond(power.grows()),
+        };
     }
-    let n = k.unsigned_abs();
-    let cost = n
-        .saturating_mul(u128::from(u32::BITS - (base - 1).leading_zeros()))
+    let n_wide = u128::try_from(n).unwrap_or(u128::MAX);
+    let cost = n_wide
+        .saturating_mul(base.sig.bit_len() as u128 + base.exp.unsigned_abs())
         .saturating_add(x.sig.bit_len() as u128)
         .saturating_add(x.exp.unsigned_abs());
     if cost > limit {
-        let mut w = target_bits + u128::from(bit_len(n)) + 64;
+        let mut w = target_bits + n.bit_len() as u128 + 64;
         while w < cost {
             let w_usize = usize::try_from(w).expect("working precision fits in memory");
-            let (lo, hi, exp) = bounds(x, base, n, k < 0, w_usize);
+            let Some((lo, hi, exp)) = bounds(x, power, w_usize) else {
+                return beyond(power.grows());
+            };
             let result = approx(&lo, exp);
             if result == approx(&hi, exp) {
                 return result;
@@ -157,21 +195,28 @@ fn drive<T: PartialEq>(
             w *= 2;
         }
     }
-    let n = usize::try_from(n).expect("exact path is cheap");
-    let power = UBig::from(base).pow(n);
-    if k >= 0 {
-        exact(&x.sig * power, x.exp, UBig::ONE)
+    let n_usize = usize::try_from(n).expect("exact path is cheap");
+    let Some(p_exp) = i128::try_from(n_usize)
+        .ok()
+        .and_then(|n| n.checked_mul(base.exp))
+    else {
+        return beyond(power.grows());
+    };
+    let p = base.sig.pow(n_usize);
+    if *negative {
+        exact(x.sig.clone(), x.exp - p_exp, p)
     } else {
-        exact(x.sig.clone(), x.exp, power)
+        exact(&x.sig * p, x.exp + p_exp, UBig::ONE)
     }
 }
 
-/// Bounds `lo * 2^exp <= x * base^(±n) <= hi * 2^exp` (the power is
-/// negative if `negative`), with `hi / lo` about `1 + 2^-(w - bit_len(n))`.
-fn bounds(x: &Dyadic, base: u32, n: u128, negative: bool, w: usize) -> (UBig, UBig, i128) {
-    let (p, p_exp, t) = power_below(base, n, w);
+/// Bounds `lo * 2^exp <= x * power <= hi * 2^exp`, with `hi / lo` about
+/// `1 + 2^-(w - bit_len(n))`. `None` if the power lies so far out of range
+/// that its exponent cannot be tracked.
+pub(super) fn bounds(x: &Dyadic, power: &Power, w: usize) -> Option<(UBig, UBig, i128)> {
+    let (p, p_exp, t) = power_below(&power.base, &power.n, w)?;
     // base^n lies in [P, P * (1 + 2^-t)], where P = p * 2^p_exp.
-    if negative {
+    Some(if power.negative {
         // x / base^n lies in [x / (P (1 + 2^-t)), x / P], and
         // x / (P (1 + 2^-t)) >= (x / P) (1 - 2^-t).
         let z = (w + p.bit_len() + 2).saturating_sub(x.sig.bit_len());
@@ -181,42 +226,50 @@ fn bounds(x: &Dyadic, base: u32, n: u128, negative: bool, w: usize) -> (UBig, UB
         let lo = if q > cut { &q - cut } else { UBig::ZERO };
         (lo, q + UBig::ONE, exp)
     } else {
+        // At least w bits, so that one unit in the last place is small.
         let lo = &x.sig * p;
+        let z = (w + 2).saturating_sub(lo.bit_len());
+        let lo = lo << z;
         let hi = &lo + (&lo >> t) + UBig::ONE; // >= lo * (1 + 2^-t)
-        (lo, hi, x.exp + p_exp)
-    }
+        (lo, hi, x.exp + p_exp - z as i128)
+    })
 }
 
 /// `(p, e, t)` with `p * 2^e <= base^n <= p * 2^e * (1 + 2^-t)` and `p` at
-/// most `w` bits.
+/// most `w` bits. `None` once `|e|` passes `2^120`: then `base^n` is beyond
+/// `2^(±2^119)`, since every partial power lies between 1 and `base^n`.
 ///
 /// Binary powering, truncating to `w` bits after every step. A truncation
 /// shrinks the value by a factor of at least `1 - 2^(1-w)`, and the factor
 /// from step `j` (of `L = bit_len(n)`) is later squared `L - j` times, so the
 /// total shrinking is at least `(1 - 2^(1-w))^(2^L)`. For `w >= L + 4` that
 /// is within `1 + 2^(L+3-w)` of 1.
-fn power_below(base: u32, n: u128, w: usize) -> (UBig, i128, usize) {
-    let steps = bit_len(n) as usize;
+fn power_below(base: &Dyadic, n: &UBig, w: usize) -> Option<(UBig, i128, usize)> {
+    let steps = n.bit_len();
     debug_assert!(w >= steps + 8);
     let mut p = UBig::ONE;
     let mut e: i128 = 0;
     for i in (0..steps).rev() {
         p = &p * &p;
         e *= 2;
-        if n >> i & 1 == 1 {
-            p *= UBig::from(base);
+        if n.bit(i) {
+            p *= &base.sig;
+            e += base.exp;
         }
         let len = p.bit_len();
         if len > w {
             p >>= len - w;
             e += (len - w) as i128;
         }
+        if e.unsigned_abs() > 1 << 120 {
+            return None;
+        }
     }
-    (p, e, w - steps - 3)
+    Some((p, e, w - steps - 3))
 }
 
 /// `sig * 2^exp` rounded to `bits` significant bits, ties to even.
-fn round_dyadic(sig: &UBig, exp: i128, bits: u32) -> Result<Mid, NumError> {
+pub(super) fn round_dyadic(sig: &UBig, exp: i128, bits: u32) -> Result<Mid, NumError> {
     if *sig == UBig::ZERO {
         return Ok(Mid::zero());
     }
@@ -276,9 +329,4 @@ fn out_of_range(e: i128) -> NumError {
     } else {
         NumError::Underflow
     }
-}
-
-/// The number of bits of `n`: 0 for 0.
-fn bit_len(n: u128) -> u32 {
-    u128::BITS - n.leading_zeros()
 }

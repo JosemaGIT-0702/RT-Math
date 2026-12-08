@@ -8,25 +8,30 @@
 
 use core::cmp::Ordering;
 use core::fmt;
-use core::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+use core::ops::Neg;
+use core::str::FromStr;
 use std::borrow::Cow;
 
-use crate::error::NumError;
+use crate::error::{NumError, ParseNumberError};
 use crate::integer::Integer;
 use crate::rational::Rational;
+use crate::real::{self, Op, Real};
 
-/// A number of any type, as stored in an expression: an [`Integer`] or a
-/// [`Rational`]. (Reals join in Phase 1, step 5.)
+/// A number of any type, as stored in an expression: an [`Integer`], a
+/// [`Rational`] or a [`Real`].
 ///
-/// Arithmetic works across types and always gives the simplest type that
-/// holds the result: `1/2 + 1/2` is the `Integer` 1, never the fraction
-/// `1/1`. This enforces RFC 0001's rule that an expression never holds a
-/// rational with denominator 1. The variants are private so the rule cannot
-/// be bypassed; read a value with [`as_integer`](Self::as_integer) and
-/// [`as_rational`](Self::as_rational).
+/// Arithmetic works across types. Exact results always take the simplest
+/// type that holds them: `1/2 + 1/2` is the `Integer` 1, never the fraction
+/// `1/1`, which enforces RFC 0001's rule that an expression never holds a
+/// rational with denominator 1. An operation with a real gives a real (see
+/// [`checked_add`](Self::checked_add)). The variants are private so the rule
+/// cannot be bypassed; read a value with [`as_integer`](Self::as_integer),
+/// [`as_rational`](Self::as_rational) and [`as_real`](Self::as_real).
 ///
 /// Each value therefore has one representation, so the derived `==` and
-/// `Hash` are correct. [`Ord`] is the order by numeric value.
+/// `Hash` compare structure: `1`, `1.` and ``1.`30`` are three different
+/// numbers. [`Ord`] is RFC 0001's order: by value, and for equal values
+/// exact numbers first, then machine reals, then big reals by precision.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Number(Repr);
 
@@ -35,6 +40,7 @@ enum Repr {
     Integer(Integer),
     /// Only fractions whose denominator is greater than 1.
     Rational(Rational),
+    Real(Real),
 }
 
 impl Number {
@@ -49,37 +55,65 @@ impl Number {
     pub fn as_integer(&self) -> Option<&Integer> {
         match &self.0 {
             Repr::Integer(n) => Some(n),
-            Repr::Rational(_) => None,
+            _ => None,
         }
     }
 
     /// The value, if it is a fraction that is not a whole number.
     pub fn as_rational(&self) -> Option<&Rational> {
         match &self.0 {
-            Repr::Integer(_) => None,
             Repr::Rational(r) => Some(r),
+            _ => None,
         }
+    }
+
+    /// The value, if it is a real.
+    pub fn as_real(&self) -> Option<&Real> {
+        match &self.0 {
+            Repr::Real(x) => Some(x),
+            _ => None,
+        }
+    }
+
+    /// Is this an exact number (an integer or a fraction)?
+    ///
+    /// Identities need it: in Mathematica `x + 0` is `x`, but `x + 0.` and
+    /// `1. x` stay as they are. Test `n.is_exact() && n.is_zero()`.
+    pub fn is_exact(&self) -> bool {
+        !matches!(self.0, Repr::Real(_))
     }
 
     /// The exact value as a fraction, borrowed when it already is one.
-    fn rational(&self) -> Cow<'_, Rational> {
+    fn exact(&self) -> Option<Cow<'_, Rational>> {
         match &self.0 {
-            Repr::Integer(n) => Cow::Owned(Rational::from(n.clone())),
-            Repr::Rational(r) => Cow::Borrowed(r),
+            Repr::Integer(n) => Some(Cow::Owned(Rational::from(n.clone()))),
+            Repr::Rational(r) => Some(Cow::Borrowed(r)),
+            Repr::Real(_) => None,
         }
     }
 
-    /// Is this 0?
+    /// [`exact`](Self::exact) for a number known to be exact.
+    fn rational(&self) -> Cow<'_, Rational> {
+        self.exact().expect("an exact number")
+    }
+
+    /// Is the value 0? True for `0`, `0.` and ``0.`30``; see
+    /// [`is_exact`](Self::is_exact).
     pub fn is_zero(&self) -> bool {
-        matches!(&self.0, Repr::Integer(n) if n.is_zero())
+        self.signum() == 0
     }
 
-    /// Is this 1?
+    /// Is the value 1? True for `1`, `1.` and ``1.`30``; see
+    /// [`is_exact`](Self::is_exact).
     pub fn is_one(&self) -> bool {
-        matches!(&self.0, Repr::Integer(n) if n.is_one())
+        match &self.0 {
+            Repr::Integer(n) => n.is_one(),
+            Repr::Rational(_) => false,
+            Repr::Real(x) => real::cmp_exact(x, &Rational::from(Integer::ONE)).is_eq(),
+        }
     }
 
-    /// Is this -1?
+    /// Is this the exact number -1?
     fn is_minus_one(&self) -> bool {
         matches!(&self.0, Repr::Integer(n) if n.to_i64() == Some(-1))
     }
@@ -99,6 +133,7 @@ impl Number {
         match &self.0 {
             Repr::Integer(n) => n.signum(),
             Repr::Rational(r) => r.signum(),
+            Repr::Real(x) => x.signum(),
         }
     }
 
@@ -107,59 +142,145 @@ impl Number {
         match &self.0 {
             Repr::Integer(n) => Number::from(n.abs()),
             Repr::Rational(r) => Number(Repr::Rational(r.abs())),
+            Repr::Real(x) => Number::from(x.abs()),
         }
+    }
+
+    /// The greatest integer `<= self`, like `Floor`.
+    ///
+    /// # Errors
+    ///
+    /// None for exact numbers; see [`Real::floor`].
+    pub fn floor(&self) -> Result<Integer, NumError> {
+        match &self.0 {
+            Repr::Integer(n) => Ok(n.clone()),
+            Repr::Rational(r) => Ok(r.floor()),
+            Repr::Real(x) => x.floor(),
+        }
+    }
+
+    /// The least integer `>= self`, like `Ceiling`.
+    ///
+    /// # Errors
+    ///
+    /// None for exact numbers; see [`Real::ceil`].
+    pub fn ceil(&self) -> Result<Integer, NumError> {
+        match &self.0 {
+            Repr::Integer(n) => Ok(n.clone()),
+            Repr::Rational(r) => Ok(r.ceil()),
+            Repr::Real(x) => x.ceil(),
+        }
+    }
+
+    /// The nearest integer, ties to even, like `Round`.
+    ///
+    /// # Errors
+    ///
+    /// None for exact numbers; see [`Real::round`].
+    pub fn round(&self) -> Result<Integer, NumError> {
+        match &self.0 {
+            Repr::Integer(n) => Ok(n.clone()),
+            Repr::Rational(r) => Ok(r.round()),
+            Repr::Real(x) => x.round(),
+        }
+    }
+
+    /// `self + other`.
+    ///
+    /// With a real operand the result is a real, with the precision rules
+    /// of [`Real`]. Mixed with an exact number, a machine real first turns
+    /// the exact number into a machine real, as Mathematica does
+    /// (`1.5 + 1/3 == 1.8333333333333333`); a big real gives the exact
+    /// result correctly rounded at its own precision, since an exact number
+    /// has no error.
+    ///
+    /// # Errors
+    ///
+    /// [`NumError::Overflow`] or [`NumError::Underflow`] if a big real
+    /// result lies beyond the exponent range of big reals. Exact arithmetic
+    /// never fails.
+    pub fn checked_add(&self, other: &Number) -> Result<Number, NumError> {
+        arithmetic(self, other, Op::Add)
+    }
+
+    /// `self - other`. See [`checked_add`](Self::checked_add).
+    ///
+    /// # Errors
+    ///
+    /// As for [`checked_add`](Self::checked_add).
+    pub fn checked_sub(&self, other: &Number) -> Result<Number, NumError> {
+        arithmetic(self, other, Op::Sub)
+    }
+
+    /// `self * other`. See [`checked_add`](Self::checked_add). An exact 0
+    /// times a big real is a big zero (Mathematica gives the exact 0).
+    ///
+    /// # Errors
+    ///
+    /// As for [`checked_add`](Self::checked_add).
+    pub fn checked_mul(&self, other: &Number) -> Result<Number, NumError> {
+        arithmetic(self, other, Op::Mul)
     }
 
     /// `1/self`.
     ///
     /// # Errors
     ///
-    /// [`NumError::DivisionByZero`] if `self` is 0.
+    /// [`NumError::DivisionByZero`] if `self` is 0; for reals, as for
+    /// [`checked_add`](Self::checked_add).
     pub fn recip(&self) -> Result<Number, NumError> {
-        Ok(Number::from(self.rational().recip()?))
+        Number::ONE.checked_div(self)
     }
 
-    /// `self / d`. There is no `/` operator, because division can fail.
+    /// `self / d`. See [`checked_add`](Self::checked_add).
     ///
     /// # Errors
     ///
     /// [`NumError::DivisionByZero`] if `d` is 0, or
-    /// [`NumError::Indeterminate`] if both are 0.
+    /// [`NumError::Indeterminate`] if both are 0; for reals, as for
+    /// [`checked_add`](Self::checked_add).
     pub fn checked_div(&self, d: &Number) -> Result<Number, NumError> {
-        if let (Repr::Integer(a), Repr::Integer(b)) = (&self.0, &d.0) {
-            return Ok(Number::from(Rational::new(a.clone(), b.clone())?));
-        }
-        Ok(Number::from(self.rational().checked_div(&d.rational())?))
+        arithmetic(self, d, Op::Div)
     }
 
-    /// `self` raised to the power `exp`, when the result is an exact number.
+    /// `self` raised to the power `exp`.
     ///
-    /// - `Ok(Some(x))`: the exact result. `4^(1/2) == 2`, `(4/9)^(-3/2) ==
-    ///   27/8`, `(-1)^(10^30) == 1`.
-    /// - `Ok(None)`: the result is not a rational number, so the expression
-    ///   should stay symbolic: `2^(1/2)`, and any fractional power of a
-    ///   negative number (`(-8)^(1/3)` is complex, as in Mathematica). Taking
-    ///   out perfect-power factors (`12^(1/2) == 2*3^(1/2)`) needs
-    ///   factorization and is left to the evaluator.
+    /// - `Ok(Some(x))`: the result. Exact powers are exact: `4^(1/2) == 2`,
+    ///   `(4/9)^(-3/2) == 27/8`, `(-1)^(10^30) == 1`. A real base with an
+    ///   exact exponent gives a correctly rounded real; see [`Real::pow`].
+    /// - `Ok(None)`: no number here, so the expression should stay
+    ///   symbolic:
+    ///   - an exact power that is not rational: `2^(1/2)`, and any
+    ///     fractional power of a negative number (`(-8)^(1/3)` is complex,
+    ///     as in Mathematica). Taking out perfect-power factors
+    ///     (`12^(1/2) == 2*3^(1/2)`) needs factorization and is left to the
+    ///     evaluator;
+    ///   - a real base whose result is not real, such as `(-8.)^(1/3)`;
+    ///   - any **real exponent**, such as `2^0.5`: it needs `Exp` and `Log`,
+    ///     which come with the elementary functions of Phase 3.
     ///
-    /// There is no size limit here; see [`Integer::pow`].
+    /// There is no size limit on exact results; see [`Integer::pow`].
     ///
     /// # Errors
     ///
-    /// - [`NumError::Indeterminate`] for `0^0`.
+    /// - [`NumError::Indeterminate`] for `0^0` of any type.
     /// - [`NumError::DivisionByZero`] for a negative power of 0, such as
-    ///   `0^-1` or `0^(-1/2)`.
-    /// - [`NumError::Overflow`] if the result could not fit in memory at all,
-    ///   such as `2^(2^70)`.
+    ///   `0^-1` or `0.^(-1/2)`.
+    /// - [`NumError::Overflow`] if an exact result could not fit in memory at
+    ///   all, such as `2^(2^70)`, or a big real result is beyond the range
+    ///   of big reals; [`NumError::Underflow`] for the latter below it.
     pub fn pow(&self, exp: &Number) -> Result<Option<Number>, NumError> {
         NumError::check_power(self.is_zero(), exp.signum().cmp(&0))?;
-        match &exp.0 {
-            Repr::Integer(e) => self.pow_integer(e).map(Some),
-            Repr::Rational(e) => self.pow_fraction(e),
+        match (&self.0, &exp.0) {
+            (_, Repr::Real(_)) => Ok(None),
+            (Repr::Real(x), _) => Ok(x.pow(&exp.rational())?.map(Number::from)),
+            (_, Repr::Integer(e)) => self.pow_integer(e).map(Some),
+            (_, Repr::Rational(e)) => self.pow_fraction(e),
         }
     }
 
-    /// `self^e` for an integer `e`, already checked by `check_power`.
+    /// `self^e` for an exact `self` and an integer `e`, already checked by
+    /// `check_power`.
     fn pow_integer(&self, e: &Integer) -> Result<Number, NumError> {
         // Bases whose powers never grow take exponents of any size.
         if self.is_zero() || self.is_one() {
@@ -183,11 +304,12 @@ impl Number {
         Ok(match base.0 {
             Repr::Integer(b) => Number::from(b.pow(n)?),
             Repr::Rational(b) => Number::from(b.pow(n)?), // b^0 == 1/1 is whole
+            Repr::Real(_) => unreachable!("exact base"),
         })
     }
 
-    /// `self^(p/q)` for a fraction with `q > 1`, already checked by
-    /// `check_power`.
+    /// `self^(p/q)` for an exact `self` and a fraction with `q > 1`, already
+    /// checked by `check_power`.
     fn pow_fraction(&self, e: &Rational) -> Result<Option<Number>, NumError> {
         if self.is_zero() || self.is_one() {
             return Ok(Some(self.clone())); // e > 0 when self is 0
@@ -224,16 +346,19 @@ impl fmt::Display for Number {
         match &self.0 {
             Repr::Integer(n) => fmt::Display::fmt(n, f),
             Repr::Rational(r) => fmt::Display::fmt(r, f),
+            Repr::Real(x) => fmt::Display::fmt(x, f),
         }
     }
 }
 
 impl fmt::Debug for Number {
-    /// The inner value's debug form: `Integer(5)` or `Rational(1/3)`.
+    /// The inner value's debug form: `Integer(5)`, `Rational(1/3)` or
+    /// `Real(1.5)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Repr::Integer(n) => fmt::Debug::fmt(n, f),
             Repr::Rational(r) => fmt::Debug::fmt(r, f),
+            Repr::Real(x) => fmt::Debug::fmt(x, f),
         }
     }
 }
@@ -242,6 +367,12 @@ impl Ord for Number {
     fn cmp(&self, other: &Self) -> Ordering {
         match (&self.0, &other.0) {
             (Repr::Integer(a), Repr::Integer(b)) => a.cmp(b),
+            (Repr::Real(x), Repr::Real(y)) => x.cmp(y),
+            // Equal values: the exact number first.
+            (Repr::Real(x), _) => real::cmp_exact(x, &other.rational()).then(Ordering::Greater),
+            (_, Repr::Real(y)) => real::cmp_exact(y, &self.rational())
+                .reverse()
+                .then(Ordering::Less),
             _ => self.rational().cmp(&other.rational()),
         }
     }
@@ -258,6 +389,12 @@ impl PartialOrd for Number {
 impl From<Integer> for Number {
     fn from(n: Integer) -> Self {
         Number(Repr::Integer(n))
+    }
+}
+
+impl From<Real> for Number {
+    fn from(x: Real) -> Self {
+        Number(Repr::Real(x))
     }
 }
 
@@ -286,74 +423,38 @@ from_primitive!(
 );
 
 // --- Arithmetic ------------------------------------------------------------
-//
-// Two integers use integer arithmetic directly. Anything else is computed as
-// fractions, and `From<Rational>` turns a whole result back into an Integer.
 
-fn add(a: &Number, b: &Number) -> Number {
-    if let (Repr::Integer(x), Repr::Integer(y)) = (&a.0, &b.0) {
-        return Number::from(x + y);
+/// `a op b`. Two integers use integer arithmetic directly, two exact numbers
+/// use fractions (and `From<Rational>` turns a whole result back into an
+/// Integer), and anything with a real goes to the real arithmetic.
+fn arithmetic(a: &Number, b: &Number, op: Op) -> Result<Number, NumError> {
+    match (&a.0, &b.0) {
+        (Repr::Real(x), Repr::Real(y)) => match op {
+            Op::Add => x.checked_add(y),
+            Op::Sub => x.checked_sub(y),
+            Op::Mul => x.checked_mul(y),
+            Op::Div => x.checked_div(y),
+        }
+        .map(Number::from),
+        (Repr::Real(x), _) => real::exact_op(x, &b.rational(), op, true).map(Number::from),
+        (_, Repr::Real(y)) => real::exact_op(y, &a.rational(), op, false).map(Number::from),
+        (Repr::Integer(x), Repr::Integer(y)) => Ok(match op {
+            Op::Add => Number::from(x + y),
+            Op::Sub => Number::from(x - y),
+            Op::Mul => Number::from(x * y),
+            Op::Div => Number::from(Rational::new(x.clone(), y.clone())?),
+        }),
+        _ => {
+            let (x, y) = (a.rational(), b.rational());
+            Ok(Number::from(match op {
+                Op::Add => &*x + &*y,
+                Op::Sub => &*x - &*y,
+                Op::Mul => &*x * &*y,
+                Op::Div => x.checked_div(&y)?,
+            }))
+        }
     }
-    Number::from(&*a.rational() + &*b.rational())
 }
-
-fn sub(a: &Number, b: &Number) -> Number {
-    if let (Repr::Integer(x), Repr::Integer(y)) = (&a.0, &b.0) {
-        return Number::from(x - y);
-    }
-    Number::from(&*a.rational() - &*b.rational())
-}
-
-fn mul(a: &Number, b: &Number) -> Number {
-    if let (Repr::Integer(x), Repr::Integer(y)) = (&a.0, &b.0) {
-        return Number::from(x * y);
-    }
-    Number::from(&*a.rational() * &*b.rational())
-}
-
-/// Implements an operator for every combination of owned and borrowed
-/// operands, plus its assigning form, all through one function on references.
-macro_rules! binop {
-    ($Trait:ident, $method:ident, $AssignTrait:ident, $assign:ident, $f:ident) => {
-        impl $Trait<&Number> for &Number {
-            type Output = Number;
-            fn $method(self, rhs: &Number) -> Number {
-                $f(self, rhs)
-            }
-        }
-        impl $Trait<Number> for &Number {
-            type Output = Number;
-            fn $method(self, rhs: Number) -> Number {
-                $f(self, &rhs)
-            }
-        }
-        impl $Trait<&Number> for Number {
-            type Output = Number;
-            fn $method(self, rhs: &Number) -> Number {
-                $f(&self, rhs)
-            }
-        }
-        impl $Trait<Number> for Number {
-            type Output = Number;
-            fn $method(self, rhs: Number) -> Number {
-                $f(&self, &rhs)
-            }
-        }
-        impl $AssignTrait<&Number> for Number {
-            fn $assign(&mut self, rhs: &Number) {
-                *self = $f(self, rhs);
-            }
-        }
-        impl $AssignTrait<Number> for Number {
-            fn $assign(&mut self, rhs: Number) {
-                *self = $f(self, &rhs);
-            }
-        }
-    };
-}
-binop!(Add, add, AddAssign, add_assign, add);
-binop!(Sub, sub, SubAssign, sub_assign, sub);
-binop!(Mul, mul, MulAssign, mul_assign, mul);
 
 impl Neg for &Number {
     type Output = Number;
@@ -361,6 +462,7 @@ impl Neg for &Number {
         match &self.0 {
             Repr::Integer(n) => Number(Repr::Integer(-n)),
             Repr::Rational(r) => Number(Repr::Rational(-r)),
+            Repr::Real(x) => Number(Repr::Real(-x)),
         }
     }
 }
@@ -369,6 +471,81 @@ impl Neg for Number {
     type Output = Number;
     fn neg(self) -> Number {
         -&self
+    }
+}
+
+// --- Reading ---------------------------------------------------------------
+
+impl FromStr for Number {
+    type Err = ParseNumberError;
+
+    /// Reads a number literal as Mathematica does:
+    ///
+    /// ```text
+    /// [sign] [base^^] digits [. digits] [` [precision]] [*^ [sign] exponent]
+    /// ```
+    ///
+    /// With a point or a precision mark the literal is a [`Real`]; see
+    /// [`Real::from_str_radix`]. Otherwise it is exact, `digits *
+    /// base^exponent`: `15*^3` is `15000`, `15*^-3` is `3/200`, and
+    /// `16^^ff*^2` is `65280`. The base is written in decimal, 2 to 36.
+    /// Fractions such as `1/3` are expressions, not literals.
+    ///
+    /// Exact literals have no size limit; `1*^(10^12)` asks for a
+    /// trillion-digit integer. Limits are the evaluator's job.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Real::from_str_radix`]; also
+    /// [`ParseNumberError::InvalidRadix`] for a bad base, and
+    /// [`ParseNumberError::OutOfRange`] for an exact literal whose exponent
+    /// is beyond `u64`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (negative, rest) = match s.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, s.strip_prefix('+').unwrap_or(s)),
+        };
+        let (radix, body) = match rest.split_once("^^") {
+            Some((base, body)) => {
+                ParseNumberError::check_digits(base, 10)?;
+                let radix = base.parse().unwrap_or(u32::MAX);
+                ParseNumberError::check_radix(radix)?;
+                (radix, body)
+            }
+            None => (10, rest),
+        };
+        if body.starts_with(['+', '-']) {
+            return Err(ParseNumberError::InvalidDigit); // as in 16^^-ff
+        }
+        if body.contains(['.', '`']) {
+            let sign = if negative { "-" } else { "" };
+            return Real::from_str_radix(&format!("{sign}{body}"), radix).map(Number::from);
+        }
+        let (digits, exponent) = match body.split_once("*^") {
+            Some((d, e)) => (d, Some(e)),
+            None => (body, None),
+        };
+        ParseNumberError::check_digits(digits, radix)?;
+        let n = Integer::from_str_radix(digits, radix)?;
+        let n = if negative { -n } else { n };
+        let Some(exponent) = exponent else {
+            return Ok(Number::from(n));
+        };
+        let magnitude = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        ParseNumberError::check_digits(magnitude, 10)?;
+        if n.is_zero() {
+            return Ok(Number::ZERO);
+        }
+        let power = magnitude
+            .parse()
+            .ok()
+            .and_then(|e| Integer::from(radix).pow(e).ok())
+            .ok_or(ParseNumberError::OutOfRange)?;
+        Ok(if exponent.starts_with('-') {
+            Number::from(Rational::new(n, power).expect("nonzero power"))
+        } else {
+            Number::from(n * power)
+        })
     }
 }
 

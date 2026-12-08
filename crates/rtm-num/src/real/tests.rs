@@ -44,12 +44,14 @@ fn is_correctly_rounded(r: &Real, exact: &Rational, bits: u32) -> bool {
     let len = sig.bit_len() as u32;
     assert!(len <= bits, "{r:?} has more than {bits} bits");
     let shift = bits - len;
-    let s_is_even = shift > 0 || !sig.bit(0);
     let ulp = pow2(mid.exponent() as i64 - i64::from(shift));
     let value = r.to_rational();
     let error = (exact - &value).abs();
     // Just below a power of two the spacing halves, so the bound does too.
     let at_power_of_two = len == 1;
+    // A power of two reached from below has the even significand 2^bits in
+    // the binade below (at 1 bit, 3 rounds to 4 = 0b10 * 2, not 2 = 0b1 * 2).
+    let s_is_even = shift > 0 || !sig.bit(0) || (at_power_of_two && exact.abs() < value.abs());
     let bound = if at_power_of_two && exact.abs() < value.abs() {
         ulp * Rational::new(Integer::ONE, Integer::from(4)).unwrap()
     } else {
@@ -62,7 +64,7 @@ fn is_correctly_rounded(r: &Real, exact: &Rational, bits: u32) -> bool {
     }
 }
 
-fn exact_op(x: &Rational, y: &Rational, op: Op) -> Rational {
+fn exact_q_op(x: &Rational, y: &Rational, op: Op) -> Rational {
     match op {
         Op::Add => x + y,
         Op::Sub => x - y,
@@ -132,7 +134,7 @@ fn overflow_and_underflow_become_big_reals() {
         assert_eq!(r.precision(), bits(53), "{a:?} {b:?}");
         assert!(is_correctly_rounded(
             &r,
-            &exact_op(&a.to_rational(), &b.to_rational(), op),
+            &exact_q_op(&a.to_rational(), &b.to_rational(), op),
             53
         ));
     }
@@ -258,7 +260,7 @@ proptest! {
                 prop_assert_eq!(r.clone(), m(ieee));
             } else {
                 prop_assert_eq!(r.precision(), bits(53));
-                prop_assert!(is_correctly_rounded(&r, &exact_op(&m(x).to_rational(), &m(y).to_rational(), op), 53));
+                prop_assert!(is_correctly_rounded(&r, &exact_q_op(&m(x).to_rational(), &m(y).to_rational(), op), 53));
             }
         }
     }
@@ -277,13 +279,13 @@ proptest! {
                     (Some(x), Some(y)) => (m(x).to_rational(), m(y).to_rational()),
                     _ => (a.to_rational(), b.to_rational()),
                 };
-                let exact = exact_op(&x, &y, op);
+                let exact = exact_q_op(&x, &y, op);
                 prop_assert!(r.is_machine() || r.precision() == bits(53));
                 prop_assert!(is_correctly_rounded(&r, &exact, 53), "{:?} {:?} -> {:?}", a, b, r);
             } else {
                 let p = a.precision().bits().min(b.precision().bits());
                 prop_assert_eq!(r.precision(), bits(p));
-                let exact = exact_op(&a.to_rational(), &b.to_rational(), op);
+                let exact = exact_q_op(&a.to_rational(), &b.to_rational(), op);
                 prop_assert!(is_correctly_rounded(&r, &exact, p), "{:?} {:?} -> {:?}", a, b, r);
             }
         }
@@ -329,5 +331,312 @@ proptest! {
         prop_assert_eq!((-&a).to_rational(), -a.to_rational());
         prop_assert_eq!((-&a).precision(), a.precision());
         prop_assert!(!a.abs().is_negative());
+    }
+}
+
+// --- Step 5c: exact operands, powers, rounding to integers -----------------
+
+/// `x op r` (or `r op x`) through `exact_op`, against the definition: a
+/// machine real converts `r` first, a big real rounds the exact result.
+fn check_exact_op(x: &Real, r: &Rational, op: Op, real_left: bool) -> Result<(), TestCaseError> {
+    let got = exact_op(x, r, op, real_left);
+    if x.is_machine() {
+        let y = Real::from_rational(r, Precision::Machine);
+        let want = if real_left {
+            real_op(x, &y, op)
+        } else {
+            real_op(&y, x, op)
+        };
+        prop_assert_eq!(got, want);
+        return Ok(());
+    }
+    let (a, b) = if real_left {
+        (x.to_rational(), r.clone())
+    } else {
+        (r.clone(), x.to_rational())
+    };
+    if let Op::Div = op {
+        if let Err(e) = NumError::check_division(a.is_zero(), b.is_zero()) {
+            prop_assert_eq!(got, Err(e));
+            return Ok(());
+        }
+    }
+    let got = got.unwrap();
+    let bits = x.precision().bits();
+    prop_assert_eq!(got.precision(), x.precision());
+    prop_assert!(
+        is_correctly_rounded(&got, &exact_q_op(&a, &b, op), bits),
+        "{:?} {:?} {:?} -> {:?}",
+        x,
+        op,
+        r,
+        got
+    );
+    Ok(())
+}
+
+/// The interval of values that round to the positive `r` at `bits` bits:
+/// the halfway points to its neighbours (inclusive on ties).
+fn rounding_interval(r: &Real, bits: u32) -> (Rational, Rational) {
+    let mid = exact_mid(r);
+    let len = mid.significand().clone().unsigned_abs().bit_len() as u32;
+    let ulp = pow2(mid.exponent() as i64 - i64::from(bits - len));
+    let v = r.to_rational();
+    let quarter = Rational::new(Integer::ONE, Integer::from(4)).unwrap();
+    let half = Rational::new(Integer::ONE, Integer::from(2)).unwrap();
+    let below = if len == 1 {
+        &ulp * &quarter
+    } else {
+        &ulp * &half
+    };
+    (&v - &below, &v + &(&ulp * &half))
+}
+
+#[test]
+fn exact_operands_far_apart() {
+    // The shortcuts for operands far apart, and their boundaries.
+    let third = Rational::new(Integer::ONE, Integer::from(3)).unwrap();
+    for e in [
+        -2000i64, -400, -130, -101, -100, -99, -60, 0, 60, 99, 100, 101, 130, 400, 2000,
+    ] {
+        for b in [1u32, 2, 53, 100] {
+            let x = Real::from_rational(&pow2(e), bits(b));
+            for r in [
+                third.clone(),
+                -&third,
+                pow2(-e),
+                -pow2(e),
+                Rational::from(Integer::from(7)),
+            ] {
+                for op in [Op::Add, Op::Sub, Op::Mul, Op::Div] {
+                    for left in [true, false] {
+                        check_exact_op(&x, &r, op, left).unwrap();
+                        check_exact_op(&-&x, &r, op, left).unwrap();
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tiny_real_moves_a_fraction_across_a_boundary() {
+    // r sits 1/(3 2^m) above the midpoint 1 + 2^-b between two b-bit
+    // values; x = -2^-(m+1) moves it below. Far smaller than r, x still
+    // decides the rounding, because r is that close to the boundary.
+    for b in [1u32, 2, 10, 53, 100] {
+        for m in (b + 3)..(b + 40) {
+            let midpoint = Rational::from(Integer::ONE) + pow2(-i64::from(b));
+            let r = &midpoint
+                + &(pow2(-i64::from(m)) * Rational::new(Integer::ONE, Integer::from(3)).unwrap());
+            let x = Real::from_rational(&-pow2(-i64::from(m) - 1), bits(b));
+            for op in [Op::Add, Op::Sub] {
+                for left in [true, false] {
+                    check_exact_op(&x, &r, op, left).unwrap();
+                    check_exact_op(&-&x, &r, op, left).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn roots_next_to_rounding_boundaries() {
+    use dashu_int::UBig;
+    let half = Rational::new(Integer::ONE, Integer::from(2)).unwrap();
+    let check = |x: &Integer, want: &Integer, b: u32| {
+        let x_real = Real::from_rational(&Rational::from(x.clone()), bits(b));
+        assert_eq!(
+            x_real.to_rational(),
+            Rational::from(x.clone()),
+            "x has b bits"
+        );
+        let y = x_real.pow(&half).unwrap().unwrap();
+        let want = Real::from_rational(&Rational::from(want.clone()), bits(b));
+        assert_eq!(y, want, "sqrt({x}) at {b} bits");
+    };
+    for b in [8u32, 20, 53, 60, 100, 150, 300, 1000] {
+        // B odd with b + 1 bits is the midpoint between the b-bit values
+        // B - 1 and B + 1. Find B with B^2 = -c (mod 2^(b+2)) by Hensel
+        // lifting; then x = B^2 + c has b bits, and sqrt(x) lies just above
+        // B (by about 2^-2b relative), so it rounds up to B + 1. Several c,
+        // so that B rounds to even both ways: a wrong answer then shows.
+        let n = b as usize + 2;
+        let modulus = UBig::ONE << n;
+        for c in [7u8, 15, 23, 31] {
+            let target = &modulus - UBig::from(c);
+            let mut r = UBig::ONE;
+            for j in 3..n {
+                let m = UBig::ONE << (j + 1);
+                if (&r * &r) % &m != &target % &m {
+                    r += UBig::ONE << (j - 1);
+                }
+            }
+            let half_mod = &modulus >> 1;
+            let r = &r % &half_mod;
+            let big_b = if r >= (&modulus >> 2) {
+                r
+            } else {
+                &half_mod - r
+            };
+            let big_b = Integer::from_ibig(big_b.into());
+            check(
+                &(&big_b * &big_b + Integer::from(c)),
+                &(&big_b + &Integer::ONE),
+                b,
+            );
+        }
+        // And just below a midpoint: (2^(b+1) - 1)^2 - 1 has b bits too.
+        let top = Integer::from(2).pow(u64::from(b) + 1).unwrap() - Integer::ONE;
+        check(&(&top * &top - Integer::ONE), &(&top - &Integer::ONE), b);
+    }
+}
+
+#[test]
+fn powers_of_reals() {
+    let q = |n: i64, d: i64| Rational::new(Integer::from(n), Integer::from(d)).unwrap();
+    let p = |x: f64, e: Rational| m(x).pow(&e);
+    assert_eq!(p(2.0, q(1, 2)), Ok(Some(m(std::f64::consts::SQRT_2))));
+    assert_eq!(p(1.5, q(3, 1)), Ok(Some(m(3.375))));
+    assert_eq!(p(1.5, q(0, 1)), Ok(Some(m(1.0))));
+    assert_eq!(p(4.0, q(1, 2)), Ok(Some(m(2.0))));
+    assert_eq!(p(4.0, q(-3, 2)), Ok(Some(m(0.125))));
+    assert_eq!(p(-2.0, q(3, 1)), Ok(Some(m(-8.0))));
+    assert_eq!(p(-2.0, q(-2, 1)), Ok(Some(m(0.25))));
+    assert_eq!(p(0.0, q(1, 2)), Ok(Some(m(0.0))));
+    assert_eq!(p(-8.0, q(1, 3)), Ok(None)); // complex principal root
+    assert_eq!(p(0.0, q(0, 1)), Err(NumError::Indeterminate));
+    assert_eq!(p(0.0, q(-1, 2)), Err(NumError::DivisionByZero));
+    // x^0 keeps the precision of x.
+    assert_eq!(big_q(3, 2, 100).pow(&q(0, 1)), Ok(Some(big_q(1, 1, 100))));
+    // Exact roots take the exact path: 2.25^(1/2) == 1.5 at 4 bits, and
+    // (2^-3000)^(1/3) == 2^-1000. (A root is never a rounding tie: the q-th
+    // power of a (b+1)-bit midpoint has more than b bits.)
+    assert_eq!(big_q(9, 4, 4).pow(&q(1, 2)), Ok(Some(big_q(3, 2, 4))));
+    let tiny = Real::from_rational(&pow2(-3000), bits(10));
+    assert_eq!(
+        tiny.pow(&q(1, 3)),
+        Ok(Some(Real::from_rational(&pow2(-1000), bits(10))))
+    );
+    // Machine overflow and underflow become 53-bit big reals.
+    assert_eq!(
+        p(2.0, q(1024, 1)),
+        Ok(Some(Real::from_rational(&pow2(1024), bits(53))))
+    );
+    assert_eq!(
+        p(2.0, q(-1075, 1)),
+        Ok(Some(Real::from_rational(&pow2(-1075), bits(53))))
+    );
+    // Far beyond the range of big reals.
+    let huge = Rational::from(Integer::from(10).pow(30).unwrap());
+    assert_eq!(big_q(3, 2, 20).pow(&huge), Err(NumError::Overflow));
+    assert_eq!(big_q(1, 3, 20).pow(&huge), Err(NumError::Underflow));
+    assert_eq!(big_q(3, 2, 20).pow(&-&huge), Err(NumError::Underflow));
+    assert_eq!(big_q(-1, 1, 20).pow(&huge), Ok(Some(big_q(1, 1, 20))));
+    // A base this close to 1 stays in range for a huge exponent:
+    // (1 + 2^-200)^(2^100) = 1 + 2^-100 + (about 2^-201).
+    let near_one = Real::from_rational(&(Rational::from(Integer::ONE) + pow2(-200)), bits(400));
+    let y = near_one.pow(&pow2(100)).unwrap().unwrap().to_rational();
+    let expected = Rational::from(Integer::ONE) + pow2(-100);
+    assert!((y - expected).abs() < pow2(-199));
+    // A root of degree 2^40 waits for Phase 3.
+    assert_eq!(m(2.0).pow(&pow2(-40)), Ok(None));
+}
+
+#[test]
+fn rounding_to_integers() {
+    let i = Integer::from;
+    for (x, floor, ceil, round) in [
+        (m(2.5), i(2), i(3), i(2)),
+        (m(3.5), i(3), i(4), i(4)),
+        (m(-2.5), i(-3), i(-2), i(-2)),
+        (m(-0.5), i(-1), i(0), i(0)),
+        (m(-1.5), i(-2), i(-1), i(-2)),
+        (m(1e-300), i(0), i(1), i(0)),
+        (m(-1e-300), i(-1), i(0), i(0)),
+        (m(0.0), i(0), i(0), i(0)),
+        (
+            m(1e20),
+            Integer::from(100_000_000_000_000_000_000i128),
+            Integer::from(100_000_000_000_000_000_000i128),
+            Integer::from(100_000_000_000_000_000_000i128),
+        ),
+        (big_q(3, 2, 100), i(1), i(2), i(2)),
+        (
+            Real::from_rational(&pow2(-100_000), bits(10)),
+            i(0),
+            i(1),
+            i(0),
+        ),
+    ] {
+        assert_eq!(
+            (x.floor(), x.ceil(), x.round()),
+            (Ok(floor), Ok(ceil), Ok(round)),
+            "{x:?}"
+        );
+    }
+}
+
+proptest! {
+    #[test]
+    fn exact_operands_are_handled_by_the_rules(x in any_real(), r in any_rational()) {
+        for op in [Op::Add, Op::Sub, Op::Mul, Op::Div] {
+            check_exact_op(&x, &r, op, true)?;
+            check_exact_op(&x, &r, op, false)?;
+        }
+    }
+
+    #[test]
+    fn exact_comparison(x in any_real(), r in any_rational(), nudge in -2i64..=2) {
+        // Also right next to x: x itself and x ± 2^-1000 (relative).
+        let exact = x.to_rational();
+        let near = &exact + &(&exact.abs() * &pow2(-1000) * Rational::from(Integer::from(nudge)));
+        for r in [r, exact, near] {
+            prop_assert_eq!(cmp_exact(&x, &r), x.to_rational().cmp(&r));
+        }
+    }
+
+    #[test]
+    fn integer_powers_are_correctly_rounded(x in any_real(), n in -25i64..25) {
+        let e = Rational::from(Integer::from(n));
+        let got = x.pow(&e);
+        if let Err(err) = NumError::check_power(x.is_zero(), n.cmp(&0)) {
+            prop_assert_eq!(got, Err(err));
+            return Ok(());
+        }
+        let got = got.unwrap().unwrap();
+        let v = x.to_rational();
+        let want = if n >= 0 { v.pow(n as u64) } else { v.recip().and_then(|r| r.pow(n.unsigned_abs())) }.unwrap();
+        prop_assert_eq!(&got, &Real::from_rational(&want, x.precision()));
+    }
+
+    #[test]
+    fn roots_are_correctly_rounded(
+        x in any_real().prop_filter_map("zero", |x| (!x.is_zero()).then(|| x.abs())),
+        p in prop_oneof![-6i64..=-1, 1i64..=6],
+        q in 2i64..=5,
+    ) {
+        let e = Rational::new(Integer::from(p), Integer::from(q)).unwrap();
+        let y = x.pow(&e).unwrap().unwrap();
+        prop_assert!(y.is_machine() == x.is_machine() || y.precision() == bits(53));
+        // y rounds the root t, t^q == x^p: the q-th powers of the ends of
+        // y's rounding interval enclose x^p.
+        let (lo, hi) = rounding_interval(&y, y.precision().bits());
+        let v = x.to_rational();
+        let x_p = if p > 0 { v.pow(p as u64) } else { v.recip().and_then(|r| r.pow(p.unsigned_abs())) }.unwrap();
+        let q = q as u64;
+        prop_assert!(lo.pow(q).unwrap() <= x_p && x_p <= hi.pow(q).unwrap(), "{:?}^({}) -> {:?}", x, e, y);
+        // A fraction (after reduction) of a negative base gives no real result.
+        if !e.denom().is_one() {
+            prop_assert_eq!((-&x).pow(&e), Ok(None));
+        }
+    }
+
+    #[test]
+    fn rounding_to_integers_matches_rationals(x in any_real()) {
+        let v = x.to_rational();
+        prop_assert_eq!(x.floor(), Ok(v.floor()));
+        prop_assert_eq!(x.ceil(), Ok(v.ceil()));
+        prop_assert_eq!(x.round(), Ok(v.round()));
     }
 }

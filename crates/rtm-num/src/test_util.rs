@@ -42,12 +42,17 @@ pub(crate) fn any_rational() -> impl Strategy<Value = Rational> {
     ]
 }
 
-/// Numbers of every type, through the normalizing constructors.
-pub(crate) fn any_number() -> impl Strategy<Value = Number> {
+/// Exact numbers, through the normalizing constructors.
+pub(crate) fn any_exact_number() -> impl Strategy<Value = Number> {
     prop_oneof![
         any_integer().prop_map(Number::from),
         any_rational().prop_map(Number::from),
     ]
+}
+
+/// Numbers of every type: exact numbers and reals.
+pub(crate) fn any_number() -> impl Strategy<Value = Number> {
+    prop_oneof![any_exact_number(), any_real().prop_map(Number::from)]
 }
 
 /// A big-real precision of `bits` bits.

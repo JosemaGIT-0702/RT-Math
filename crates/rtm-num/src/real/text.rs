@@ -15,7 +15,7 @@ use std::f64::consts::{LOG2_10, LOG10_2};
 use dashu_int::UBig;
 use dashu_int::ops::{BitTest, PowerOfTwo};
 
-use super::scale::{self, Dyadic, EXACT_LIMIT, IntRule};
+use super::scale::{self, Dyadic, EXACT_LIMIT, IntRule, Power};
 use super::{Mid, Precision, Real, Repr, negated, with_precision};
 use crate::error::ParseNumberError;
 
@@ -128,7 +128,7 @@ pub(super) fn parse(s: &str, radix: u32, limit: u128) -> Result<Real, ParseNumbe
         .filter(|k| k.unsigned_abs() < 1 << 70)
         .ok_or(ParseNumberError::OutOfRange)?;
     let x = Dyadic { sig: n, exp: 0 };
-    let mid = scale::to_bits(&x, radix, k, precision.bits(), limit)
+    let mid = scale::to_bits(&x, &Power::int(radix, k), precision.bits(), limit)
         .map_err(|_| ParseNumberError::OutOfRange)?;
     Ok(with_precision(
         if negative { negated(&mid) } else { mid },
@@ -350,17 +350,17 @@ fn shortest_digits(mid: &Mid, bits: u32, limit: u128) -> (String, i128) {
             sig: c.clone(),
             exp: 0,
         };
-        scale::to_bits(&c, 10, k, bits, limit).is_ok_and(|m| m == target)
+        scale::to_bits(&c, &Power::int(10, k), bits, limit).is_ok_and(|m| m == target)
     };
     // An n-digit decimal c * 10^k that reads back, if any.
     let try_digits = |n: i128| {
         let k = first - n + 1;
         let size = n.unsigned_abs() * 10 / 3 + 2;
-        let nearest = scale::to_int(&x, 10, -k, IntRule::Nearest, size, limit);
+        let nearest = scale::to_int(&x, &Power::int(10, -k), IntRule::Nearest, size, limit);
         if reads_back(&nearest, k) {
             return Some((nearest, k));
         }
-        let floor = scale::to_int(&x, 10, -k, IntRule::Floor, size, limit);
+        let floor = scale::to_int(&x, &Power::int(10, -k), IntRule::Floor, size, limit);
         let other = if nearest == floor {
             floor + UBig::ONE
         } else {
@@ -399,7 +399,7 @@ fn first_digit_exponent(x: &Dyadic, limit: u128) -> i128 {
     // x lies in [2^(lead-1), 2^lead); the estimate is within 1 of the answer.
     let mut e = ((x.lead() - 1) * LOG10_2_Q64) >> 64;
     loop {
-        let leading = scale::to_int(x, 10, -e, IntRule::Floor, 8, limit);
+        let leading = scale::to_int(x, &Power::int(10, -e), IntRule::Floor, 8, limit);
         if leading >= UBig::from(10u8) {
             e += 1;
         } else if leading == UBig::ZERO {

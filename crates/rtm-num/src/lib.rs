@@ -11,8 +11,8 @@
 //! this crate's public API, so the backend can change without breaking
 //! dependents.
 //!
-//! Status: Phase 1, in progress. Done: [`Integer`], [`Rational`], [`Number`] (exact numbers), [`Real`]
-//! (arithmetic; printing and its place in `Number` still to come).
+//! Status: Phase 1, in progress. Done: [`Integer`], [`Rational`], [`Real`]
+//! and [`Number`], which holds any of them. Still to come: `Zp`.
 
 mod error;
 mod integer;

@@ -568,13 +568,13 @@ proptest! {
         b in 1u32..200,
     ) {
         let exact = u128::MAX;
-        prop_assert_eq!(scale::to_bits(&x, base, k, b, 0), scale::to_bits(&x, base, k, b, exact));
+        prop_assert_eq!(scale::to_bits(&x, &Power::int(base, k), b, 0), scale::to_bits(&x, &Power::int(base, k), b, exact));
         // Integer results only where they stay small enough to compute.
         let small = x.lead() + k * 6 < 4000;
         for rule in [IntRule::Floor, IntRule::Nearest].into_iter().filter(|_| small) {
             prop_assert_eq!(
-                scale::to_int(&x, base, k, rule, 64, 0),
-                scale::to_int(&x, base, k, rule, 64, exact)
+                scale::to_int(&x, &Power::int(base, k), rule, 64, 0),
+                scale::to_int(&x, &Power::int(base, k), rule, 64, exact)
             );
         }
     }

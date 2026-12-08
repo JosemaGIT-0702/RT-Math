@@ -9,14 +9,33 @@ use std::hash::{BuildHasher, RandomState};
 use proptest::prelude::*;
 
 use super::*;
-use crate::test_util::{any_number, any_rational};
+use crate::Precision;
+use crate::test_util::{any_exact_number, any_integer, any_number, any_rational, any_real};
 
 /// RFC 0001: never a fraction with denominator 1.
 fn is_canonical(x: &Number) -> bool {
     match &x.0 {
         Repr::Integer(_) => true,
         Repr::Rational(r) => !r.is_integer(),
+        Repr::Real(_) => true,
     }
+}
+
+fn add(a: &Number, b: &Number) -> Number {
+    a.checked_add(b).unwrap()
+}
+
+fn sub(a: &Number, b: &Number) -> Number {
+    a.checked_sub(b).unwrap()
+}
+
+fn mul(a: &Number, b: &Number) -> Number {
+    a.checked_mul(b).unwrap()
+}
+
+/// A number literal, read as Mathematica reads it.
+fn num(s: &str) -> Number {
+    s.parse().unwrap_or_else(|e| panic!("{s:?}: {e}"))
 }
 
 fn int(n: i64) -> Number {
@@ -37,15 +56,15 @@ fn ten_to(n: u64) -> Number {
 
 #[test]
 fn whole_results_become_integers() {
-    let one = q(1, 2) + q(1, 2);
+    let one = add(&q(1, 2), &q(1, 2));
     assert_eq!(one.as_integer(), Some(&Integer::ONE));
     assert_eq!(one.as_rational(), None);
-    assert_eq!(int(2) * q(1, 2), Number::ONE);
-    assert_eq!(q(1, 3) - q(1, 3), Number::ZERO);
+    assert_eq!(mul(&int(2), &q(1, 2)), Number::ONE);
+    assert_eq!(sub(&q(1, 3), &q(1, 3)), Number::ZERO);
     assert_eq!(q(4, 2), int(2));
     assert_eq!(int(6).checked_div(&int(3)), Ok(int(2)));
     assert_eq!(int(1).checked_div(&q(1, 2)), Ok(int(2)));
-    assert_eq!(int(1) + q(1, 2), q(3, 2));
+    assert_eq!(add(&int(1), &q(1, 2)), q(3, 2));
     assert_eq!(
         q(1, 2).as_rational().map(Rational::denom),
         Some(&Integer::from(2))
@@ -84,7 +103,7 @@ fn powers_match_mathematica() {
         (q(1, 2), int(-2), Some(int(4))),
         (q(-1, 2), int(-3), Some(int(-8))),
         (int(-1), ten_to(30), Some(int(1))),
-        (int(-1), ten_to(30) + int(1), Some(int(-1))),
+        (int(-1), add(&ten_to(30), &int(1)), Some(int(-1))),
         (int(0), ten_to(30), Some(int(0))),
         (int(1), -ten_to(30), Some(int(1))),
     ];
@@ -114,16 +133,187 @@ fn order_and_printing() {
     assert_eq!(format!("{:?}", q(6, 3)), "Integer(2)");
 }
 
+// --- Reals in Number ----------------------------------------------------------
+
+#[test]
+fn literals_match_mathematica() {
+    for (text, want) in [
+        ("15", int(15)),
+        ("-15", int(-15)),
+        ("+7", int(7)),
+        ("15*^3", int(15000)),
+        ("15*^-3", q(3, 200)),
+        ("15*^+3", int(15000)),
+        ("16^^ff", int(255)),
+        ("16^^FF", int(255)),
+        ("-16^^ff", int(-255)),
+        ("16^^ff*^2", int(65280)),
+        ("16^^ff*^-1", q(255, 16)),
+        ("2^^101*^3", int(40)),
+        ("0*^-99999999999999999999999", int(0)),
+    ] {
+        assert_eq!(num(text), want, "{text}");
+    }
+    let real = |s: &str, radix| Number::from(Real::from_str_radix(s, radix).unwrap());
+    for (text, want) in [
+        ("1.5", real("1.5", 10)),
+        ("-1.5`30*^2", real("-1.5`30*^2", 10)),
+        ("15`", real("15.", 10)),
+        ("36^^z.z", real("z.z", 36)),
+        ("16^^ff`3", real("ff`3", 16)),
+        ("-2^^1.1`10", real("-1.1`10", 2)),
+    ] {
+        assert_eq!(num(text), want, "{text}");
+    }
+    use ParseNumberError::{Empty, InvalidDigit, InvalidPrecision, InvalidRadix, OutOfRange};
+    for (text, error) in [
+        ("", Empty),
+        ("-", Empty),
+        ("^^1", Empty),
+        ("16^^", Empty),
+        ("1*^", Empty),
+        ("16^^-ff", InvalidDigit),
+        ("x^^1", InvalidDigit),
+        ("1/2", InvalidDigit),
+        ("1e5", InvalidDigit),
+        ("--1", InvalidDigit),
+        ("1^^1", InvalidRadix(1)),
+        ("37^^1", InvalidRadix(37)),
+        ("99999999999^^1", InvalidRadix(u32::MAX)),
+        ("1*^99999999999999999999999", OutOfRange),
+        ("16^^ff``3", InvalidPrecision),
+    ] {
+        assert_eq!(text.parse::<Number>(), Err(error), "{text:?}");
+    }
+}
+
+#[test]
+fn mixed_arithmetic_matches_mathematica() {
+    assert_eq!(add(&num("1.5"), &q(1, 3)), num("1.8333333333333333"));
+    assert_eq!(add(&int(0), &num("1.5")), num("1.5"));
+    assert_eq!(mul(&int(0), &num("1.5")), num("0."));
+    assert_eq!(sub(&num("1.5"), &q(1, 2)), num("1."));
+    assert_eq!(sub(&q(1, 2), &num("1.5")), num("-1."));
+    assert_eq!(mul(&q(1, 3), &num("3`30")), num("1`30"));
+    assert_eq!(
+        add(&num("1`30"), &q(1, 3)),
+        Number::from(Real::from_rational(
+            &Rational::new(Integer::from(4), Integer::from(3)).unwrap(),
+            Precision::from_digits(30.0).unwrap()
+        ))
+    );
+    // Machine overflow: a 53-bit big real.
+    assert_eq!(add(&ten_to(400), &num("1.")).to_string(), "1.`15.9*^400");
+    assert_eq!(
+        num("1.").checked_div(&int(0)),
+        Err(NumError::DivisionByZero)
+    );
+    assert_eq!(
+        int(1).checked_div(&num("0.")),
+        Err(NumError::DivisionByZero)
+    );
+    assert_eq!(int(0).checked_div(&num("0.")), Err(NumError::Indeterminate));
+    assert_eq!(num("0.").checked_div(&int(0)), Err(NumError::Indeterminate));
+    assert_eq!(num("4.").recip(), Ok(num("0.25")));
+    // Values, and identities only for exact numbers.
+    assert!(num("0.").is_zero() && !num("0.").is_exact());
+    assert!(num("1.`30").is_one() && num("1").is_one() && !num("1.5").is_one());
+    assert_eq!(-num("1.5"), num("-1.5"));
+    assert_eq!(num("-1.5").abs(), num("1.5"));
+}
+
+#[test]
+fn powers_with_reals_match_mathematica() {
+    for (base, exp, want) in [
+        ("1.5", "0", Some("1.")),
+        ("0.", "2", Some("0.")),
+        ("1.5", "3", Some("3.375")),
+        ("2.", "1/2", Some("1.4142135623730951")),
+        ("4.", "1/2", Some("2.")),
+        ("-2.", "2", Some("4.")),
+        ("-8.", "1/3", None), // complex
+        ("2", "0.5", None),   // real exponent: Phase 3
+        ("2.", "2.", None),
+    ] {
+        let exp = match exp.split_once('/') {
+            Some((n, d)) => q(n.parse().unwrap(), d.parse().unwrap()),
+            None => num(exp),
+        };
+        assert_eq!(num(base).pow(&exp), Ok(want.map(num)), "{base}^{exp}");
+    }
+    assert_eq!(num("0.").pow(&int(0)), Err(NumError::Indeterminate));
+    assert_eq!(int(0).pow(&num("0.")), Err(NumError::Indeterminate));
+    assert_eq!(num("0.").pow(&int(-1)), Err(NumError::DivisionByZero));
+    assert_eq!(int(0).pow(&num("-1.5")), Err(NumError::DivisionByZero));
+}
+
+#[test]
+fn rounding_to_integers() {
+    let i = Integer::from;
+    for (x, floor, ceil, round) in [
+        (num("2.5"), i(2), i(3), i(2)),
+        (num("-2.5"), i(-3), i(-2), i(-2)),
+        (q(5, 2), i(2), i(3), i(2)),
+        (q(-7, 2), i(-4), i(-3), i(-4)),
+        (int(-3), i(-3), i(-3), i(-3)),
+        (num("1.5`30"), i(1), i(2), i(2)),
+    ] {
+        assert_eq!(
+            (x.floor(), x.ceil(), x.round()),
+            (Ok(floor), Ok(ceil), Ok(round)),
+            "{x}"
+        );
+    }
+}
+
+#[test]
+fn order_across_types() {
+    // RFC 0001: by value, then exact, machine, big by precision. Mathematica
+    // puts 0.5 before 1/2 but 1 before 1.; RT-Math always puts exact first.
+    let mut v = vec![
+        num("1.`30"),
+        num("1."),
+        int(1),
+        num("0.5"),
+        q(1, 2),
+        num("1.`20"),
+        q(1, 3),
+        num("0.3333333333333333"),
+    ];
+    v.sort();
+    let want = [
+        num("0.3333333333333333"),
+        q(1, 3),
+        q(1, 2),
+        num("0.5"),
+        int(1),
+        num("1."),
+        num("1.`20"),
+        num("1.`30"),
+    ];
+    assert_eq!(v, want);
+    // Both directions of every exact-real tie.
+    for (exact, real) in [
+        (q(1, 2), num("0.5")),
+        (int(1), num("1.")),
+        (int(1), num("1.`30")),
+        (int(0), num("0.")),
+    ] {
+        assert_eq!(exact.cmp(&real), Ordering::Less, "{exact} {real}");
+        assert_eq!(real.cmp(&exact), Ordering::Greater, "{real} {exact}");
+    }
+}
+
 // --- Random tests against Rational arithmetic --------------------------------
 
 proptest! {
     #[test]
-    fn arithmetic_matches_rational(a in any_number(), b in any_number()) {
+    fn arithmetic_matches_rational(a in any_exact_number(), b in any_exact_number()) {
         let (ra, rb) = (a.rational().into_owned(), b.rational().into_owned());
         for (got, want) in [
-            (&a + &b, &ra + &rb),
-            (&a - &b, &ra - &rb),
-            (&a * &b, &ra * &rb),
+            (add(&a, &b), &ra + &rb),
+            (sub(&a, &b), &ra - &rb),
+            (mul(&a, &b), &ra * &rb),
             (-&a, -&ra),
             (a.abs(), ra.abs()),
         ] {
@@ -138,16 +328,7 @@ proptest! {
     }
 
     #[test]
-    fn assigning_operators_agree(a in any_number(), b in any_number()) {
-        let mut x = a.clone();
-        x += &b;
-        x *= &b;
-        x -= &a;
-        prop_assert_eq!(x, (&a + &b) * &b - &a);
-    }
-
-    #[test]
-    fn integer_powers_match_rational(a in any_number(), e in -12i64..12) {
+    fn integer_powers_match_rational(a in any_exact_number(), e in -12i64..12) {
         let got = a.pow(&int(e));
         let ra = a.rational().into_owned();
         let want = if e >= 0 {
@@ -185,9 +366,44 @@ proptest! {
     }
 
     #[test]
-    fn order_matches_rational(a in any_number(), b in any_number()) {
+    fn order_matches_rational(a in any_exact_number(), b in any_exact_number()) {
         prop_assert_eq!(a.cmp(&b), a.rational().cmp(&b.rational()));
         prop_assert_eq!(a.signum(), a.cmp(&Number::ZERO) as i32);
+    }
+
+    /// RFC 0001's order across all types: by exact value, then exact,
+    /// machine, big by precision; and `Equal` exactly when `==`.
+    #[test]
+    fn order_across_all_types(a in any_number(), b in any_number()) {
+        let value = |x: &Number| x.as_real().map_or_else(|| x.rational().into_owned(), Real::to_rational);
+        let rank = |x: &Number| x.as_real().map_or((0, 0), |r| if r.is_machine() { (1, 0) } else { (2, r.precision().bits()) });
+        let want = value(&a).cmp(&value(&b)).then(rank(&a).cmp(&rank(&b)));
+        prop_assert_eq!(a.cmp(&b), want);
+        prop_assert_eq!(a.cmp(&b).is_eq(), a == b);
+        prop_assert_eq!(a.signum(), value(&a).signum());
+    }
+
+    /// Arithmetic with a real operand is the real arithmetic.
+    #[test]
+    fn arithmetic_with_reals(x in any_real(), b in any_number()) {
+        let a = Number::from(x.clone());
+        for (got, want) in [
+            (a.checked_add(&b), b.as_real().map_or_else(|| crate::real::exact_op(&x, &b.rational(), Op::Add, true), |y| x.checked_add(y))),
+            (b.checked_sub(&a), b.as_real().map_or_else(|| crate::real::exact_op(&x, &b.rational(), Op::Sub, false), |y| y.checked_sub(&x))),
+            (a.checked_mul(&b), b.as_real().map_or_else(|| crate::real::exact_op(&x, &b.rational(), Op::Mul, true), |y| x.checked_mul(y))),
+            (b.checked_div(&a), b.as_real().map_or_else(|| crate::real::exact_op(&x, &b.rational(), Op::Div, false), |y| y.checked_div(&x))),
+        ] {
+            prop_assert_eq!(got, want.map(Number::from));
+        }
+    }
+
+    /// Integers and reals read back from their text; fractions are
+    /// expressions, not literals.
+    #[test]
+    fn literals_round_trip(
+        x in prop_oneof![any_integer().prop_map(Number::from), any_real().prop_map(Number::from)],
+    ) {
+        prop_assert_eq!(x.to_string().parse::<Number>(), Ok(x));
     }
 
     #[test]

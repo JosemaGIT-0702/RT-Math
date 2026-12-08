@@ -253,7 +253,7 @@ impl Real {
     ///
     /// Allocates about `|exponent|` bits, so it is crate-internal until a
     /// caller needs it and bounds the exponent first.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by Number from step 5c"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests need it so far"))]
     pub(crate) fn to_rational(&self) -> Rational {
         let mid = match &self.0 {
             Repr::Machine(x) => exact_f64(*x),
@@ -271,6 +271,59 @@ impl Real {
         } else {
             Rational::new(sig, two_to(exp)).expect("2^e is nonzero")
         }
+    }
+
+    /// The greatest integer `<= self`, like `Floor`: `Floor[-0.5] == -1`.
+    ///
+    /// The integer has as many bits as the real's exponent: `Floor[1.*^400]`
+    /// is exact. Limits on its size are the evaluator's job.
+    ///
+    /// # Errors
+    ///
+    /// None yet. With the error bounds of Phase 3, a real whose bounds
+    /// contain an integer will have no certain floor.
+    pub fn floor(&self) -> Result<Integer, NumError> {
+        Ok(self.to_integer_by(Rational::floor))
+    }
+
+    /// The least integer `>= self`, like `Ceiling`. See [`floor`](Self::floor).
+    ///
+    /// # Errors
+    ///
+    /// As for [`floor`](Self::floor).
+    pub fn ceil(&self) -> Result<Integer, NumError> {
+        Ok(self.to_integer_by(Rational::ceil))
+    }
+
+    /// The nearest integer, ties to even, like `Round`: `Round[2.5] == 2`,
+    /// `Round[-2.5] == -2`. See [`floor`](Self::floor).
+    ///
+    /// # Errors
+    ///
+    /// As for [`floor`](Self::floor).
+    pub fn round(&self) -> Result<Integer, NumError> {
+        Ok(self.to_integer_by(Rational::round))
+    }
+
+    /// `rule` applied to the exact value, without building a huge fraction
+    /// for a tiny value.
+    fn to_integer_by(&self, rule: fn(&Rational) -> Integer) -> Integer {
+        let mid = exact_mid(self);
+        let sig = mid.significand();
+        let e = mid.exponent();
+        if e >= 0 {
+            // A whole number: every rule gives it back.
+            return Integer::from_ibig(sig << e as usize);
+        }
+        let shift = e.unsigned_abs();
+        let value = if shift > sig.unsigned_abs().bit_len() + 1 {
+            // 0 < |self| < 1/4: every rule treats it like ±1/4.
+            Rational::new(Integer::from(mid_signum(&mid)), Integer::from(4))
+        } else {
+            let den = Integer::from(2).pow(shift as u64).expect("small power");
+            Rational::new(Integer::from_ibig(sig.clone()), den)
+        };
+        rule(&value.expect("nonzero denominator"))
     }
 
     /// `self + other`. See the type documentation for the precision rules.
@@ -401,8 +454,9 @@ fn round_op(
 
 // --- Arithmetic ------------------------------------------------------------
 
-#[derive(Clone, Copy)]
-enum Op {
+/// An arithmetic operation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Op {
     Add,
     Sub,
     Mul,
@@ -606,8 +660,12 @@ impl fmt::Debug for Real {
     }
 }
 
+mod exact;
+mod pow;
 mod scale;
 mod text;
+
+pub(crate) use exact::{cmp_exact, exact_op};
 
 #[cfg(test)]
 mod tests;
