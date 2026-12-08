@@ -9,7 +9,9 @@
 use dashu_int::IBig;
 use proptest::prelude::*;
 
-use crate::{Integer, Number, Rational};
+use core::num::NonZeroU32;
+
+use crate::{Integer, Number, Precision, Rational, Real};
 
 /// Integers from every region that matters: small, around the i64
 /// boundaries (where promotion happens) and big.
@@ -45,5 +47,39 @@ pub(crate) fn any_number() -> impl Strategy<Value = Number> {
     prop_oneof![
         any_integer().prop_map(Number::from),
         any_rational().prop_map(Number::from),
+    ]
+}
+
+/// A big-real precision of `bits` bits.
+pub(crate) fn bits(bits: u32) -> Precision {
+    Precision::Bits(NonZeroU32::new(bits).expect("at least 1 bit"))
+}
+
+/// Normal `f64` values of both signs, over the whole exponent range.
+pub(crate) fn any_normal_f64() -> impl Strategy<Value = f64> {
+    use proptest::num::f64::{NEGATIVE, NORMAL, POSITIVE};
+    NORMAL | POSITIVE | NEGATIVE
+}
+
+/// Reals from every region that matters: ordinary and extreme machine reals
+/// (near the overflow and underflow limits), big reals of 2 to 300 bits, and
+/// big reals far outside the f64 range.
+pub(crate) fn any_real() -> impl Strategy<Value = Real> {
+    let machine = |x: f64| Real::from_f64(x).expect("finite");
+    prop_oneof![
+        any_normal_f64().prop_map(machine),
+        (-1000i32..1000).prop_map(move |n| machine(f64::from(n) / 8.0)),
+        (1.0f64..2.0, -1022i32..-1000).prop_map(move |(m, e)| machine(m * 2f64.powi(e))),
+        (1.0f64..2.0, 1000i32..1024).prop_map(move |(m, e)| machine(m * 2f64.powi(e))),
+        (any_rational(), 2u32..300).prop_map(|(r, b)| Real::from_rational(&r, bits(b))),
+        (any::<bool>(), any::<bool>(), 300u64..400, 2u32..120).prop_map(|(neg, tiny, k, b)| {
+            let p = Integer::from(10).pow(k).unwrap();
+            let x = if tiny {
+                Rational::new(Integer::ONE, p).unwrap()
+            } else {
+                Rational::from(p)
+            };
+            Real::from_rational(&if neg { -x } else { x }, bits(b))
+        }),
     ]
 }

@@ -11,12 +11,14 @@
 //! this crate's public API, so the backend can change without breaking
 //! dependents.
 //!
-//! Status: Phase 1, in progress. Done: [`Integer`], [`Rational`], [`Number`] (exact numbers).
+//! Status: Phase 1, in progress. Done: [`Integer`], [`Rational`], [`Number`] (exact numbers), [`Real`]
+//! (arithmetic; printing and its place in `Number` still to come).
 
 mod error;
 mod integer;
 mod number;
 mod rational;
+mod real;
 #[cfg(test)]
 mod test_util;
 
@@ -24,3 +26,4 @@ pub use error::{NumError, ParseNumberError};
 pub use integer::Integer;
 pub use number::Number;
 pub use rational::Rational;
+pub use real::{Precision, Real};

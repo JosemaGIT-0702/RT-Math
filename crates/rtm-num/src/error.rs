@@ -26,6 +26,9 @@ pub enum NumError {
     /// where Mathematica returns `Overflow[]`. This is a physical limit, not
     /// a policy: limits on result size are the evaluator's job.
     Overflow,
+    /// A nonzero result too small to exist as a number at all, such as a big
+    /// real below `2^(-2^63)`, where Mathematica returns `Underflow[]`.
+    Underflow,
 }
 
 impl fmt::Display for NumError {
@@ -34,6 +37,7 @@ impl fmt::Display for NumError {
             NumError::DivisionByZero => "division by zero",
             NumError::Indeterminate => "indeterminate result",
             NumError::Overflow => "result too large to represent",
+            NumError::Underflow => "result too small to represent",
         })
     }
 }

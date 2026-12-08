@@ -13,6 +13,7 @@ publish = false
 # Each must be license-compatible with MPL-2.0 (LICENSING.md, rule 4).
 [workspace.dependencies]
 dashu-int = "0.6"	# MIT OR Apache-2.0; big-integer backend of rtm-num
+dashu-float = "0.6"	# MIT OR Apache-2.0; big-real backend of rtm-num
 proptest = "1"		# MIT OR Apache-2.0; tests only
 dashu-ratio = "0.6"	# MIT OR Apache-2.0; tests only (reference for Rational)
 

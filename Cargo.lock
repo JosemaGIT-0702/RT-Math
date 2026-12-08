@@ -52,6 +52,8 @@ checksum = "60a7c8fda8ea66c2b2db9ce4f2cebc5b15481bb666a2eaa512235fa2c4b8dc03"
 dependencies = [
  "dashu-base",
  "dashu-int",
+ "num-modular",
+ "num-order",
  "static_assertions",
 ]
 
@@ -300,6 +302,7 @@ version = "0.0.0"
 name = "rtm-num"
 version = "0.0.0"
 dependencies = [
+ "dashu-float",
  "dashu-int",
  "dashu-ratio",
  "proptest",
