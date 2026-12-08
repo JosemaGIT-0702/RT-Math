@@ -358,6 +358,9 @@ version = "0.0.0"
 [[package]]
 name = "rtm-core"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+]
 
 [[package]]
 name = "rtm-eval"
