@@ -6,6 +6,7 @@
 
 //! Error types shared by all number types.
 
+use core::cmp::Ordering;
 use core::fmt;
 
 /// An operation whose mathematical result is undefined.
@@ -34,6 +35,34 @@ impl fmt::Display for NumError {
 
 impl std::error::Error for NumError {}
 
+// The checks below are the single source of the rules they enforce. Every
+// number type calls them, so a rule cannot drift between types.
+impl NumError {
+    /// Checks a division `a/d`, given which operands are 0: `x/0` is a
+    /// division by zero, and `0/0` has no defined value.
+    pub(crate) fn check_division(
+        dividend_is_zero: bool,
+        divisor_is_zero: bool,
+    ) -> Result<(), NumError> {
+        match (divisor_is_zero, dividend_is_zero) {
+            (false, _) => Ok(()),
+            (true, true) => Err(NumError::Indeterminate),
+            (true, false) => Err(NumError::DivisionByZero),
+        }
+    }
+
+    /// Checks a power `b^e`, given whether the base is 0 and the sign of the
+    /// exponent: `0^0` has no defined value, and a negative power of 0 is a
+    /// division by zero (`0^-n = 1/0^n`). Every other power is defined.
+    pub(crate) fn check_power(base_is_zero: bool, exponent_sign: Ordering) -> Result<(), NumError> {
+        match (base_is_zero, exponent_sign) {
+            (true, Ordering::Equal) => Err(NumError::Indeterminate),
+            (true, Ordering::Less) => Err(NumError::DivisionByZero),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// The text could not be read as a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -60,3 +89,48 @@ impl fmt::Display for ParseNumberError {
 }
 
 impl std::error::Error for ParseNumberError {}
+
+impl ParseNumberError {
+    /// Checks a base for reading or writing numbers: 2 to 36, as in `16^^ff`.
+    pub(crate) fn check_radix(radix: u32) -> Result<(), ParseNumberError> {
+        if (2..=36).contains(&radix) {
+            Ok(())
+        } else {
+            Err(ParseNumberError::InvalidRadix(radix))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn division_rule() {
+        let check = NumError::check_division;
+        assert_eq!(check(false, false), Ok(())); // 1/2
+        assert_eq!(check(true, false), Ok(())); // 0/2
+        assert_eq!(check(false, true), Err(NumError::DivisionByZero)); // 1/0
+        assert_eq!(check(true, true), Err(NumError::Indeterminate)); // 0/0
+    }
+
+    #[test]
+    fn power_rule() {
+        use Ordering::{Equal, Greater, Less};
+        let check = NumError::check_power;
+        assert_eq!(check(false, Less), Ok(())); // 2^-1
+        assert_eq!(check(false, Equal), Ok(())); // 2^0
+        assert_eq!(check(true, Greater), Ok(())); // 0^2
+        assert_eq!(check(true, Equal), Err(NumError::Indeterminate)); // 0^0
+        assert_eq!(check(true, Less), Err(NumError::DivisionByZero)); // 0^-1
+    }
+
+    #[test]
+    fn radix_rule() {
+        let check = ParseNumberError::check_radix;
+        assert_eq!(check(2), Ok(()));
+        assert_eq!(check(36), Ok(()));
+        assert_eq!(check(1), Err(ParseNumberError::InvalidRadix(1)));
+        assert_eq!(check(37), Err(ParseNumberError::InvalidRadix(37)));
+    }
+}

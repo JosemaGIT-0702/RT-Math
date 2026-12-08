@@ -9,6 +9,7 @@ use std::hash::{BuildHasher, RandomState};
 use proptest::prelude::*;
 
 use super::*;
+use crate::test_util::any_integer;
 
 /// The one-representation rule: big only when outside i64 range.
 fn is_canonical(x: &Integer) -> bool {
@@ -144,24 +145,13 @@ fn printing() {
     assert_eq!(format!("{:?}", Integer::from(-3)), "Integer(-3)");
 }
 
-// --- Random tests against the backend ----------------------------------------
-
-/// Integers from every region that matters: small, around the i64
-/// boundaries (where promotion happens) and big.
-fn any_integer() -> impl Strategy<Value = Integer> {
-    prop_oneof![
-        any::<i64>().prop_map(Integer::from),
-        (-100i64..100).prop_map(Integer::from),
-        (-4i128..=4).prop_map(|d| Integer::from(i128::from(i64::MAX) + d)),
-        (-4i128..=4).prop_map(|d| Integer::from(i128::from(i64::MIN) + d)),
-        (any::<bool>(), prop::collection::vec(any::<u64>(), 1..5)).prop_map(|(neg, words)| {
-            let m = words
-                .iter()
-                .fold(IBig::ZERO, |acc, w| (acc << 64) + IBig::from(*w));
-            Integer::from_ibig(if neg { -m } else { m })
-        }),
-    ]
+#[test]
+#[should_panic(expected = "base 37 is not between 2 and 36")]
+fn printing_in_an_invalid_base_panics() {
+    Integer::from(1).to_string_radix(37);
 }
+
+// --- Random tests against the backend ----------------------------------------
 
 proptest! {
     #[test]

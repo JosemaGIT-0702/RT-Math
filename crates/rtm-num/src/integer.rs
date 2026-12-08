@@ -151,7 +151,7 @@ impl Integer {
     /// [`NumError::DivisionByZero`] if `d` is 0, or [`NumError::Indeterminate`]
     /// if both are 0.
     pub fn div_rem_floor(&self, d: &Integer) -> Result<(Integer, Integer), NumError> {
-        check_divisor(self, d)?;
+        NumError::check_division(self.is_zero(), d.is_zero())?;
         Ok(match (&self.0, &d.0) {
             (Repr::Small(a), Repr::Small(b)) => {
                 let (a, b) = (*a, *b);
@@ -232,12 +232,9 @@ impl Integer {
     ///
     /// [`NumError::Indeterminate`] for `0^0` (RFC 0002, deviation 4).
     pub fn pow(&self, exp: u32) -> Result<Integer, NumError> {
+        NumError::check_power(self.is_zero(), exp.cmp(&0))?;
         if exp == 0 {
-            return if self.is_zero() {
-                Err(NumError::Indeterminate)
-            } else {
-                Ok(Integer::ONE)
-            };
+            return Ok(Integer::ONE);
         }
         if let Repr::Small(n) = self.0 {
             match n {
@@ -289,9 +286,7 @@ impl Integer {
     ///
     /// See [`ParseNumberError`].
     pub fn from_str_radix(s: &str, radix: u32) -> Result<Integer, ParseNumberError> {
-        if !(2..=36).contains(&radix) {
-            return Err(ParseNumberError::InvalidRadix(radix));
-        }
+        ParseNumberError::check_radix(radix)?;
         let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
         if digits.is_empty() {
             return Err(ParseNumberError::Empty);
@@ -315,22 +310,10 @@ impl Integer {
     ///
     /// If `radix` is not between 2 and 36.
     pub fn to_string_radix(&self, radix: u32) -> String {
-        assert!(
-            (2..=36).contains(&radix),
-            "base {radix} is not between 2 and 36"
-        );
+        if let Err(e) = ParseNumberError::check_radix(radix) {
+            panic!("{e}");
+        }
         self.ibig().in_radix(radix as u8).to_string() // radix <= 36: no truncation
-    }
-}
-
-/// The error for dividing `a` by `d`, if `d` is 0.
-fn check_divisor(a: &Integer, d: &Integer) -> Result<(), NumError> {
-    if !d.is_zero() {
-        Ok(())
-    } else if a.is_zero() {
-        Err(NumError::Indeterminate)
-    } else {
-        Err(NumError::DivisionByZero)
     }
 }
 
