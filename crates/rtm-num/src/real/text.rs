@@ -53,7 +53,7 @@ impl Real {
     /// - [`ParseNumberError::InvalidDigit`] for anything else out of place,
     ///   including separators (`1_0.5`), spaces and `e` exponents (`1.5e3`).
     /// - [`ParseNumberError::InvalidPrecision`] for a precision that is not a
-    ///   positive decimal number, or an accuracy mark (``1.5``30``).
+    ///   positive decimal number, or an accuracy mark (```1.5``30```).
     /// - [`ParseNumberError::OutOfRange`] for a nonzero value beyond the
     ///   range of big reals, such as `1.*^(10^30)`.
     pub fn from_str_radix(s: &str, radix: u32) -> Result<Real, ParseNumberError> {

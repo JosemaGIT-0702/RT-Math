@@ -127,7 +127,7 @@ pub enum ParseNumberError {
     /// A base outside `2..=36`.
     InvalidRadix(u32),
     /// A precision mark that is not a positive decimal number, as in
-    /// ``1.5`0`` or ``1.5`x``. Accuracy marks (``1.5``30``) are not
+    /// ``1.5`0`` or ``1.5`x``. Accuracy marks (```1.5``30```) are not
     /// supported yet either: they come with ball arithmetic (Phase 3).
     InvalidPrecision,
     /// A real whose magnitude lies beyond the range of big reals (about

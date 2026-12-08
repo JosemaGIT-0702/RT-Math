@@ -23,7 +23,8 @@
 //!
 //! An element does not record its field, so it stays one machine word in
 //! vectors and matrices. Passing an element to a field it does not belong
-//! to is not detected and gives meaningless values.
+//! to is not detected: it gives meaningless values, or an arithmetic
+//! overflow panic in debug builds.
 //!
 //! Elements are not numbers in the sense of [`Number`](crate::Number): they
 //! never mix with integers, rationals or reals in arithmetic, as Mathematica's
