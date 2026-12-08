@@ -73,8 +73,8 @@ FORM-style streaming mode for huge expressions (after phase 8; see RFC 0001, Q5)
 | Phase | Deliverable | Milestone that proves it works |
 |---|---|---|
 | 0 | Repo, licensing, design RFCs | RFCs 0001–0006 accepted |
-| 1 | `rtm-core` + `rtm-num` + parser/printer + REPL | `Expand[(a+b)^20]`, correct and fast |
-| 2 | Pattern matcher + evaluator + local packages (`./packages/`, `stdlib/`; not yet locked) | `D` (differentiation) written *as a package* |
+| 1 | `rtm-core` + `rtm-num` + parser/printer + REPL | Input parses, builds and prints back (`FullForm`, `InputForm`) unchanged; core benchmarks |
+| 2 | Pattern matcher + evaluator + local packages (`./packages/`, `stdlib/`; not yet locked) | `Expand[(a+b)^20]`, correct and fast; `D` (differentiation) written *as a package* |
 | 3 | `rtm.toml` + lockfile (packages and methods), local method registry, compiled interfaces in `rtm-plugin-api`, `rtm-numeric`, ball arithmetic in `rtm-num` (changes results, RFC 0001) | `NIntegrate` with 3 swappable, inspectable methods |
 | 4 | Polynomials / rational functions | `Together`, `Factor`, `Apart`, `Simplify` v1 |
 | 5 | Plugin API (WASM) | A third-party plugin adds a function |

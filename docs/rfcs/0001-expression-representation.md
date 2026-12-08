@@ -30,9 +30,8 @@ pub struct Expr(Arc<Node>);          // cheap clone, shareable across threads
 
 enum Node {
     Symbol(SymbolId),                // interned, see below
-    Integer(Integer),                // small-int fast path, big-int fallback
-    Rational(Rational),              // always normalized, denominator > 1
-    Real(Real),                      // see "Number tower"
+    Number(Number),                  // rtm-num's Number: Integer, Rational
+                                     // (normalized, denominator > 1) or Real
     String(Arc<str>),
     Normal { head: Expr, args: Box<[Expr]>, meta: Meta },
 }
@@ -43,6 +42,10 @@ struct Meta {
 }
 ```
 
+- Numbers are stored as one `rtm-num` `Number`, which already guarantees
+  that a rational's denominator is greater than 1, and orders and hashes
+  numbers itself *(decided 2026-12-08)*. Finite-field elements (`Zp`) are not
+  `Number`s and are not stored in expressions for now.
 - `Expr` is **immutable**. Transformations build new expressions and share
   unchanged subtrees.
 - The structural hash is computed at construction, so hashing and the fast
@@ -90,7 +93,10 @@ struct Meta {
   symbols are never freed. Whether a symbol is temporary is fixed when it is
   created and stored as a **creation flag in the global table**, next to its
   name and id; the per-session `Temporary` attribute mirrors that flag, so no
-  session decides for another *(decided 2026-12-04)*.
+  session decides for another *(decided 2026-12-04)*. *Phasing (decided
+  2026-12-08):* Phase 1 stores the creation flag; reference counting and id
+  reuse arrive in Phase 2 with `Module`, the first construct that creates
+  temporary symbols.
 
 ### Canonical order
 
@@ -112,6 +118,12 @@ designed so that two flat-encoded terms can be compared by their bytes
   order reads them (RFC 0004, "Large data") *(decided 2026-12-04)*;
 - **documented** in the user docs, since output follows it unless a printer
   reorders terms for display (see below).
+
+The ranking *(decided 2026-12-08)*: numbers, then strings, then symbols,
+then normal expressions. Numbers follow `Number`'s total order. Normal
+expressions compare their heads, then their arguments left to right, and a
+shorter argument list that is a prefix of a longer one comes first, so
+`3 + "s" + a + f[a] + f[a, b] + f[b] + g[a]` is in canonical order.
 
 Hashes are still used for the fast path of equality and for hash tables.
 
