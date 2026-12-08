@@ -6,9 +6,14 @@ members = ["crates/*", "apps/*"]
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.85"
-# Default for engine crates. rtm-plugin-api overrides this (MIT OR Apache-2.0).
-license = "MPL-2.0"
+license = "MPL-2.0"	# Default for engine crates. rtm-plugin-api overrides this (MIT OR Apache-2.0).
 publish = false
+
+# Third-party dependency versions, shared by every crate that uses them.
+# Each must be license-compatible with MPL-2.0 (LICENSING.md, rule 4).
+[workspace.dependencies]
+dashu-int = "0.6"	# MIT OR Apache-2.0; big-integer backend of rtm-num
+proptest = "1"		# MIT OR Apache-2.0; tests only
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

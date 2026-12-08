@@ -6,4 +6,15 @@
 
 //! Exact and arbitrary-precision numbers: integers, rationals, finite fields, reals.
 //!
-//! Status: skeleton (Phase 0). See `ARCHITECTURE.md`.
+//! The number tower is specified in RFC 0001 ("Number tower"). The big-number
+//! backend (`dashu`) is an implementation detail: no backend type appears in
+//! this crate's public API, so the backend can change without breaking
+//! dependents.
+//!
+//! Status: Phase 1, in progress. Done: [`Integer`].
+
+mod error;
+mod integer;
+
+pub use error::{NumError, ParseNumberError};
+pub use integer::Integer;
