@@ -11,8 +11,10 @@
 //! this crate's public API, so the backend can change without breaking
 //! dependents.
 //!
-//! Status: Phase 1, in progress. Done: [`Integer`], [`Rational`], [`Real`]
-//! and [`Number`], which holds any of them. Still to come: `Zp`.
+//! Status: Phase 1, in progress. Done: [`Integer`], [`Rational`], [`Real`],
+//! [`Number`], which holds any of them, and prime fields ([`PrimeField`],
+//! whose elements are [`Zp`]). Still to come: the tools of modular
+//! algorithms (Chinese remainders, rational reconstruction).
 
 mod error;
 mod integer;
@@ -21,9 +23,11 @@ mod rational;
 mod real;
 #[cfg(test)]
 mod test_util;
+mod zp;
 
 pub use error::{NumError, ParseNumberError};
 pub use integer::Integer;
 pub use number::Number;
 pub use rational::Rational;
 pub use real::{Precision, Real};
+pub use zp::{ModulusError, PrimeField, Zp};
