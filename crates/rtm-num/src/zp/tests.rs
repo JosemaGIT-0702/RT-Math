@@ -253,3 +253,33 @@ proptest! {
         prop_assert_eq!(f.inv(am).unwrap(), f.pow(a, &-&m).unwrap());
     }
 }
+
+proptest! {
+    #[test]
+    fn montgomery_matches_plain_arithmetic(
+        m in (1u64..1 << 62).prop_map(|k| 2 * k + 1),
+        a in any::<u64>(),
+        b in any::<u64>(),
+        e in any::<u64>(),
+    ) {
+        // Any odd modulus below 2^63, not only primes, and the extremes.
+        for m in [m, 3, (1 << 63) - 1] {
+            let mont = Montgomery::new(m);
+            let (x, y) = (mont.enter(a), mont.enter(b));
+            prop_assert!(x < m && y < m);
+            prop_assert_eq!(mont.leave(x), a % m);
+            prop_assert_eq!(mont.leave(mont.mul(x, y)), mul_mod(a % m, b % m, m));
+            prop_assert_eq!(mont.leave(mont.pow(x, e)), pow_mod(a % m, e, m));
+        }
+    }
+
+    #[test]
+    fn primality_paths_agree(n in (19u64..1 << 62).prop_map(|k| 2 * k + 1)) {
+        // The Montgomery path (below 2^63) against the plain one.
+        const BASES: [u64; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+        let small_factor = BASES.iter().any(|&q| n % q == 0);
+        let plain = !small_factor
+            && miller_rabin(n, BASES, 1, n - 1, |a, e| pow_mod(a, e, n), |x| mul_mod(x, x, n));
+        prop_assert_eq!(is_prime(n), plain);
+    }
+}

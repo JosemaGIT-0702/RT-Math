@@ -16,6 +16,7 @@ dashu-int = "0.6"	# MIT OR Apache-2.0; big-integer backend of rtm-num
 dashu-float = "0.6"	# MIT OR Apache-2.0; big-real backend of rtm-num
 proptest = "1"		# MIT OR Apache-2.0; tests only
 dashu-ratio = "0.6"	# MIT OR Apache-2.0; tests only (reference for Rational)
+divan = "0.1"		# MIT OR Apache-2.0; benchmarks only
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

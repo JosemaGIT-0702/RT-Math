@@ -491,11 +491,11 @@ proptest! {
         prop_assert_eq!(&x, &Real::from_rational(&value, x.precision()), "base {}: {}", radix, text);
     }
 
-    /// Machine literals read like the standard library's correctly rounded
-    /// parser.
+    /// Machine literals read on the general path like the standard
+    /// library's correctly rounded parser, which the fast path uses.
     #[test]
     fn machine_reading_matches_std(digits in "[1-9][0-9]{0,16}", exp in -300i32..300) {
-        let ours = real(&format!("{digits}.*^{exp}"));
+        let ours = parse_general(&format!("{digits}.*^{exp}"), 10, EXACT_LIMIT).unwrap();
         let std: f64 = format!("{digits}e{exp}").parse().unwrap();
         prop_assume!(std.is_normal());
         prop_assert_eq!(ours.to_f64(), Some(std));
@@ -628,6 +628,34 @@ proptest! {
     #[test]
     fn text_paths_agree(x in any_real(), (text, _) in any_literal()) {
         prop_assert_eq!(to_text(&x, 0), to_text(&x, u128::MAX));
-        prop_assert_eq!(parse(&text, 10, 0), parse(&text, 10, u128::MAX));
+        prop_assert_eq!(parse_general(&text, 10, 0), parse_general(&text, 10, u128::MAX));
+    }
+
+    /// The fast path for decimal machine literals agrees with the general
+    /// path on everything: literals of every shape, sign, mark and size,
+    /// down to the subnormal range and up to overflow.
+    #[test]
+    fn machine_fast_path_agrees(
+        sign in "(|-|\\+)",
+        whole in "[0-9]{0,20}",
+        fraction in "(|\\.[0-9]{0,20})",
+        mark in "(|`|`20)",
+        exp in prop_oneof![Just(String::new()), (-330i32..330).prop_map(|e| format!("*^{e}"))],
+    ) {
+        let text = format!("{sign}{whole}{fraction}{mark}{exp}");
+        prop_assert_eq!(parse(&text, 10, EXACT_LIMIT), parse_general(&text, 10, EXACT_LIMIT), "{}", text);
+    }
+
+    /// Around the smallest normal `f64` (2.2250738585072014e-308), where
+    /// the standard parser's subnormal rounding and our 53-bit rounding can
+    /// differ. With a `` ` `` mark, any number of digits stays machine.
+    #[test]
+    fn machine_fast_path_at_the_bottom_of_the_range(m in 22_250_738_585_071_990u64..22_250_738_585_072_040) {
+        for tail in ["", "0", "1", "49", "5", "500000000001", "51", "99"] {
+            let e = 324 + tail.len();
+            for text in [format!("{m}{tail}.*^-{e}"), format!("{m}{tail}.`*^-{e}")] {
+                prop_assert_eq!(parse(&text, 10, EXACT_LIMIT), parse_general(&text, 10, EXACT_LIMIT), "{}", text);
+            }
+        }
     }
 }

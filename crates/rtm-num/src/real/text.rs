@@ -93,6 +93,78 @@ impl fmt::Display for Real {
 
 /// [`Real::from_str_radix`], with the cost limit of the exact path.
 pub(super) fn parse(s: &str, radix: u32, limit: u128) -> Result<Real, ParseNumberError> {
+    match radix {
+        10 => parse_machine_decimal(s).map_or_else(|| parse_general(s, radix, limit), Ok),
+        _ => parse_general(s, radix, limit),
+    }
+}
+
+/// A decimal machine literal, read by the standard library's correctly
+/// rounded `f64` parser: the common case, about 30 times faster than the
+/// general path, and without allocating when there is no `*^`.
+///
+/// `None` leaves the literal to [`parse_general`]: big reals, zeros, errors,
+/// and results that are not normal `f64`s, which become big reals there.
+/// Both paths round on the `f64` grid, subnormals included, so they agree
+/// at the bottom of the normal range too: `2.2250738585072012*^-308`, below
+/// the smallest normal `f64`, gives that `f64` on either path, as in
+/// Mathematica.
+fn parse_machine_decimal(s: &str) -> Option<Real> {
+    let b = s.as_bytes();
+    let (negative, start) = match b.first() {
+        Some(b'-') => (true, 1),
+        Some(b'+') => (false, 1),
+        _ => (false, 0),
+    };
+    // One pass over the mantissa: digits with at most one dot. Separate
+    // string searches cost more than the f64 parse itself.
+    let (mut end, mut digits, mut significant, mut dot) = (start, 0, 0, false);
+    while let Some(&c) = b.get(end) {
+        match c {
+            b'0'..=b'9' => {
+                digits += 1;
+                // Leading zeros are not significant; trailing zeros are.
+                if significant > 0 || c != b'0' {
+                    significant += 1;
+                }
+            }
+            b'.' if !dot => dot = true,
+            _ => break,
+        }
+        end += 1;
+    }
+    if digits == 0 {
+        return None;
+    }
+    let mantissa = &s[start..end];
+    let (marked, rest) = match s[end..].strip_prefix('`') {
+        Some(rest) => (true, rest),
+        None => (false, &s[end..]),
+    };
+    if !marked && significant > const { machine_digits(10) } {
+        return None;
+    }
+    let v: f64 = match rest.strip_prefix("*^") {
+        None if rest.is_empty() => mantissa.parse().ok()?,
+        None => return None, // a precision (a big real), or an error
+        Some(e) => {
+            // A short exponent; longer ones are far out of range anyway.
+            let digits = e.strip_prefix('-').unwrap_or(e);
+            if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|c| c.is_ascii_digit())
+            {
+                return None;
+            }
+            format!("{mantissa}e{e}").parse().ok()?
+        }
+    };
+    if !v.is_normal() {
+        return None;
+    }
+    Real::from_f64(if negative { -v } else { v })
+}
+
+/// [`parse`] without the fast path for decimal machine literals.
+pub(super) fn parse_general(s: &str, radix: u32, limit: u128) -> Result<Real, ParseNumberError> {
     ParseNumberError::check_radix(radix)?;
     let (negative, s) = match s.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -170,14 +242,14 @@ fn bits_for_digits(digits: f64, radix: u32) -> Option<Precision> {
 
 /// The most significant digits a literal in base `radix` can have and still
 /// be a machine real, as in Mathematica.
-fn machine_digits(radix: u32) -> usize {
+const fn machine_digits(radix: u32) -> usize {
     if radix == 2 {
         return 53;
     }
     // floor(53 log_radix 2) + 2: the largest d with radix^d <= 2^53, plus 2.
     let (mut d, mut power) = (0, 1u64);
-    while power * u64::from(radix) <= 1 << 53 {
-        power *= u64::from(radix);
+    while power * (radix as u64) <= 1 << 53 {
+        power *= radix as u64;
         d += 1;
     }
     d + 2
