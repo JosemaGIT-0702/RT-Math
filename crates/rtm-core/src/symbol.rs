@@ -22,6 +22,8 @@ use core::fmt;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock};
 
+use crate::hash::{StableHasher, Tag};
+
 #[cfg(test)]
 mod tests;
 
@@ -152,6 +154,12 @@ impl SymbolId {
             .then_with(|| a.context().cmp(b.context()))
     }
 
+    /// The symbol's structural hash, computed from its name when it was
+    /// created.
+    pub(crate) fn structural_hash(self) -> u64 {
+        TABLE.entry(self).hash
+    }
+
     /// Builds an id from a raw index. Only for ids the table hands out.
     pub(crate) const fn from_index(index: u32) -> SymbolId {
         SymbolId(index)
@@ -232,6 +240,9 @@ struct Entry {
     name: Arc<str>,
     context_len: usize,
     temporary: bool,
+    /// Structural hash of the symbol, from its name, so it does not depend
+    /// on the order in which symbols were created.
+    hash: u64,
 }
 
 impl Entry {
@@ -311,6 +322,7 @@ impl Table {
             name: Arc::clone(&name),
             context_len,
             temporary,
+            hash: StableHasher::of(Tag::Symbol, full_name),
         };
         assert!(
             slots[offset].set(fresh).is_ok(),

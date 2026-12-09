@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The expression type (RFC 0001, "The expression type").
+
+use core::fmt;
+use core::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use rtm_num::{Integer, Number, Rational, Real};
+
+use crate::hash::{StableHasher, Tag};
+use crate::symbol::SymbolId;
+
+#[cfg(test)]
+mod tests;
+
+/// An expression: an atom (symbol, number or string) or a normal expression
+/// `head[arg1, arg2, ...]`, whose head is itself an expression.
+///
+/// `Expr` is immutable and cheap to clone (one atomic increment): clones
+/// and transformed expressions share unchanged subtrees. It is `Send` and
+/// `Sync`.
+///
+/// Equality (`==`) is structural identity, Mathematica's `SameQ`: `1`,
+/// `1.` and a 30-digit `1` are three different expressions, and so are the
+/// symbol `x` and the string `"x"`. Mathematical equality (`Equal`) is the
+/// evaluator's job. Normal expressions carry a structural hash computed
+/// when they are built, so comparing two that differ is usually O(1).
+///
+/// Very deep expressions are safe: comparing and dropping them use loops,
+/// not recursion, so depth is limited by memory, not by the call stack.
+#[derive(Clone)]
+pub struct Expr(Arc<Node>);
+
+/// The node layout is private (RFC 0001), so it can change without breaking
+/// any code outside this module.
+enum Node {
+    Symbol(SymbolId),
+    Number(Number),
+    String(Box<str>),
+    Normal(Normal),
+}
+
+struct Normal {
+    /// The head, then the arguments: one allocation per node.
+    items: Box<[Expr]>,
+    /// Structural hash of the whole expression.
+    hash: u64,
+}
+
+/// A borrowed view of an expression, for matching on its kind.
+#[derive(Debug, Clone, Copy)]
+pub enum ExprKind<'a> {
+    /// A symbol.
+    Symbol(SymbolId),
+    /// A number: an integer, a rational with denominator > 1, or a real.
+    Number(&'a Number),
+    /// A string.
+    String(&'a str),
+    /// A normal expression `head[args...]`.
+    Normal {
+        /// The head.
+        head: &'a Expr,
+        /// The arguments, possibly none.
+        args: &'a [Expr],
+    },
+}
+
+impl Expr {
+    /// The symbol `id` as an expression.
+    pub fn symbol(id: SymbolId) -> Expr {
+        Expr(Arc::new(Node::Symbol(id)))
+    }
+
+    /// A number as an expression.
+    pub fn number(n: impl Into<Number>) -> Expr {
+        Expr(Arc::new(Node::Number(n.into())))
+    }
+
+    /// A string as an expression.
+    pub fn string(s: impl Into<Box<str>>) -> Expr {
+        Expr(Arc::new(Node::String(s.into())))
+    }
+
+    /// The normal expression `head[args...]`.
+    ///
+    /// Arguments are stored as given: sorting the arguments of `Orderless`
+    /// heads and flattening `Flat` ones is the evaluator's job, because
+    /// attributes belong to a session.
+    pub fn normal(head: impl Into<Expr>, args: impl IntoIterator<Item = Expr>) -> Expr {
+        let args = args.into_iter();
+        let mut items = Vec::with_capacity(1 + args.size_hint().0);
+        items.push(head.into());
+        items.extend(args);
+        let items = items.into_boxed_slice();
+        let mut h = StableHasher::new(Tag::Normal);
+        for item in &items {
+            h.add(item.structural_hash());
+        }
+        h.add(items.len() as u64);
+        let hash = h.finish();
+        Expr(Arc::new(Node::Normal(Normal { items, hash })))
+    }
+
+    /// The expression's kind, with borrowed contents.
+    pub fn kind(&self) -> ExprKind<'_> {
+        match &*self.0 {
+            Node::Symbol(id) => ExprKind::Symbol(*id),
+            Node::Number(n) => ExprKind::Number(n),
+            Node::String(s) => ExprKind::String(s),
+            Node::Normal(n) => ExprKind::Normal {
+                head: &n.items[0],
+                args: &n.items[1..],
+            },
+        }
+    }
+
+    /// The symbol, if the expression is one.
+    pub fn as_symbol(&self) -> Option<SymbolId> {
+        match &*self.0 {
+            Node::Symbol(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The number, if the expression is one.
+    pub fn as_number(&self) -> Option<&Number> {
+        match &*self.0 {
+            Node::Number(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// The string's contents, if the expression is a string.
+    pub fn as_str(&self) -> Option<&str> {
+        match &*self.0 {
+            Node::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Whether the expression is an atom: a symbol, number or string.
+    pub fn is_atom(&self) -> bool {
+        !matches!(&*self.0, Node::Normal(_))
+    }
+
+    /// Whether the expression is the symbol `id`.
+    pub fn is_symbol(&self, id: SymbolId) -> bool {
+        self.as_symbol() == Some(id)
+    }
+
+    /// The head of a normal expression; `None` for atoms. (Mathematica's
+    /// `Head` also gives heads of atoms, such as `Integer`; that is the
+    /// evaluator's job.)
+    pub fn head(&self) -> Option<&Expr> {
+        match &*self.0 {
+            Node::Normal(n) => Some(&n.items[0]),
+            _ => None,
+        }
+    }
+
+    /// The arguments of a normal expression; empty for atoms.
+    pub fn args(&self) -> &[Expr] {
+        match &*self.0 {
+            Node::Normal(n) => &n.items[1..],
+            _ => &[],
+        }
+    }
+
+    /// Whether the expression is a normal expression whose head is the
+    /// symbol `id`, as in `e.has_head(system::Plus)`.
+    pub fn has_head(&self, id: SymbolId) -> bool {
+        self.head().is_some_and(|h| h.is_symbol(id))
+    }
+
+    /// The structural hash: equal expressions have equal hashes. It is the
+    /// same on every run of the same build, and is never written to disk or
+    /// shown, so it may change between versions.
+    pub fn structural_hash(&self) -> u64 {
+        match &*self.0 {
+            Node::Symbol(id) => id.structural_hash(),
+            Node::Number(n) => StableHasher::of(Tag::Number, n),
+            Node::String(s) => StableHasher::of(Tag::String, s),
+            Node::Normal(n) => n.hash,
+        }
+    }
+
+    /// Whether two expressions are the same node in memory. `true` implies
+    /// `a == b`; the converse does not hold.
+    pub fn ptr_eq(a: &Expr, b: &Expr) -> bool {
+        Arc::ptr_eq(&a.0, &b.0)
+    }
+}
+
+impl PartialEq for Expr {
+    fn eq(&self, other: &Expr) -> bool {
+        // Pairs still to compare. Most comparisons end at the top node, so
+        // the vector only allocates when there is a subtree to walk.
+        let mut pending: Vec<(&Expr, &Expr)> = Vec::new();
+        let (mut a, mut b) = (self, other);
+        loop {
+            if !Expr::ptr_eq(a, b) {
+                match (&*a.0, &*b.0) {
+                    (Node::Normal(x), Node::Normal(y)) => {
+                        if x.hash != y.hash || x.items.len() != y.items.len() {
+                            return false;
+                        }
+                        // Reversed, so heads are compared first.
+                        pending.extend(x.items.iter().zip(y.items.iter()).rev());
+                    }
+                    (Node::Symbol(x), Node::Symbol(y)) if x == y => {}
+                    (Node::Number(x), Node::Number(y)) if x == y => {}
+                    (Node::String(x), Node::String(y)) if x == y => {}
+                    _ => return false,
+                }
+            }
+            match pending.pop() {
+                Some((x, y)) => (a, b) = (x, y),
+                None => return true,
+            }
+        }
+    }
+}
+
+impl Eq for Expr {}
+
+impl Hash for Expr {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.structural_hash());
+    }
+}
+
+impl Drop for Normal {
+    // The default drop recurses once per level and overflows the stack on
+    // deep expressions. Instead, children this node owns alone are moved to
+    // a work list and emptied before they drop, so no drop ever recurses.
+    fn drop(&mut self) {
+        let mut pending = core::mem::take(&mut self.items).into_vec();
+        while let Some(expr) = pending.pop() {
+            if let Some(Node::Normal(mut n)) = Arc::into_inner(expr.0) {
+                pending.extend(core::mem::take(&mut n.items));
+            }
+        }
+    }
+}
+
+/// Writes the expression in `FullForm` style, with short symbol names:
+/// `Plus[x, Times[2, y], "s"]`. Printing proper, with contexts, operators
+/// and `InputForm`, belongs to `rtm-lang`.
+impl fmt::Debug for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        enum Item<'a> {
+            Expr(&'a Expr),
+            Text(&'static str),
+        }
+        // A work list instead of recursion, like `eq` and `drop`.
+        let mut pending = vec![Item::Expr(self)];
+        while let Some(item) = pending.pop() {
+            match item {
+                Item::Text(s) => f.write_str(s)?,
+                Item::Expr(e) => match e.kind() {
+                    ExprKind::Symbol(id) => f.write_str(id.name().short())?,
+                    ExprKind::Number(n) => write!(f, "{n}")?,
+                    ExprKind::String(s) => write!(f, "{s:?}")?,
+                    ExprKind::Normal { head, args } => {
+                        pending.push(Item::Text("]"));
+                        for (i, arg) in args.iter().enumerate().rev() {
+                            pending.push(Item::Expr(arg));
+                            if i > 0 {
+                                pending.push(Item::Text(", "));
+                            }
+                        }
+                        pending.push(Item::Text("["));
+                        pending.push(Item::Expr(head));
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+}
+
+impl From<SymbolId> for Expr {
+    fn from(id: SymbolId) -> Expr {
+        Expr::symbol(id)
+    }
+}
+
+impl From<Number> for Expr {
+    fn from(n: Number) -> Expr {
+        Expr::number(n)
+    }
+}
+
+impl From<Integer> for Expr {
+    fn from(n: Integer) -> Expr {
+        Expr::number(n)
+    }
+}
+
+impl From<Rational> for Expr {
+    /// A rational with denominator 1 becomes an integer.
+    fn from(n: Rational) -> Expr {
+        Expr::number(n)
+    }
+}
+
+impl From<Real> for Expr {
+    fn from(x: Real) -> Expr {
+        Expr::number(x)
+    }
+}
+
+impl From<i64> for Expr {
+    fn from(n: i64) -> Expr {
+        Expr::number(Integer::from(n))
+    }
+}

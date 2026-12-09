@@ -8,11 +8,15 @@
 //! (RFC 0001).
 //!
 //! Status: in progress (Phase 1). Done so far: the global symbol table
-//! ([`SymbolId`]) and the ``System` `` symbols with fixed ids ([`system`]).
+//! ([`SymbolId`]), the ``System` `` symbols with fixed ids ([`system`]) and
+//! the expression type ([`Expr`]).
 
 #![warn(missing_docs)]
 
+mod expr;
+mod hash;
 mod symbol;
 pub mod system;
 
+pub use expr::{Expr, ExprKind};
 pub use symbol::{SymbolError, SymbolId, SymbolName};

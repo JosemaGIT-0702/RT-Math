@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rtm-num = { path = "../rtm-num" }
 
 [dev-dependencies]
 proptest.workspace = true
