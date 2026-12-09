@@ -329,6 +329,344 @@ const EXAMPLES: &[(Op, Form, Examples)] = &[
             ("a ||\nb", "Or[a, b]"),
         ],
     ),
+    (
+        Op::Question,
+        Form::Left,
+        &[
+            ("x_?f", "PatternTest[Pattern[x, Blank[]], f]"),
+            ("_?f", "PatternTest[Blank[], f]"),
+            (
+                "x_?f[#]&",
+                "Function[PatternTest[Pattern[x, Blank[]], f][Slot[1]]]",
+            ),
+            (
+                "x_?(f[#]&)",
+                "PatternTest[Pattern[x, Blank[]], Function[f[Slot[1]]]]",
+            ),
+            ("x_?f:d", "PatternTest[Pattern[x, Blank[]], Pattern[f, d]]"),
+            ("a^b?c", "Power[a, PatternTest[b, c]]"),
+            ("a?b^c", "Power[PatternTest[a, b], c]"),
+            ("-a?b", "Times[-1, PatternTest[a, b]]"),
+            ("a?b[c]", "PatternTest[a, b][c]"),
+            ("a?-b", "PatternTest[a, Times[-1, b]]"),
+            ("a?b!", "Factorial[PatternTest[a, b]]"),
+            ("f[x]?g", "PatternTest[f[x], g]"),
+            ("a b?c", "Times[a, PatternTest[b, c]]"),
+            ("a?b[c]?d", "PatternTest[PatternTest[a, b][c], d]"),
+            ("a?b..", "Repeated[PatternTest[a, b]]"),
+            ("a?b|c", "Alternatives[PatternTest[a, b], c]"),
+        ],
+    ),
+    (
+        Op::AtStar,
+        Form::Flat,
+        &[
+            ("f@*g@*h", "Composition[f, g, h]"),
+            ("f@*g@x", "Composition[f, g][x]"),
+            ("f@*g[x]", "Composition[f, g[x]]"),
+            ("f@*g/*h", "RightComposition[Composition[f, g], h]"),
+        ],
+    ),
+    (
+        Op::SlashStar,
+        Form::Flat,
+        &[
+            ("f/*g/*h", "RightComposition[f, g, h]"),
+            ("f/*g@*h", "RightComposition[f, Composition[g, h]]"),
+        ],
+    ),
+    (
+        Op::At,
+        Form::Right,
+        &[
+            ("f@x", "f[x]"),
+            ("f@g@x", "f[g[x]]"),
+            ("f@x+y", "Plus[f[x], y]"),
+            ("f@x^2", "Power[f[x], 2]"),
+            ("f@x[y]", "f[x[y]]"),
+            ("-f@x", "Times[-1, f[x]]"),
+            ("f@x!", "Factorial[f[x]]"),
+            ("f@x@*g", "f[Composition[x, g]]"),
+            ("#&@x", "Function[Slot[1]][x]"),
+            ("f@#&", "Function[f[Slot[1]]]"),
+        ],
+    ),
+    (
+        Op::SlashAt,
+        Form::Right,
+        &[
+            ("f/@g/@l", "Map[f, Map[g, l]]"),
+            ("f@x/@y", "Map[f[x], y]"),
+            ("f/@x@y", "Map[f, x[y]]"),
+            ("#&/@l", "Map[Function[Slot[1]], l]"),
+            ("f/@#&", "Function[Map[f, Slot[1]]]"),
+        ],
+    ),
+    (Op::SlashSlashAt, Form::Right, &[("f//@l", "MapAll[f, l]")]),
+    (
+        Op::AtAt,
+        Form::Right,
+        &[
+            ("f@@l", "Apply[f, l]"),
+            ("f@@g@@l", "Apply[f, Apply[g, l]]"),
+        ],
+    ),
+    (Op::AtAtAt, Form::Right, &[("f@@@l", "MapApply[f, l]")]),
+    (
+        Op::DotDot,
+        Form::Postfix,
+        &[
+            ("a..", "Repeated[a]"),
+            ("_...", "Repeated[Optional[Blank[]]]"),
+            ("a.. b", "Times[Repeated[a], b]"),
+            ("{a..}", "List[Repeated[a]]"),
+            ("a..|b", "Alternatives[Repeated[a], b]"),
+            ("a|b|c..", "Alternatives[a, b, Repeated[c]]"),
+            ("a..->b", "Rule[Repeated[a], b]"),
+            ("x:a..", "Pattern[x, Repeated[a]]"),
+            ("x_:a..", "Optional[Pattern[x, Blank[]], Repeated[a]]"),
+        ],
+    ),
+    (Op::DotDotDot, Form::Postfix, &[("a...", "RepeatedNull[a]")]),
+    (
+        Op::Bar,
+        Form::Flat,
+        &[
+            ("a|b|c", "Alternatives[a, b, c]"),
+            ("a|b->c", "Rule[Alternatives[a, b], c]"),
+            ("a->b|c", "Rule[a, Alternatives[b, c]]"),
+            ("a|b..", "Alternatives[a, Repeated[b]]"),
+            ("x:a|b", "Pattern[x, Alternatives[a, b]]"),
+            ("a|b/;c", "Condition[Alternatives[a, b], c]"),
+            ("a/;b|c", "Condition[a, Alternatives[b, c]]"),
+        ],
+    ),
+    (
+        Op::TildeTilde,
+        Form::Flat,
+        &[
+            ("a~~b~~c", "StringExpression[a, b, c]"),
+            ("a~~b|c", "StringExpression[a, Alternatives[b, c]]"),
+            ("a|b~~c", "StringExpression[Alternatives[a, b], c]"),
+            ("a~~b->c", "Rule[StringExpression[a, b], c]"),
+            ("a~~b/;c", "Condition[StringExpression[a, b], c]"),
+            ("a:b~~c", "StringExpression[Pattern[a, b], c]"),
+            (
+                "x_~~y_",
+                "StringExpression[Pattern[x, Blank[]], Pattern[y, Blank[]]]",
+            ),
+        ],
+    ),
+    (
+        Op::SlashSemi,
+        Form::Left,
+        &[
+            ("x_ /; x>0", "Condition[Pattern[x, Blank[]], Greater[x, 0]]"),
+            (
+                "f[x_/;x>0]",
+                "f[Condition[Pattern[x, Blank[]], Greater[x, 0]]]",
+            ),
+            ("a/;b/;c", "Condition[Condition[a, b], c]"),
+            ("a->b/;c", "Rule[a, Condition[b, c]]"),
+            ("a/;b->c", "Rule[Condition[a, b], c]"),
+            ("a:>b/;c", "RuleDelayed[a, Condition[b, c]]"),
+            ("x:a/;c", "Condition[Pattern[x, a], c]"),
+            (
+                "f[x_]/;x>0:=x",
+                "SetDelayed[Condition[f[Pattern[x, Blank[]]], Greater[x, 0]], x]",
+            ),
+            ("a/;b:=c", "SetDelayed[Condition[a, b], c]"),
+            ("a:=b/;c", "SetDelayed[a, Condition[b, c]]"),
+            ("a//f/;c", "Condition[f, c][a]"),
+            ("a/;b//f", "f[Condition[a, b]]"),
+        ],
+    ),
+    (
+        Op::MinusGreater,
+        Form::Right,
+        &[
+            ("a->b", "Rule[a, b]"),
+            ("a->b->c", "Rule[a, Rule[b, c]]"),
+            ("a->b:>c", "Rule[a, RuleDelayed[b, c]]"),
+            ("x:a->b", "Rule[Pattern[x, a], b]"),
+            ("a->x:b", "Rule[a, Pattern[x, b]]"),
+            ("x:a->y:b", "Rule[Pattern[x, a], Pattern[y, b]]"),
+            ("x_:a->b", "Rule[Optional[Pattern[x, Blank[]], a], b]"),
+            ("a:b:c->d", "Rule[Optional[Pattern[a, b], c], d]"),
+            ("a->#&", "Function[Rule[a, Slot[1]]]"),
+        ],
+    ),
+    (Op::Rule, Form::Right, &[(r"a\[Rule]b", "Rule[a, b]")]),
+    (
+        Op::ColonGreater,
+        Form::Right,
+        &[
+            ("a:>b:>c", "RuleDelayed[a, RuleDelayed[b, c]]"),
+            ("a:>b->c", "RuleDelayed[a, Rule[b, c]]"),
+        ],
+    ),
+    (
+        Op::RuleDelayed,
+        Form::Right,
+        &[(r"a\[RuleDelayed]b", "RuleDelayed[a, b]")],
+    ),
+    (
+        Op::SlashDot,
+        Form::Left,
+        &[
+            ("a/.b/.c", "ReplaceAll[ReplaceAll[a, b], c]"),
+            ("a/.b->c", "ReplaceAll[a, Rule[b, c]]"),
+            ("a->b/.c", "ReplaceAll[Rule[a, b], c]"),
+            ("a=b/.c", "Set[a, ReplaceAll[b, c]]"),
+        ],
+    ),
+    (
+        Op::SlashSlashDot,
+        Form::Left,
+        &[
+            ("a//.b//.c", "ReplaceRepeated[ReplaceRepeated[a, b], c]"),
+            ("a/.b//.c", "ReplaceRepeated[ReplaceAll[a, b], c]"),
+        ],
+    ),
+    (
+        Op::PlusEqual,
+        Form::Right,
+        &[
+            ("a+=b", "AddTo[a, b]"),
+            ("a+=b+=c", "AddTo[a, AddTo[b, c]]"),
+            ("a+=b=c", "Set[AddTo[a, b], c]"),
+            ("a=b+=c", "Set[a, AddTo[b, c]]"),
+            ("a+=b->c", "AddTo[a, Rule[b, c]]"),
+            ("a->b+=c", "AddTo[Rule[a, b], c]"),
+            ("a+=b&", "Function[AddTo[a, b]]"),
+        ],
+    ),
+    (
+        Op::MinusEqual,
+        Form::Right,
+        &[("a-=b", "SubtractFrom[a, b]")],
+    ),
+    (Op::StarEqual, Form::Right, &[("a*=b", "TimesBy[a, b]")]),
+    (Op::SlashEqual, Form::Right, &[("a/=b", "DivideBy[a, b]")]),
+    (
+        Op::SlashSlashEqual,
+        Form::Right,
+        &[("a//=f", "ApplyTo[a, f]")],
+    ),
+    (
+        Op::Amp,
+        Form::Postfix,
+        &[
+            ("#^2&", "Function[Power[Slot[1], 2]]"),
+            ("#1+#2&", "Function[Plus[Slot[1], Slot[2]]]"),
+            ("#0&", "Function[Slot[0]]"),
+            ("#&[x]", "Function[Slot[1]][x]"),
+            ("a+b&[1]", "Function[Plus[a, b]][1]"),
+            ("a=b&", "Set[a, Function[b]]"),
+            ("x=#&", "Set[x, Function[Slot[1]]]"),
+            ("a&&b&", "Function[And[a, b]]"),
+            ("a&b", "Times[Function[a], b]"),
+        ],
+    ),
+    (
+        Op::SlashSlash,
+        Form::Left,
+        &[
+            ("a//f", "f[a]"),
+            ("a//f//g", "g[f[a]]"),
+            ("a+b//f", "f[Plus[a, b]]"),
+            ("x=a//f", "Set[x, f[a]]"),
+            ("a//f&", "Function[f][a]"),
+            ("a//f@b", "f[b][a]"),
+            ("a//x=b", "Set[x[a], b]"),
+            ("a->b//f", "f[Rule[a, b]]"),
+            ("a//f->b", "Rule[f, b][a]"),
+            ("a&//f", "f[Function[a]]"),
+            ("#&//f", "f[Function[Slot[1]]]"),
+        ],
+    ),
+    (
+        Op::Equal,
+        Form::Right,
+        &[
+            ("a=b=c", "Set[a, Set[b, c]]"),
+            ("a=b:=c", "Set[a, SetDelayed[b, c]]"),
+            ("a=b->c", "Set[a, Rule[b, c]]"),
+            ("a->b=c", "Set[Rule[a, b], c]"),
+        ],
+    ),
+    (
+        Op::ColonEqual,
+        Form::Right,
+        &[
+            ("f[x_]:=x", "SetDelayed[f[Pattern[x, Blank[]]], x]"),
+            ("a:=b=c", "SetDelayed[a, Set[b, c]]"),
+        ],
+    ),
+    (
+        Op::CaretEqual,
+        Form::Right,
+        &[
+            ("a^=b", "UpSet[a, b]"),
+            ("a^=b^=c", "UpSet[a, UpSet[b, c]]"),
+        ],
+    ),
+    (
+        Op::CaretColonEqual,
+        Form::Right,
+        &[("a^:=b", "UpSetDelayed[a, b]")],
+    ),
+    (
+        Op::EqualDot,
+        Form::Postfix,
+        &[
+            ("a=.", "Unset[a]"),
+            ("f[x]=.", "Unset[f[x]]"),
+            ("a+b=.", "Unset[Plus[a, b]]"),
+            ("a=b=.", "Set[a, Unset[b]]"),
+        ],
+    ),
+    (
+        Op::SlashColon,
+        Form::Left,
+        &[
+            ("f/:g[f]=x", "TagSet[f, g[f], x]"),
+            ("f/:g[f]:=x", "TagSetDelayed[f, g[f], x]"),
+            ("f/:g[f]=.", "TagUnset[f, g[f]]"),
+            ("a/:b=c=d", "TagSet[a, b, Set[c, d]]"),
+            ("x=f/:g=h", "Set[x, TagSet[f, g, h]]"),
+            ("a/:b+c=d", "TagSet[a, Plus[b, c], d]"),
+        ],
+    ),
+    (
+        Op::BarMinusGreater,
+        Form::Right,
+        &[
+            ("x|->x^2", "Function[x, Power[x, 2]]"),
+            ("{x,y}|->x+y", "Function[List[x, y], Plus[x, y]]"),
+            ("x|->y|->z", "Function[x, Function[y, z]]"),
+            ("a->x|->y", "Function[Rule[a, x], y]"),
+            ("x|->a->b", "Function[x, Rule[a, b]]"),
+            ("x|->a&", "Function[x, Function[a]]"),
+            ("x|->a=b", "Function[x, Set[a, b]]"),
+            ("x|->a:=b", "Function[x, SetDelayed[a, b]]"),
+            ("x|->a+=b", "Function[x, AddTo[a, b]]"),
+            ("x|->a//f", "Function[x, f[a]]"),
+            ("x|->a/.b", "Function[x, ReplaceAll[a, b]]"),
+            ("a=x|->b", "Set[a, Function[x, b]]"),
+            ("a:=x|->b", "SetDelayed[a, Function[x, b]]"),
+            ("a/.x|->y", "Function[ReplaceAll[a, x], y]"),
+            ("a//.x|->y", "Function[ReplaceRepeated[a, x], y]"),
+            ("a+=x|->y", "Function[AddTo[a, x], y]"),
+            ("a//x|->y", "Function[x[a], y]"),
+            ("a&&x|->y", "Function[And[a, x], y]"),
+            ("a/;x|->y", "Function[Condition[a, x], y]"),
+            ("a:>x|->y", "Function[RuleDelayed[a, x], y]"),
+            ("x_|->y", "Function[Pattern[x, Blank[]], y]"),
+            ("a|x|->y", "Function[Alternatives[a, x], y]"),
+            ("a~~x|->y", "Function[StringExpression[a, x], y]"),
+        ],
+    ),
 ];
 
 /// Where RT-Math reads differently from Mathematica, on purpose: the text,
@@ -401,6 +739,115 @@ const DEVIATIONS: &[(&str, &str, &str)] = &[
     ("-(2)", "Times[-1, 2]", "-2"),
     // Mathematica rejects a prefix operator right after `.`.
     ("a.-b", "Dot[a, Times[-1, b]]", "(an error)"),
+    // RFC 0002, "Named characters": `→` and `⧴` are rules.
+    ("a→b", "Rule[a, b]", "RightArrow[a, b]"),
+    ("a⧴b", "RuleDelayed[a, b]", "a⧴b (one symbol)"),
+];
+
+/// Forms the table does not hold: blanks, slots, `%`, and the `:` of
+/// `sym:p` and `p:d`, which belongs to the symbol or blank before it. As
+/// Mathematica reads them.
+const FORMS: Examples = &[
+    ("_", "Blank[]"),
+    ("x_", "Pattern[x, Blank[]]"),
+    ("x__", "Pattern[x, BlankSequence[]]"),
+    ("x___", "Pattern[x, BlankNullSequence[]]"),
+    ("x_h", "Pattern[x, Blank[h]]"),
+    ("_h", "Blank[h]"),
+    ("x_.", "Optional[Pattern[x, Blank[]]]"),
+    ("_.", "Optional[Blank[]]"),
+    ("x_.y", "Times[Optional[Pattern[x, Blank[]]], y]"),
+    ("-x_", "Times[-1, Pattern[x, Blank[]]]"),
+    ("x_ y_", "Times[Pattern[x, Blank[]], Pattern[y, Blank[]]]"),
+    ("x_h_", "Times[Pattern[x, Blank[h]], Blank[]]"),
+    // `p:d`
+    ("x_:d", "Optional[Pattern[x, Blank[]], d]"),
+    ("x_h:d", "Optional[Pattern[x, Blank[h]], d]"),
+    ("_:d", "Optional[Blank[], d]"),
+    ("x_ :a", "Optional[Pattern[x, Blank[]], a]"),
+    ("x _:a", "Times[x, Optional[Blank[], a]]"),
+    ("x_:1", "Optional[Pattern[x, Blank[]], 1]"),
+    ("x_:-1", "Optional[Pattern[x, Blank[]], -1]"),
+    ("_:-1", "Optional[Blank[], -1]"),
+    (
+        "x_:a|b",
+        "Optional[Pattern[x, Blank[]], Alternatives[a, b]]",
+    ),
+    ("x_:a+b", "Optional[Pattern[x, Blank[]], Plus[a, b]]"),
+    (
+        "x_h:d|e",
+        "Optional[Pattern[x, Blank[h]], Alternatives[d, e]]",
+    ),
+    ("a_:b?c", "Optional[Pattern[a, Blank[]], PatternTest[b, c]]"),
+    ("a+x_:b", "Plus[a, Optional[Pattern[x, Blank[]], b]]"),
+    (
+        "a+x_:b+c",
+        "Plus[a, Optional[Pattern[x, Blank[]], Plus[b, c]]]",
+    ),
+    // `sym:p`
+    ("x:_", "Pattern[x, Blank[]]"),
+    ("x:_h", "Pattern[x, Blank[h]]"),
+    ("x :a", "Pattern[x, a]"),
+    ("x: a", "Pattern[x, a]"),
+    ("x:\na", "Pattern[x, a]"),
+    ("x:-1", "Pattern[x, -1]"),
+    ("x:(a|b)", "Pattern[x, Alternatives[a, b]]"),
+    ("x:a+b", "Pattern[x, Plus[a, b]]"),
+    ("x:a y_", "Pattern[x, Times[a, Pattern[y, Blank[]]]]"),
+    ("x:a?b", "Pattern[x, PatternTest[a, b]]"),
+    ("x:(a:b)", "Pattern[x, Pattern[a, b]]"),
+    ("a+x:b", "Plus[a, Pattern[x, b]]"),
+    ("a+x:b+c", "Plus[a, Pattern[x, Plus[b, c]]]"),
+    ("a x:b", "Times[a, Pattern[x, b]]"),
+    ("-x:b", "Times[-1, Pattern[x, b]]"),
+    ("a.b:c", "Dot[a, Pattern[b, c]]"),
+    ("a^x:b", "Power[a, Pattern[x, b]]"),
+    ("a^x:b+c", "Power[a, Pattern[x, Plus[b, c]]]"),
+    // A `:` inside `p` ends it and gives the default.
+    ("x:a:b", "Optional[Pattern[x, a], b]"),
+    ("x:a:b:c", "Optional[Pattern[x, a], Pattern[b, c]]"),
+    ("{x:a:b}", "List[Optional[Pattern[x, a], b]]"),
+    ("x:_:a", "Optional[Pattern[x, Blank[]], a]"),
+    ("x:a+y:b", "Optional[Pattern[x, Plus[a, y]], b]"),
+    ("x:a b:c", "Optional[Pattern[x, Times[a, b]], c]"),
+    ("x:a|y:b", "Optional[Pattern[x, Alternatives[a, y]], b]"),
+    ("x:a^y:b", "Optional[Pattern[x, Power[a, y]], b]"),
+    ("x:a?y:b", "Optional[Pattern[x, PatternTest[a, y]], b]"),
+    ("a+x:b:c", "Plus[a, Optional[Pattern[x, b], c]]"),
+    (
+        "x:a:b+y:c",
+        "Optional[Pattern[x, a], Plus[b, Pattern[y, c]]]",
+    ),
+    // Inside a default, `sym:p` is a pattern again.
+    ("x_:a:b", "Optional[Pattern[x, Blank[]], Pattern[a, b]]"),
+    ("_:a:b", "Optional[Blank[], Pattern[a, b]]"),
+    (
+        "x_:a:b:c",
+        "Optional[Pattern[x, Blank[]], Optional[Pattern[a, b], c]]",
+    ),
+    (
+        "x_:a+y:b",
+        "Optional[Pattern[x, Blank[]], Plus[a, Pattern[y, b]]]",
+    ),
+    // Slots and `%`.
+    ("#", "Slot[1]"),
+    ("##&", "Function[SlotSequence[1]]"),
+    ("##2&", "Function[SlotSequence[2]]"),
+    ("#a&", "Function[Slot[\"a\"]]"),
+    ("#\"a\"&", "Function[Slot[\"a\"]]"),
+    ("#a", "Slot[\"a\"]"),
+    ("2#", "Times[2, Slot[1]]"),
+    ("%", "Out[]"),
+    ("%%", "Out[-2]"),
+    ("%%%", "Out[-3]"),
+    ("%5", "Out[5]"),
+    ("%+1", "Plus[Out[], 1]"),
+    ("a%", "Times[a, Out[]]"),
+];
+
+/// Text Mathematica rejects, and so does RT-Math.
+const ERRORS: &[&str] = &[
+    "a?b?c", "f[a]:b", "(x):a", "(x_):a", "f[x_]:d", "1:b", "\"s\":b", "x_.:a", "f/:g)",
 ];
 
 fn ff(src: &str) -> String {
@@ -415,6 +862,16 @@ fn every_row_reads_as_in_mathematica() {
         for &(src, expected) in examples {
             assert_eq!(ff(src), expected, "{src:?}");
         }
+    }
+}
+
+#[test]
+fn forms_read_as_in_mathematica() {
+    for &(src, expected) in FORMS {
+        assert_eq!(ff(src), expected, "{src:?}");
+    }
+    for src in ERRORS {
+        assert!(parse(src, &Contexts::default()).is_err(), "{src:?}");
     }
 }
 

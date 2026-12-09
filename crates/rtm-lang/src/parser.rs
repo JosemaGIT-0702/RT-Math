@@ -8,9 +8,12 @@
 //!
 //! A precedence (Pratt) parser driven by the operator table in `ops`. So
 //! far it reads `FullForm` (symbols, numbers, strings, `h[args]`,
-//! `{args}`), parentheses and the operators of arithmetic, comparison and
-//! logic. Patterns, rules, assignments and the remaining operators come
-//! next (RFC 0002, "Parser implementation").
+//! `{args}`), parentheses, the operators of arithmetic, comparison and
+//! logic, patterns (`x_h`, `x:p`, `p:d`, `p?f`, `p /; c`, `p..`, `a|b`),
+//! rules, assignments, pure functions (`#`, `&`, `|->`), `%`, and the
+//! `@`, `//`, `/@`, `@@`, `@@@`, `@*`, `/*` forms. Parts, `;`, `::`, `'`,
+//! `~f~`, increments and the remaining Unicode operators come next (RFC
+//! 0002, "Parser implementation").
 //!
 //! Rules taken from Mathematica (checked 2026-12-09):
 //!
@@ -27,6 +30,11 @@
 //!   `Less[a, b, c]`, `a < b <= c` is `Inequality[a, Less, b, LessEqual, c]`.
 //! - A prefix `+` gives `Plus[x]` except as a term of a sum: `+a b` is
 //!   `Times[Plus[a], b]`, `a + +b` is `Plus[a, b]`.
+//! - `sym:p` belongs to the symbol, whatever stands before it
+//!   (`a + x:b` is `Plus[a, Pattern[x, b]]`); a `:` inside `p` ends `p` and
+//!   gives the default (`x:a + y:b` is `Optional[Pattern[x, Plus[a, y]], b]`).
+//! - `p?f` takes a single atom or bracketed expression as `f`
+//!   (`x_?f[#]` is `PatternTest[x_, f][#]`), and `p?f?g` is an error.
 //!
 //! A minus sign follows deviation 12 of RFC 0002 instead, the same way
 //! before every term: `-2` is a number, `a - 2 b` is
@@ -40,7 +48,7 @@ use rtm_core::{Expr, SymbolId, system};
 
 use crate::context::Contexts;
 use crate::error::{ErrorKind, ParseError, Unclosed};
-use crate::lexer::{Lexer, Op, Token, TokenKind};
+use crate::lexer::{BlankKind, Lexer, Op, OutArg, SlotArg, Token, TokenKind};
 use crate::ops::{self, Form, OpInfo};
 use crate::span::Span;
 
@@ -95,6 +103,9 @@ pub struct Parser<'s> {
     open: Vec<(Unclosed, Span)>,
     /// How many operands are being read inside each other.
     depth: usize,
+    /// Reading the `p` of `sym:p`, where a `:` ends `p` (see
+    /// [`Parser::pattern`]).
+    in_pattern: bool,
     /// Set after the end of the input or an error.
     done: bool,
 }
@@ -109,6 +120,7 @@ impl<'s> Parser<'s> {
             last: Span::new(0, 0),
             open: Vec::new(),
             depth: 0,
+            in_pattern: false,
             done: false,
         }
     }
@@ -184,8 +196,8 @@ impl<'s> Parser<'s> {
                 Span::new(open.start, self.src_len),
             );
         }
-        if token.kind == TokenKind::Eof && expected == "an expression" {
-            // Only an operator comes before an operand at the end: `a +`.
+        if token.kind == TokenKind::Eof {
+            // An operator still waiting for what follows it: `a +`, `f /: g`.
             let span = Span::new(self.last.start, self.src_len);
             return ParseError::new(ErrorKind::Incomplete(Unclosed::Operator), span);
         }
@@ -249,13 +261,46 @@ impl<'s> Parser<'s> {
             }
             Prefix::Sign(sign) => self.operand(ctx, ops::SIGN)?.signed(sign),
             Prefix::Not(times) => self.not(ctx, times)?,
+            Prefix::Pattern(name) => self.pattern(ctx, name)?,
+            Prefix::Optional(blank) => self.optional(ctx, blank)?,
         })
+    }
+
+    /// `sym:p`, after the `:`, with `:d` after it if there is one:
+    /// `Pattern[sym, p]`, `Optional[Pattern[sym, p], d]`.
+    ///
+    /// As in Mathematica, `sym:` belongs to the symbol whatever stands
+    /// before it (`a + x:b` is `Plus[a, Pattern[x, b]]`), and inside `p`
+    /// a `:` outside brackets ends `p` and gives the default instead
+    /// (`x:a + y:b` is `Optional[Pattern[x, Plus[a, y]], b]`).
+    fn pattern(&mut self, ctx: &Contexts, name: Expr) -> Result<Term, ParseError> {
+        let outer = std::mem::replace(&mut self.in_pattern, true);
+        let pattern = self.operand(ctx, ops::PATTERN)?.into_expr();
+        self.in_pattern = outer;
+        let pattern = normal(Expr::symbol(system::Pattern), vec![name, pattern]);
+        if self.take_colon()? {
+            return self.optional(ctx, pattern);
+        }
+        Ok(Term::new(pattern))
+    }
+
+    /// `p:d` after the `:`: `Optional[p, d]`.
+    fn optional(&mut self, ctx: &Contexts, pattern: Expr) -> Result<Term, ParseError> {
+        // Never inside the `p` of a `sym:p`, where `:` starts nothing.
+        debug_assert!(!self.in_pattern);
+        let default = self.operand(ctx, ops::OPTIONAL)?.into_expr();
+        Ok(Term::new(normal(
+            Expr::symbol(system::Optional),
+            vec![pattern, default],
+        )))
     }
 
     /// `(expr)`.
     fn paren(&mut self, ctx: &Contexts, open: Span) -> Result<Term, ParseError> {
         self.open.push((Unclosed::Paren, open));
+        let outer = std::mem::replace(&mut self.in_pattern, false);
         let expr = self.expr(ctx)?;
+        self.in_pattern = outer;
         self.close(Op::RParen, "`)`")?;
         self.open.pop();
         Ok(Term::new(expr))
@@ -281,21 +326,69 @@ impl<'s> Parser<'s> {
     /// operator is not taken yet.
     fn operator(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Term, ParseError> {
         let expr = match (info.form, info.op) {
+            (_, Op::Question) => self.test(ctx, left)?,
+            (_, Op::SlashColon) => self.tag(ctx, left)?,
             (Form::Postfix, _) => {
                 self.skip()?;
                 normal(Expr::symbol(info.head), vec![left.into_expr()])
             }
-            (Form::Right, _) => {
-                self.skip()?;
-                let right = self.operand(ctx, info.power - 1)?.into_expr();
-                normal(Expr::symbol(info.head), vec![left.into_expr(), right])
-            }
-            (Form::Left, _) => self.quotient(ctx, info, left)?,
+            (Form::Right, _) => self.right(ctx, info, left)?,
+            (Form::Left, Op::Slash) => self.quotient(ctx, info, left)?,
+            (Form::Left, _) => self.left(ctx, info, left)?,
             (Form::Flat, Op::Plus | Op::Minus) => self.sum(ctx, left)?,
             (Form::Chain, _) => self.chain(ctx, left)?,
             _ => self.run(ctx, info, left)?,
         };
         Ok(Term::new(expr))
+    }
+
+    /// An operator that groups to the right: `head[a, b]`, or `a[b]` for
+    /// `a @ b`.
+    fn right(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
+        self.skip()?;
+        let right = self.operand(ctx, info.power - 1)?.into_expr();
+        Ok(if info.op == Op::At {
+            normal(left.into_expr(), vec![right])
+        } else {
+            normal(Expr::symbol(info.head), vec![left.into_expr(), right])
+        })
+    }
+
+    /// An operator that groups to the left: `head[a, b]`, or `b[a]` for
+    /// `a // b`.
+    fn left(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
+        self.skip()?;
+        let right = self.operand(ctx, info.power)?.into_expr();
+        Ok(if info.op == Op::SlashSlash {
+            normal(right, vec![left.into_expr()])
+        } else {
+            normal(Expr::symbol(info.head), vec![left.into_expr(), right])
+        })
+    }
+
+    /// `p ? f`: `PatternTest[p, f]`, where `f` is an atom or a bracketed
+    /// expression. As in Mathematica, `p?f?g` is an error.
+    fn test(&mut self, ctx: &Contexts, left: Term) -> Result<Expr, ParseError> {
+        self.skip()?;
+        let test = self.operand(ctx, ops::CALL)?.into_expr();
+        if self.next_op()? == Some(Op::Question) {
+            return Err(self.unexpected_next("an operator other than a second `?`"));
+        }
+        let head = Expr::symbol(system::PatternTest);
+        Ok(normal(head, vec![left.into_expr(), test]))
+    }
+
+    /// `f /: lhs = rhs` after `f`: `TagSet[f, lhs, rhs]`, and likewise
+    /// `TagSetDelayed` for `:=` and `TagUnset[f, lhs]` for `=.`.
+    fn tag(&mut self, ctx: &Contexts, left: Term) -> Result<Expr, ParseError> {
+        self.skip()?;
+        let lhs = self.operand(ctx, ops::SET)?.into_expr();
+        let (head, has_rhs) = self.tag_assignment()?;
+        let mut args = vec![left.into_expr(), lhs];
+        if has_rhs {
+            args.push(self.operand(ctx, ops::SET - 1)?.into_expr());
+        }
+        Ok(normal(Expr::symbol(head), args))
     }
 
     /// `a / b`: `Times[a, Power[b, -1]]`.
@@ -367,6 +460,7 @@ impl<'s> Parser<'s> {
         open: Span,
     ) -> Result<Vec<Expr>, ParseError> {
         self.open.push((what, open));
+        let outer = std::mem::replace(&mut self.in_pattern, false);
         let mut args = Vec::new();
         if self.take_op(close)?.is_none() {
             loop {
@@ -381,6 +475,7 @@ impl<'s> Parser<'s> {
                 }
             }
         }
+        self.in_pattern = outer;
         self.open.pop();
         Ok(args)
     }
@@ -433,9 +528,19 @@ impl<'s> Parser<'s> {
     fn prefix_token(&mut self, ctx: &Contexts) -> Result<Prefix, ParseError> {
         let token = self.bump()?;
         let TokenKind::Op(op) = token.kind else {
-            return self
-                .atom(ctx, token)
-                .map(|atom| Prefix::Atom(Term::atom(atom)));
+            // `sym:` and `blank:` (not `blank.:`) start a pattern or an
+            // optional pattern.
+            let named = matches!(token.kind, TokenKind::Symbol(_));
+            let blank = matches!(&token.kind, TokenKind::Blank(b) if !b.optional);
+            let atom = self.atom(ctx, token)?;
+            if (named || blank) && self.take_colon()? {
+                return Ok(if named {
+                    Prefix::Pattern(atom)
+                } else {
+                    Prefix::Optional(atom)
+                });
+            }
+            return Ok(Prefix::Atom(Term::atom(atom)));
         };
         Ok(match op {
             Op::LParen => Prefix::Paren(token.span),
@@ -445,6 +550,30 @@ impl<'s> Parser<'s> {
             Op::Bang => Prefix::Not(1),
             Op::BangBang => Prefix::Not(2),
             _ => return Err(self.unexpected(&token, "an expression")),
+        })
+    }
+
+    /// Takes a `:` after a symbol or blank, unless it ends the `p` of an
+    /// enclosing `sym:p` or begins a new statement.
+    #[inline(never)]
+    fn take_colon(&mut self) -> Result<bool, ParseError> {
+        if self.in_pattern || self.next_op()? != Some(Op::Colon) {
+            return Ok(false);
+        }
+        self.skip()?;
+        Ok(true)
+    }
+
+    /// Takes the `=`, `:=` or `=.` of `f /: lhs = rhs`, giving the head and
+    /// whether a right-hand side follows.
+    #[inline(never)]
+    fn tag_assignment(&mut self) -> Result<(SymbolId, bool), ParseError> {
+        let token = self.bump()?;
+        Ok(match token.kind {
+            TokenKind::Op(Op::Equal) => (system::TagSet, true),
+            TokenKind::Op(Op::ColonEqual) => (system::TagSetDelayed, true),
+            TokenKind::Op(Op::EqualDot) => (system::TagUnset, false),
+            _ => return Err(self.unexpected(&token, "`=`, `:=` or `=.`")),
         })
     }
 
@@ -576,6 +705,44 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Number(n) => Expr::number(n),
             TokenKind::String(s) => Expr::string(s),
+            TokenKind::Blank(blank) => {
+                let resolve = |name: &str| {
+                    ctx.resolve(name)
+                        .map(Expr::symbol)
+                        .map_err(|e| ParseError::new(ErrorKind::Symbol(e), token.span))
+                };
+                let head = match blank.kind {
+                    BlankKind::Blank => system::Blank,
+                    BlankKind::Sequence => system::BlankSequence,
+                    BlankKind::NullSequence => system::BlankNullSequence,
+                };
+                let args = blank.head.as_deref().map(resolve).transpose()?;
+                let mut expr = normal(Expr::symbol(head), args.into_iter().collect());
+                if let Some(name) = blank.name.as_deref() {
+                    expr = normal(Expr::symbol(system::Pattern), vec![resolve(name)?, expr]);
+                }
+                if blank.optional {
+                    expr = normal(Expr::symbol(system::Optional), vec![expr]);
+                }
+                expr
+            }
+            TokenKind::Slot(SlotArg::Index(n)) => {
+                normal(Expr::symbol(system::Slot), vec![Expr::number(n)])
+            }
+            TokenKind::Slot(SlotArg::Name(name)) => {
+                normal(Expr::symbol(system::Slot), vec![Expr::string(name)])
+            }
+            TokenKind::SlotSequence(n) => {
+                normal(Expr::symbol(system::SlotSequence), vec![Expr::number(n)])
+            }
+            TokenKind::Out(out) => {
+                let args = match out {
+                    OutArg::Last => vec![],
+                    OutArg::Back(n) => vec![Expr::from(-i64::try_from(n).unwrap_or(i64::MAX))],
+                    OutArg::Line(n) => vec![Expr::number(n)],
+                };
+                normal(Expr::symbol(system::Out), args)
+            }
             _ => return Err(self.unexpected(&token, "an expression")),
         })
     }
@@ -594,6 +761,10 @@ enum Prefix {
     Sign(Sign),
     /// `!` (1) or `!!` (2).
     Not(u8),
+    /// `sym:`, with the `:` taken.
+    Pattern(Expr),
+    /// `blank:`, with the `:` taken.
+    Optional(Expr),
 }
 
 /// What continues an expression.
@@ -726,6 +897,10 @@ fn starts_operand(kind: &TokenKind<'_>) -> bool {
         TokenKind::Symbol(_)
             | TokenKind::Number(_)
             | TokenKind::String(_)
+            | TokenKind::Blank(_)
+            | TokenKind::Slot(_)
+            | TokenKind::SlotSequence(_)
+            | TokenKind::Out(_)
             | TokenKind::Op(Op::LParen | Op::LBrace)
     )
 }

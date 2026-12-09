@@ -97,7 +97,7 @@ pub enum Unclosed {
     Brace,
     /// Parentheses: `(a`.
     Paren,
-    /// An operator still waiting for its operand: `a +`.
+    /// An operator still waiting for what follows it: `a +`, `f /: g`.
     Operator,
 }
 
@@ -148,7 +148,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::Incomplete(Unclosed::Brace) => f.write_str("`{` is not closed"),
             ErrorKind::Incomplete(Unclosed::Paren) => f.write_str("`(` is not closed"),
             ErrorKind::Incomplete(Unclosed::Operator) => {
-                f.write_str("the input ends where an operand should follow")
+                f.write_str("the input ends before the operator is complete")
             }
             ErrorKind::Unexpected { found, expected } => {
                 write!(f, "expected {expected}, found {found}")

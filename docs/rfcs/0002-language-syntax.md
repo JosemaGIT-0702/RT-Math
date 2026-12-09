@@ -291,13 +291,14 @@ generators. *Decided 2026-12-09:*
   Not yet: `<|…|>` (`Association`) and box syntax `\(…\)` (deviation 3).
   The table's binding powers are Mathematica's `Precedence` values times
   ten, adjusted where Mathematica groups operators of equal `Precedence`
-  differently (`===` below `==`, `||` below `&&`). A prefix operator right
+  differently (`===` below `==`, `||` below `&&`); `|->`, which has no
+  `Precedence`, groups like `=`. A prefix operator right
   after `.` is accepted (`a.-b` is `Dot[a, Times[-1, b]]`), where
   Mathematica reports a syntax error *(decided 2026-12-09)*.
 - **Errors:** parsing stops at the first error, with a span and a message.
   Incomplete input (an unclosed bracket, string or comment, or an operator
-  still waiting for its operand, as in `a +`) is reported as such, so the
-  REPL can ask for another line. Warnings (deviation 6) come
+  still waiting for what follows it, as in `a +` or `f /: g`) is reported
+  as such, so the REPL can ask for another line. Warnings (deviation 6) come
   back next to the result.
 - **Depth:** the parser is recursive with a nesting limit, beyond which it
   returns an error; the printers use an explicit stack, so any expression the

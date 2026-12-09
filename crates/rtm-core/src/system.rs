@@ -58,14 +58,16 @@ system_symbols! {
 
     // Rules and assignments.
     Rule, RuleDelayed, Set, SetDelayed, Unset, UpSet, UpSetDelayed, TagSet,
-    TagSetDelayed, ReplaceAll, ReplaceRepeated,
+    TagSetDelayed, TagUnset, ReplaceAll, ReplaceRepeated, AddTo, SubtractFrom,
+    TimesBy, DivideBy, ApplyTo,
 
     // Patterns.
     Blank, BlankSequence, BlankNullSequence, Pattern, Optional, Condition,
-    PatternTest, Alternatives, Repeated, RepeatedNull,
+    PatternTest, Alternatives, Repeated, RepeatedNull, StringExpression,
 
     // Functions and parts.
-    Function, Slot, SlotSequence, Map, Apply, Part, Span,
+    Function, Slot, SlotSequence, Map, MapAll, Apply, MapApply, Composition,
+    RightComposition, Part, Span, Out,
 
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,

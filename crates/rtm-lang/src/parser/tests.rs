@@ -171,6 +171,9 @@ fn incomplete_input() {
         ("-", Unclosed::Operator, Span::new(0, 1)),
         ("a^-", Unclosed::Operator, Span::new(2, 3)),
         ("!", Unclosed::Operator, Span::new(0, 1)),
+        ("x:", Unclosed::Operator, Span::new(1, 2)),
+        ("f /: g", Unclosed::Operator, Span::new(5, 6)),
+        ("a ->", Unclosed::Operator, Span::new(2, 4)),
     ] {
         let e = error(src);
         assert_eq!(
@@ -226,10 +229,26 @@ fn errors() {
             unexpected("`[[`", "the end of the statement"),
             Span::new(1, 3),
         ),
+        (":a", unexpected("`:`", "an expression"), Span::new(0, 1)),
         (
-            "x_",
-            unexpected("a pattern", "an expression"),
-            Span::new(0, 2),
+            "f[a]:b",
+            unexpected("`:`", "the end of the statement"),
+            Span::new(4, 5),
+        ),
+        (
+            "a?b?c",
+            unexpected("`?`", "an operator other than a second `?`"),
+            Span::new(3, 4),
+        ),
+        (
+            "f/:g)",
+            unexpected("`)`", "`=`, `:=` or `=.`"),
+            Span::new(4, 5),
+        ),
+        (
+            "x_.:a",
+            unexpected("`:`", "the end of the statement"),
+            Span::new(3, 4),
         ),
     ] {
         let e = error(src);
@@ -239,7 +258,7 @@ fn errors() {
     assert_eq!(error("f[a}").to_string(), "expected `,` or `]`, found `}`");
     assert_eq!(
         error("a +").to_string(),
-        "the input ends where an operand should follow"
+        "the input ends before the operator is complete"
     );
     // Lexer errors come through unchanged.
     assert_eq!(error("f[16^^fg]").span(), Span::new(2, 8));
@@ -251,7 +270,9 @@ fn nesting_limit() {
     // checks that the limit fits there in a debug build. Each shape nests
     // `depth` operands inside each other.
     type Shape = fn(usize) -> String;
-    let shapes: [(Shape, usize); 6] = [
+    let shapes: [(Shape, usize); 8] = [
+        (|n| format!("{}x", "a->".repeat(n)), 1),
+        (|n| format!("{}x", "f@".repeat(n)), 1),
         (|n| format!("{}x{}", "f[".repeat(n), "]".repeat(n)), 1),
         (|n| format!("{}x{}", "{".repeat(n), "}".repeat(n)), 1),
         (|n| format!("{}x{}", "(".repeat(n), ")".repeat(n)), 1),
@@ -289,7 +310,9 @@ mod properties {
         let piece = proptest::sample::select(&[
             "a", "b", "2", "1.5", "\"s\"", " ", "\n", "+", "-", "*", "/", "^", "!", "!!", ".",
             "**", "<>", "==", "!=", "<", "<=", ">", ">=", "===", "=!=", "&&", "||", "(", ")", "[",
-            "]", "{", "}", ",", "f[",
+            "]", "{", "}", ",", "f[", "_", "x_", "x__h", "_.", "#", "##2", "%", ":", "?", "->",
+            ":>", "/.", "//.", "=", ":=", "^=", "=.", "+=", "&", "//", "@", "/@", "@@", "@@@", "|",
+            "..", "...", "/;", "~~", "|->", "/:", "@*", "/*",
         ]);
         proptest::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat())
     }

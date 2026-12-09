@@ -8,10 +8,10 @@
 //!
 //! The design is RFC 0002 ("Language syntax"), section "Parser
 //! implementation". Status: the [`lexer`], name resolution ([`Contexts`]),
-//! the parser ([`Parser`], [`parse`]) for `FullForm` and the operators of
-//! arithmetic, comparison and logic, and the `FullForm` printer
-//! ([`full_form`]) are written; the remaining operators and `InputForm`
-//! follow.
+//! the parser ([`Parser`], [`parse`]) for `FullForm` and most operators
+//! (arithmetic, comparison, logic, patterns, rules, assignments, pure
+//! functions), and the `FullForm` printer ([`full_form`]) are written; the
+//! remaining operators and `InputForm` follow.
 //!
 //! ```
 //! use rtm_lang::{Contexts, full_form, parse};

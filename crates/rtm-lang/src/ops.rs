@@ -14,6 +14,7 @@
 //!   `SameQ[a, Equal[b, c]]`) and more tightly than `∈` (precedence 250):
 //!   2895 instead of 2900.
 //! - `||` binds less tightly than `&&`: 2140 instead of 2150.
+//! - `|->` has no `Precedence` in Mathematica; it groups like `=` (400).
 //!
 //! Every entry has a test checked against Mathematica (`ops/tests.rs`).
 
@@ -69,6 +70,12 @@ pub(crate) const PLUS: u16 = 3100;
 pub(crate) const SIGN: u16 = 4800;
 /// Binding power of comparisons.
 pub(crate) const COMPARE: u16 = 2900;
+/// Binding power of `sym:p` (`Pattern`).
+pub(crate) const PATTERN: u16 = 1500;
+/// Binding power of `p:d` (`Optional`).
+pub(crate) const OPTIONAL: u16 = 1400;
+/// Binding power of `=` and the other assignments.
+pub(crate) const SET: u16 = 400;
 
 const fn row(op: Op, form: Form, power: u16, head: SymbolId) -> OpInfo {
     OpInfo {
@@ -92,7 +99,21 @@ pub(crate) const PREFIX: &[OpInfo] = &[
 
 /// Operators that come after or between their operands, most tightly
 /// binding first. Juxtaposition (`a b`) binds like `*`.
+///
+/// `sym:p` (`Pattern`) and `p:d` (`Optional`) are not here: the parser
+/// reads them as part of the symbol or blank before the `:`.
 pub(crate) const INFIX: &[OpInfo] = &[
+    // `p?f` is `PatternTest[p, f]`. Its right operand is a single atom or
+    // bracketed expression: `x_?f[#]` is `PatternTest[x_, f][#]`.
+    row(Op::Question, Form::Left, 6800, system::PatternTest),
+    row(Op::AtStar, Form::Flat, 6500, system::Composition),
+    row(Op::SlashStar, Form::Flat, 6480, system::RightComposition),
+    // `f @ x` is `f[x]`.
+    row(Op::At, Form::Right, 6400, system::Null),
+    row(Op::SlashAt, Form::Right, 6200, system::Map),
+    row(Op::SlashSlashAt, Form::Right, 6200, system::MapAll),
+    row(Op::AtAt, Form::Right, 6200, system::Apply),
+    row(Op::AtAtAt, Form::Right, 6200, system::MapApply),
     row(Op::Bang, Form::Postfix, 6100, system::Factorial),
     row(Op::BangBang, Form::Postfix, 6100, system::Factorial2),
     row(Op::LessGreater, Form::Flat, 6000, system::StringJoin),
@@ -121,6 +142,36 @@ pub(crate) const INFIX: &[OpInfo] = &[
     row(Op::EqualBangEqual, Form::Flat, 2895, system::UnsameQ),
     row(Op::AmpAmp, Form::Flat, 2150, system::And),
     row(Op::BarBar, Form::Flat, 2140, system::Or),
+    row(Op::DotDot, Form::Postfix, 1700, system::Repeated),
+    row(Op::DotDotDot, Form::Postfix, 1700, system::RepeatedNull),
+    row(Op::Bar, Form::Flat, 1600, system::Alternatives),
+    row(Op::TildeTilde, Form::Flat, 1350, system::StringExpression),
+    row(Op::SlashSemi, Form::Left, 1300, system::Condition),
+    row(Op::MinusGreater, Form::Right, 1200, system::Rule),
+    row(Op::Rule, Form::Right, 1200, system::Rule),
+    row(Op::ColonGreater, Form::Right, 1200, system::RuleDelayed),
+    row(Op::RuleDelayed, Form::Right, 1200, system::RuleDelayed),
+    row(Op::SlashDot, Form::Left, 1100, system::ReplaceAll),
+    row(Op::SlashSlashDot, Form::Left, 1100, system::ReplaceRepeated),
+    row(Op::PlusEqual, Form::Right, 1000, system::AddTo),
+    row(Op::MinusEqual, Form::Right, 1000, system::SubtractFrom),
+    row(Op::StarEqual, Form::Right, 1000, system::TimesBy),
+    row(Op::SlashEqual, Form::Right, 1000, system::DivideBy),
+    row(Op::SlashSlashEqual, Form::Right, 1000, system::ApplyTo),
+    row(Op::Amp, Form::Postfix, 900, system::Function),
+    // `x // f` is `f[x]`.
+    row(Op::SlashSlash, Form::Left, 700, system::Null),
+    row(Op::Equal, Form::Right, SET, system::Set),
+    row(Op::ColonEqual, Form::Right, SET, system::SetDelayed),
+    row(Op::CaretEqual, Form::Right, SET, system::UpSet),
+    row(Op::CaretColonEqual, Form::Right, SET, system::UpSetDelayed),
+    row(Op::EqualDot, Form::Postfix, SET, system::Unset),
+    // `f /: lhs = rhs` is `TagSet[f, lhs, rhs]`; also `:=` and `=.`.
+    row(Op::SlashColon, Form::Left, SET, system::TagSet),
+    // `x |-> body` is `Function[x, body]`. Mathematica gives it no
+    // `Precedence`; it groups like `=` (`a = x |-> b = c` is
+    // `Set[a, Function[x, Set[b, c]]]`).
+    row(Op::BarMinusGreater, Form::Right, SET, system::Function),
 ];
 
 /// The prefix meaning of `op`.
