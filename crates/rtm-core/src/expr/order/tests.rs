@@ -225,3 +225,56 @@ proptest! {
         prop_assert_eq!(sorted, shuffled);
     }
 }
+
+/// `f[f[...f[e]...]]` with `depth` levels.
+fn nest(e: &Expr, depth: usize) -> Expr {
+    let head = sym("f");
+    (0..depth).fold(e.clone(), |e, _| Expr::normal(head.clone(), [e]))
+}
+
+#[test]
+fn symbols_agreeing_in_their_first_8_bytes_still_order_by_name() {
+    let s = |name: &str| Expr::symbol(SymbolId::intern(name).unwrap());
+    assert_increasing(&[
+        s("KeyTest`abcdefg"),
+        s("KeyTest`abcdefgh"),
+        // Equal short names: the shorter context is a prefix, so it comes first.
+        s("KeyTest`abcdefghi"),
+        s("KeyTest`A`abcdefghi"),
+        s("KeyTest`B`abcdefghi"),
+        s("KeyTest`abcdefghj"),
+        s("KeyTest`coefficientTerm17"),
+        s("KeyTest`coefficientTerm18"),
+        s("KeyTest`αβγδ"),
+        s("KeyTest`αβγδε"),
+    ]);
+}
+
+proptest! {
+    #[test]
+    fn symbol_order_matches_the_reference_for_long_names(
+        a in "[a-c]{6,10}",
+        b in "[a-c]{6,10}",
+        ca in prop::sample::select(vec!["KeyProp`", "KeyProp`Z`"]),
+        cb in prop::sample::select(vec!["KeyProp`", "KeyProp`Z`"]),
+    ) {
+        let x = Expr::symbol(SymbolId::intern(&format!("{ca}{a}")).unwrap());
+        let y = Expr::symbol(SymbolId::intern(&format!("{cb}{b}")).unwrap());
+        prop_assert_eq!(x.cmp(&y), reference(&x, &y));
+        prop_assert_eq!(x.as_symbol().unwrap().cmp_by_name(y.as_symbol().unwrap()), reference(&x, &y));
+    }
+
+    #[test]
+    fn nesting_across_the_recursion_limit_keeps_results(
+        a in any_expr(),
+        b in any_expr(),
+        depth in prop::sample::select(vec![0, 1, 62, 63, 64, 65, 66, 100, 200]),
+    ) {
+        let (x, y) = (nest(&a, depth), nest(&b, depth));
+        prop_assert_eq!(x.cmp(&y), a.cmp(&b));
+        prop_assert_eq!(x == y, a == b);
+        // With hashes zeroed, == has to walk all the way down too.
+        prop_assert_eq!(x.without_hashes() == y.without_hashes(), a == b);
+        prop_assert_eq!(x.without_hashes().cmp(&y.without_hashes()), a.cmp(&b));
+    }
+}

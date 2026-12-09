@@ -240,9 +240,23 @@ evaluation is not designed here, but nothing in this RFC may rule it out.
 
 1. **`Arc` or `Rc`?** Resolved (2026-12-03): **`Arc`**, which keeps parallel
    evaluation possible. Overhead is measured in Phase 1 and the decision is
-   revisited only if the benchmarks show it matters.
+   revisited only if the benchmarks show it matters. *Measured (2026-12-09,
+   `rtm-core` benches):* cloning and dropping through `Arc` cost the same as
+   through `Rc` (3.8 ns each, Apple Silicon), so `Arc` stays. Sharing one
+   node per symbol was rejected: 3.5× faster on one thread, but 10–20×
+   slower than allocating when 4–8 threads use the same symbol, because they
+   contend on its reference count. Storing symbols and small integers
+   inside `Expr` without a node (no allocation, no shared count) is to be
+   measured in Phase 2 with real evaluation.
 2. **Inline small argument lists?** Resolved (2026-12-03): **deferred to Phase 1
    benchmarks.** This is an internal detail behind the `Expr` API.
+   *Measured (2026-12-09):* the separate argument array is about 4 of the
+   22 ns it takes to build `f[x, y]`. Saving it needs unsafe code or a new
+   dependency, so it is **deferred to Phase 4**, together with the flat
+   term representation (Alternatives, 2). Also measured: interning an
+   existing name slows from 18 ns on one thread to 2 µs with 8 threads
+   contending on the table's lock; parsing is single-threaded for now, and
+   a sharded table can fix it when parallel evaluation needs it.
 3. **Arbitrary-precision reals:** Resolved (2026-12-03): **ball arithmetic**
    (see "Number tower"), with plain fixed precision as the Phase 1 stepping stone.
 4. **Canonical order:** Resolved (2026-12-03): **RT-Math's own documented

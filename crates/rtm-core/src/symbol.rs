@@ -149,15 +149,19 @@ impl SymbolId {
             return Ordering::Equal;
         }
         let (a, b) = (TABLE.entry(self), TABLE.entry(other));
-        a.short()
-            .cmp(b.short())
-            .then_with(|| a.context().cmp(b.context()))
+        a.key.cmp(&b.key).then_with(|| {
+            a.short()
+                .cmp(b.short())
+                .then_with(|| a.context().cmp(b.context()))
+        })
     }
 
-    /// The symbol's structural hash, computed from its name when it was
-    /// created.
-    pub(crate) fn structural_hash(self) -> u64 {
-        TABLE.entry(self).hash
+    /// The symbol's order key ([`name_key`]) and structural hash, computed
+    /// when it was created. Expression nodes keep a copy, so comparing and
+    /// hashing symbols need not read the table.
+    pub(crate) fn key_and_hash(self) -> (u64, u64) {
+        let entry = TABLE.entry(self);
+        (entry.key, entry.hash)
     }
 
     /// Builds an id from a raw index. Only for ids the table hands out.
@@ -243,6 +247,21 @@ struct Entry {
     /// Structural hash of the symbol, from its name, so it does not depend
     /// on the order in which symbols were created.
     hash: u64,
+    /// [`name_key`] of the short name.
+    key: u64,
+}
+
+/// The first 8 bytes of a short name as a big-endian number, zero-padded.
+///
+/// Names never contain a zero byte, so comparing keys gives the same answer
+/// as comparing the names byte by byte whenever the keys differ (`"ab"`
+/// pads to `ab\0…` and sorts before `"abc"`). Only names that agree in
+/// their first 8 bytes need the full comparison.
+pub(crate) fn name_key(short: &str) -> u64 {
+    let mut key = [0; 8];
+    let n = short.len().min(8);
+    key[..n].copy_from_slice(&short.as_bytes()[..n]);
+    u64::from_be_bytes(key)
 }
 
 impl Entry {
@@ -323,6 +342,7 @@ impl Table {
             context_len,
             temporary,
             hash: StableHasher::of(Tag::Symbol, full_name),
+            key: name_key(&full_name[context_len..]),
         };
         assert!(
             slots[offset].set(fresh).is_ok(),

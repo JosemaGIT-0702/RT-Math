@@ -9,7 +9,7 @@
 use core::cmp::Ordering;
 use core::slice;
 
-use super::{Expr, Node};
+use super::{Expr, Node, RECURSION_LIMIT};
 
 #[cfg(test)]
 mod tests;
@@ -37,41 +37,70 @@ mod tests;
 /// It is not the order `Sort` uses, which is a separate user order, and
 /// printers may show terms in yet another order.
 ///
-/// Comparison runs in a loop, not by recursion, so very deep expressions
-/// cannot overflow the stack.
+/// Comparison recurses only 64 levels deep and continues in a loop below
+/// that, so very deep expressions cannot overflow the stack.
 impl Ord for Expr {
     fn cmp(&self, other: &Expr) -> Ordering {
-        // For each pair of normal expressions being walked, the items (head,
-        // then arguments) of both still to compare.
-        let mut pending: Vec<(slice::Iter<'_, Expr>, slice::Iter<'_, Expr>)> = Vec::new();
-        let (mut a, mut b) = (self, other);
-        loop {
-            if !Expr::ptr_eq(a, b) {
-                match (&*a.0, &*b.0) {
-                    (Node::Normal(x), Node::Normal(y)) => {
-                        pending.push((x.items.iter(), y.items.iter()));
-                    }
-                    (x, y) => match cmp_atoms(x, y) {
-                        Ordering::Equal => {}
-                        unequal => return unequal,
-                    },
+        cmp_at(self, other, 0)
+    }
+}
+
+/// The order by recursion, handing over to [`cmp_loop`] at
+/// [`RECURSION_LIMIT`].
+fn cmp_at(a: &Expr, b: &Expr, depth: usize) -> Ordering {
+    if Expr::ptr_eq(a, b) {
+        return Ordering::Equal;
+    }
+    match (&*a.0, &*b.0) {
+        (Node::Normal(x), Node::Normal(y)) => {
+            if depth == RECURSION_LIMIT {
+                return cmp_loop(a, b);
+            }
+            for (p, q) in x.items.iter().zip(y.items.iter()) {
+                match cmp_at(p, q, depth + 1) {
+                    Ordering::Equal => {}
+                    unequal => return unequal,
                 }
             }
-            // The next pair to compare, finishing walks that are done.
-            loop {
-                let Some((xs, ys)) = pending.last_mut() else {
-                    return Ordering::Equal;
-                };
-                match (xs.next(), ys.next()) {
-                    (Some(x), Some(y)) => {
-                        (a, b) = (x, y);
-                        break;
-                    }
-                    (None, Some(_)) => return Ordering::Less,
-                    (Some(_), None) => return Ordering::Greater,
-                    (None, None) => {
-                        pending.pop();
-                    }
+            // One list is a prefix of the other: the shorter comes first.
+            x.items.len().cmp(&y.items.len())
+        }
+        (x, y) => cmp_atoms(x, y),
+    }
+}
+
+/// The order with a work list instead of recursion, for any depth.
+fn cmp_loop(a: &Expr, b: &Expr) -> Ordering {
+    // For each pair of normal expressions being walked, the items (head,
+    // then arguments) of both still to compare.
+    let mut pending: Vec<(slice::Iter<'_, Expr>, slice::Iter<'_, Expr>)> = Vec::new();
+    let (mut a, mut b) = (a, b);
+    loop {
+        if !Expr::ptr_eq(a, b) {
+            match (&*a.0, &*b.0) {
+                (Node::Normal(x), Node::Normal(y)) => {
+                    pending.push((x.items.iter(), y.items.iter()));
+                }
+                (x, y) => match cmp_atoms(x, y) {
+                    Ordering::Equal => {}
+                    unequal => return unequal,
+                },
+            }
+        }
+        // The next pair to compare, finishing walks that are done.
+        loop {
+            let Some((xs, ys)) = pending.last_mut() else {
+                return Ordering::Equal;
+            };
+            match (xs.next(), ys.next()) {
+                (Some(x), Some(y)) => {
+                    (a, b) = (x, y);
+                    break;
+                }
+                (None, Some(_)) => return Ordering::Less,
+                (Some(_), None) => return Ordering::Greater,
+                (None, None) => {
+                    pending.pop();
                 }
             }
         }
@@ -99,7 +128,11 @@ fn cmp_atoms(a: &Node, b: &Node) -> Ordering {
     match (a, b) {
         (Node::Number(x), Node::Number(y)) => x.cmp(y),
         (Node::String(x), Node::String(y)) => x.cmp(y),
-        (Node::Symbol(x), Node::Symbol(y)) => x.cmp_by_name(*y),
+        // Most symbols differ in the first 8 bytes of their short names; the
+        // table is read only when those agree.
+        (Node::Symbol(x), Node::Symbol(y)) => {
+            x.key.cmp(&y.key).then_with(|| x.id.cmp_by_name(y.id))
+        }
         _ => kind(a).cmp(&kind(b)),
     }
 }

@@ -35,19 +35,36 @@ mod tests;
 /// evaluator's job. Normal expressions carry a structural hash computed
 /// when they are built, so comparing two that differ is usually O(1).
 ///
-/// Very deep expressions are safe: comparing and dropping them use loops,
-/// not recursion, so depth is limited by memory, not by the call stack.
+/// Very deep expressions are safe: comparing them recurses only 64 levels
+/// deep and continues in a loop below that, and dropping uses a loop, so
+/// depth is limited by memory, not by the call stack.
 #[derive(Clone)]
 pub struct Expr(Arc<Node>);
 
 /// The node layout is private (RFC 0001), so it can change without breaking
 /// any code outside this module.
 enum Node {
-    Symbol(SymbolId),
+    Symbol(Symbol),
     Number(Number),
     String(Box<str>),
     Normal(Normal),
 }
+
+/// A symbol node keeps copies of its table data, so comparing and hashing
+/// symbols never reads the table. The node is 40 bytes for numbers anyway,
+/// so this costs no memory.
+struct Symbol {
+    id: SymbolId,
+    /// Order key: the first 8 bytes of the short name.
+    key: u64,
+    hash: u64,
+}
+
+/// How many levels `==` and `cmp` descend by recursion before switching to
+/// a loop with a work list on the heap. Typical expressions are far
+/// shallower, so they compare without allocating; deeper ones still cannot
+/// overflow the stack.
+const RECURSION_LIMIT: usize = 64;
 
 struct Normal {
     /// The head, then the arguments: one allocation per node.
@@ -134,7 +151,8 @@ pub enum ExprKind<'a> {
 impl Expr {
     /// The symbol `id` as an expression.
     pub fn symbol(id: SymbolId) -> Expr {
-        Expr(Arc::new(Node::Symbol(id)))
+        let (key, hash) = id.key_and_hash();
+        Expr(Arc::new(Node::Symbol(Symbol { id, key, hash })))
     }
 
     /// A number as an expression.
@@ -179,7 +197,7 @@ impl Expr {
     /// The expression's kind, with borrowed contents.
     pub fn kind(&self) -> ExprKind<'_> {
         match &*self.0 {
-            Node::Symbol(id) => ExprKind::Symbol(*id),
+            Node::Symbol(s) => ExprKind::Symbol(s.id),
             Node::Number(n) => ExprKind::Number(n),
             Node::String(s) => ExprKind::String(s),
             Node::Normal(n) => ExprKind::Normal {
@@ -192,7 +210,7 @@ impl Expr {
     /// The symbol, if the expression is one.
     pub fn as_symbol(&self) -> Option<SymbolId> {
         match &*self.0 {
-            Node::Symbol(id) => Some(*id),
+            Node::Symbol(s) => Some(s.id),
             _ => None,
         }
     }
@@ -252,7 +270,7 @@ impl Expr {
     /// shown, so it may change between versions.
     pub fn structural_hash(&self) -> u64 {
         match &*self.0 {
-            Node::Symbol(id) => id.structural_hash(),
+            Node::Symbol(s) => s.hash,
             Node::Number(n) => StableHasher::of(Tag::Number, n),
             Node::String(s) => StableHasher::of(Tag::String, s),
             Node::Normal(n) => n.hash,
@@ -328,30 +346,66 @@ impl Expr {
 
 impl PartialEq for Expr {
     fn eq(&self, other: &Expr) -> bool {
-        // Pairs still to compare. Most comparisons end at the top node, so
-        // the vector only allocates when there is a subtree to walk.
-        let mut pending: Vec<(&Expr, &Expr)> = Vec::new();
-        let (mut a, mut b) = (self, other);
-        loop {
-            if !Expr::ptr_eq(a, b) {
-                match (&*a.0, &*b.0) {
-                    (Node::Normal(x), Node::Normal(y)) => {
-                        if x.hash != y.hash || x.items.len() != y.items.len() {
-                            return false;
-                        }
-                        // Reversed, so heads are compared first.
-                        pending.extend(x.items.iter().zip(y.items.iter()).rev());
+        eq_at(self, other, 0)
+    }
+}
+
+/// `==` by recursion, handing over to [`eq_loop`] at [`RECURSION_LIMIT`].
+fn eq_at(a: &Expr, b: &Expr, depth: usize) -> bool {
+    if Expr::ptr_eq(a, b) {
+        return true;
+    }
+    match (&*a.0, &*b.0) {
+        (Node::Normal(x), Node::Normal(y)) => {
+            if x.hash != y.hash || x.items.len() != y.items.len() {
+                return false;
+            }
+            if depth == RECURSION_LIMIT {
+                return eq_loop(a, b);
+            }
+            x.items
+                .iter()
+                .zip(y.items.iter())
+                .all(|(p, q)| eq_at(p, q, depth + 1))
+        }
+        (x, y) => eq_atoms(x, y),
+    }
+}
+
+/// Whether two nodes, not both normal expressions, are equal.
+fn eq_atoms(a: &Node, b: &Node) -> bool {
+    match (a, b) {
+        (Node::Symbol(x), Node::Symbol(y)) => x.id == y.id,
+        (Node::Number(x), Node::Number(y)) => x == y,
+        (Node::String(x), Node::String(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// `==` with a work list instead of recursion, for any depth.
+fn eq_loop(a: &Expr, b: &Expr) -> bool {
+    let mut pending: Vec<(&Expr, &Expr)> = Vec::new();
+    let (mut a, mut b) = (a, b);
+    loop {
+        if !Expr::ptr_eq(a, b) {
+            match (&*a.0, &*b.0) {
+                (Node::Normal(x), Node::Normal(y)) => {
+                    if x.hash != y.hash || x.items.len() != y.items.len() {
+                        return false;
                     }
-                    (Node::Symbol(x), Node::Symbol(y)) if x == y => {}
-                    (Node::Number(x), Node::Number(y)) if x == y => {}
-                    (Node::String(x), Node::String(y)) if x == y => {}
-                    _ => return false,
+                    // Reversed, so heads are compared first.
+                    pending.extend(x.items.iter().zip(y.items.iter()).rev());
+                }
+                (x, y) => {
+                    if !eq_atoms(x, y) {
+                        return false;
+                    }
                 }
             }
-            match pending.pop() {
-                Some((x, y)) => (a, b) = (x, y),
-                None => return true,
-            }
+        }
+        match pending.pop() {
+            Some((x, y)) => (a, b) = (x, y),
+            None => return true,
         }
     }
 }
