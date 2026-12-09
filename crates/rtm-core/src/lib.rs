@@ -4,13 +4,173 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Expression representation, symbols, attributes and canonical ordering
-//! (RFC 0001).
+//! Expressions, symbols, attributes and the canonical order.
 //!
-//! Status: in progress (Phase 1). Done so far: the global symbol table
-//! ([`SymbolId`]), the ``System` `` symbols with fixed ids ([`system`]), the
-//! expression type ([`Expr`]), the canonical order (`Ord for Expr`),
-//! attributes ([`Attributes`]) and evaluation stamps ([`EvalStamp`]).
+//! This is the data layer of RT-Math. Every value is an expression: an atom
+//! (symbol, number or string) or a normal expression `head[arg1, ...]`.
+//! This crate builds, reads, compares, hashes and orders them; it does not
+//! evaluate, parse or print them. The design is RFC 0001 ("Expression
+//! representation"); numbers come from `rtm-num`.
+//!
+//! # The types
+//!
+//! | Type | What it is |
+//! |---|---|
+//! | [`Expr`] | an expression: immutable, 8 bytes, cheap to clone, shared between threads |
+//! | [`ExprKind`] | a borrowed view of an expression, for `match` |
+//! | [`SymbolId`] | a symbol: a 4-byte id in the global symbol table |
+//! | [`SymbolName`] | a symbol's full name, split into context and short name |
+//! | [`system`] | ``System` `` symbols with fixed ids: `system::Plus`, `system::List`, … |
+//! | [`Attribute`], [`Attributes`] | `Orderless`, `HoldAll`, …, and sets of them |
+//! | [`EvalStamp`] | the evaluator's "already evaluated under these definitions" mark |
+//!
+//! ```
+//! use rtm_core::{Attribute, Attributes, Expr, ExprKind, SymbolId, system};
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let x = Expr::symbol(SymbolId::intern("Global`x")?);
+//! let y = Expr::symbol(SymbolId::intern("Global`y")?);
+//!
+//! // 2 y + x, stored as given: sorting the arguments of Plus is the
+//! // evaluator's job, since Orderless is an attribute of a session.
+//! let two_y = Expr::normal(system::Times, [Expr::from(2), y.clone()]);
+//! let mut terms = vec![two_y, x.clone()];
+//!
+//! // The canonical order puts symbols before normal expressions.
+//! terms.sort();
+//! let sum = Expr::normal(system::Plus, terms);
+//! assert_eq!(format!("{sum:?}"), "Plus[x, Times[2, y]]");
+//!
+//! // Reading it back.
+//! assert!(sum.has_head(system::Plus));
+//! match sum.args()[1].kind() {
+//!     ExprKind::Normal { head, args } => {
+//!         assert!(head.is_symbol(system::Times));
+//!         assert_eq!(args[0], Expr::from(2));
+//!     }
+//!     _ => unreachable!(),
+//! }
+//!
+//! // == compares structure (SameQ): equal when built the same way.
+//! let again = Expr::normal(system::Times, [Expr::from(2), y]);
+//! assert_eq!(sum, Expr::normal(system::Plus, [x.clone(), again]));
+//!
+//! // x_ is a pattern; the sum is not.
+//! let x_ = Expr::normal(system::Pattern, [x, Expr::normal(system::Blank, [])]);
+//! assert!(x_.contains_pattern() && !sum.contains_pattern());
+//!
+//! // Attributes are plain sets; the evaluator keeps one per symbol and session.
+//! let plus = Attributes::of(&[Attribute::Flat, Attribute::OneIdentity, Attribute::Orderless]);
+//! assert_eq!(format!("{plus:?}"), "{Flat, OneIdentity, Orderless}");
+//! assert_eq!(Attribute::from_symbol(system::Listable), Some(Attribute::Listable));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Symbols
+//!
+//! A symbol is interned once in a global table, by its **full name**:
+//! ``Global`x``, ``Package`Private`f``. Each context and the short name
+//! start with a letter or `$` and contain letters (any script, such as `α`),
+//! digits and `$`. The table never guesses a context: turning `x` into
+//! ``Global`x`` with `$Context` and `$ContextPath` is the parser's and
+//! evaluator's job.
+//!
+//! The table holds only names, ids and whether a symbol was created as
+//! temporary (for `Module`). Ids depend on the order in which symbols were
+//! created, so nothing that is shown or stored uses them: symbols are
+//! compared, hashed and written to disk by name. Ordinary symbols are never
+//! freed.
+//!
+//! # Expressions
+//!
+//! [`Expr`] is immutable; transformations build new expressions that share
+//! unchanged parts. Guarantees:
+//!
+//! - **`==` is structural identity**, Mathematica's `SameQ`: `1`, `1.` and
+//!   ``1.`30`` are three different expressions. Mathematical equality is the
+//!   evaluator's job.
+//! - **Hashing is O(1)**: a normal expression stores its hash, computed when
+//!   it is built, so `==` on different expressions usually answers at once.
+//!   The hash has no random seed, so it is the same on every run; it is never
+//!   stored or shown, and may change between versions.
+//! - **Depth is limited by memory, not the call stack**: comparing recurses
+//!   at most 64 levels and continues in a loop, and dropping uses a loop.
+//! - **Flags** known at construction: [`Expr::contains_pattern`] tells the
+//!   pattern matcher when a plain `==` is enough.
+//! - **The evaluation stamp** ([`Expr::mark_evaluated`]) is the only part of
+//!   a node that changes after construction, and it never affects `==`, the
+//!   hash or the order.
+//!
+//! `Expr` is `Send` and `Sync`. Its `Debug` output is `FullForm` with short
+//! symbol names (`Plus[x, Times[2, y]]`); real printing lives in `rtm-lang`.
+//!
+//! # The canonical order
+//!
+//! `Ord for Expr` is the order in which the evaluator stores the arguments
+//! of `Orderless` heads such as `Plus`:
+//!
+//! 1. numbers, then strings, then symbols, then normal expressions;
+//! 2. numbers by value, and for equal values exact first, then machine
+//!    reals, then big reals by precision: `1/2 < 0.5 < 1 < 1. < 1.`30`;
+//! 3. strings byte by byte;
+//! 4. symbols by short name, then context, byte by byte;
+//! 5. normal expressions by head, then arguments left to right, with a
+//!    prefix first: `f[a] < f[a, b] < f[b] < g[a]`.
+//!
+//! It is total, agrees with `==`, never looks at hashes, ids or addresses,
+//! and is the same on every run and platform. It changes only in a major
+//! version. It is **not** the order of `Sort`, which uses a separate user
+//! order, and printers may show terms in yet another order.
+//!
+//! # What the evaluator does instead
+//!
+//! The core stores structure; meaning belongs to a session in `rtm-eval`:
+//!
+//! - sorting `Orderless` arguments, flattening `Flat` heads, splicing
+//!   `Sequence`;
+//! - which symbol has which attributes and definitions (per session, so two
+//!   sessions in one process stay independent);
+//! - `Head` of atoms (`Head[3]` is `Integer`; [`Expr::head`] is `None`);
+//! - resolving short names to full names;
+//! - turning undefined numeric results into `Failure[...]`.
+//!
+//! # Differences from Mathematica
+//!
+//! - **The canonical order is RT-Math's own** (RFC 0001), so stored and
+//!   default printed term order differ from Mathematica's: names compare
+//!   byte by byte, uppercase first (`2 + A + B + E + Pi + a + b + x` where
+//!   Mathematica has `2 + a + A + b + B + E + Pi + x`), and argument lists
+//!   compare before their lengths (`f[a] < f[a, b] < f[b]` where Mathematica
+//!   has `f[a] < f[b] < f[a, b]`). `Sort` will follow a separate user order
+//!   close to Mathematica's.
+//! - **A temporary symbol is always new**: if the name `Module` wants
+//!   (``x$12``) already exists, [`SymbolId::intern_temporary`] refuses it
+//!   and `Module` takes the next number, where Mathematica silently reuses
+//!   the existing symbol.
+//! - **Complex numbers will be normal expressions** `Complex[re, im]` (RFC
+//!   0001, "Number tower"), where Mathematica makes them atoms
+//!   (`AtomQ[1 + I]` is `True`).
+//!
+//! # Not yet
+//!
+//! - Collecting temporary symbols and reusing their ids: Phase 2, with
+//!   `Module`.
+//! - A random hash seed, once RT-Math reads untrusted input (public servers,
+//!   remote registries).
+//! - Symbols and small integers stored inside `Expr`, with no node at all:
+//!   to be measured in Phase 2. Arguments stored inside the node: Phase 4,
+//!   with the flat term representation.
+//! - A symbol table that scales with many threads interning at once (it uses
+//!   one read-write lock).
+//!
+//! # Performance
+//!
+//! `cargo bench -p rtm-core` measures the symbol table, building, and a
+//! 100 000-term sum `c x^k y_j` (Apple Silicon, release build): building it
+//! takes 6.6 ms and 408 bytes per term; `==` on two equal copies 3.0 ms and
+//! on two different ones 1.3 ns; a hash set of the terms 2.6 ms; sorting the
+//! terms 29 ms without allocating. `Arc` costs nothing measurable over `Rc`;
+//! a normal expression node is 40 bytes.
 
 #![warn(missing_docs)]
 

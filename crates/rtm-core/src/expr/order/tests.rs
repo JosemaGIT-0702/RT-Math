@@ -278,3 +278,23 @@ proptest! {
         prop_assert_eq!(x.without_hashes().cmp(&y.without_hashes()), a.cmp(&b));
     }
 }
+
+#[test]
+fn the_documented_difference_from_mathematica_holds() {
+    // Crate docs: we store 2 + A + B + E + Pi + a + b + x, where
+    // Mathematica has 2 + a + A + b + B + E + Pi + x (checked 2026-12-09).
+    let s = |name: &str| Expr::symbol(SymbolId::intern(name).unwrap());
+    let mut terms = vec![
+        s("Global`b"),
+        s("Global`a"),
+        s("Global`B"),
+        s("Global`A"),
+        Expr::symbol(system::Pi),
+        s("Global`x"),
+        Expr::from(2),
+        Expr::symbol(system::E),
+    ];
+    terms.sort();
+    let sum = Expr::normal(system::Plus, terms);
+    assert_eq!(format!("{sum:?}"), "Plus[2, A, B, E, Pi, a, b, x]");
+}
