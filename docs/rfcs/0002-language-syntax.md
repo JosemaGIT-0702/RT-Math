@@ -233,6 +233,15 @@ the same result as in Mathematica.
     3. otherwise `-1` is put in front as a factor: `a - b` is
        `Plus[a, Times[-1, b]]`, `a - x 2` is `Plus[a, Times[-1, x, 2]]`.
 
+    The sign goes to the first factor of the term, so a prefix minus also
+    goes into the product or quotient that follows it: `-a b` is
+    `Times[-1, a, b]` and `-x/2` is `Times[-1, x, Power[2, -1]]`, the same
+    terms as in `c - a b` and `c - x/2`, where Mathematica reads
+    `Times[Times[-1, a], b]` and `Times[Times[-1, x], Power[2, -1]]`
+    *(decided 2026-12-09)*. Only `*`, `/` and juxtaposition take the sign
+    in: after any other operator it applies to its operand alone, as in
+    Mathematica (`a/-b c` is `Times[Times[a, Power[Times[-1, b], -1]], c]`).
+
     A sign never moves into the base of a power (`-2^2` is
     `Times[-1, Power[2, 2]]`, which is −4) or through parentheses
     (`-(2 b)` is `Times[-1, Times[2, b]]`). This includes a lone number:
@@ -280,9 +289,15 @@ generators. *Decided 2026-12-09:*
 - **Operators:** every plain-text operator of the Wolfram operator table,
   plus the Unicode forms of the named characters above (`→`, `∈`, `∂`, …).
   Not yet: `<|…|>` (`Association`) and box syntax `\(…\)` (deviation 3).
+  The table's binding powers are Mathematica's `Precedence` values times
+  ten, adjusted where Mathematica groups operators of equal `Precedence`
+  differently (`===` below `==`, `||` below `&&`). A prefix operator right
+  after `.` is accepted (`a.-b` is `Dot[a, Times[-1, b]]`), where
+  Mathematica reports a syntax error *(decided 2026-12-09)*.
 - **Errors:** parsing stops at the first error, with a span and a message.
-  Incomplete input (an unclosed bracket, string or comment) is reported as
-  such, so the REPL can ask for another line. Warnings (deviation 6) come
+  Incomplete input (an unclosed bracket, string or comment, or an operator
+  still waiting for its operand, as in `a +`) is reported as such, so the
+  REPL can ask for another line. Warnings (deviation 6) come
   back next to the result.
 - **Depth:** the parser is recursive with a nesting limit, beyond which it
   returns an error; the printers use an explicit stack, so any expression the
@@ -290,7 +305,10 @@ generators. *Decided 2026-12-09:*
 - **Printers:** `FullForm` and `InputForm` print the same text as
   Mathematica, except for deviation 13 and for characters beyond ASCII,
   which are written as themselves (`α`) where Mathematica writes
-  `\[Alpha]`; both read back the same. `TeXForm` follows after the REPL.
+  `\[Alpha]`; both read back the same. A negative number as a head is
+  written in parentheses, ``(-1.5`)[x]``, where Mathematica writes
+  ``-1.5`[x]``, which reads back as ``Times[-1, 1.5`[x]]``. `TeXForm`
+  follows after the REPL.
 - **Later:** data-only mode and the Wolfram data-import conversions (see
   "Files and import") come with `Get`/`Import` and artifact loading.
 
@@ -351,3 +369,9 @@ characters stay as text inside strings, `∞` and `°` never join names (see
 Amended on 2026-12-09 (`FullForm` parser and printer): `-(2)` is
 `Times[-1, 2]` (deviation 12), printers write unknown named characters in
 strings back unchanged, and characters beyond ASCII print as themselves.
+
+Amended on 2026-12-09 (operators of arithmetic, comparison and logic): under
+deviation 12 a prefix minus also goes into the product that follows
+(`-a b` is `Times[-1, a, b]`); `a.-b` is accepted; an operator waiting for
+its operand at the end of the input is incomplete input; negative numbers as
+heads print in parentheses; the operator table's binding powers.

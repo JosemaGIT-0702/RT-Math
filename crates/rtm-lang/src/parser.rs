@@ -6,37 +6,56 @@
 
 //! The parser: tokens to expressions.
 //!
-//! So far it reads `FullForm`: symbols, numbers (with a minus sign:
-//! `-2`), strings, `h[args]` with any expression as head (`f[a][b]`) and
-//! `{args}`. Operators come next (RFC 0002, "Parser implementation").
+//! A precedence (Pratt) parser driven by the operator table in `ops`. So
+//! far it reads `FullForm` (symbols, numbers, strings, `h[args]`,
+//! `{args}`), parentheses and the operators of arithmetic, comparison and
+//! logic. Patterns, rules, assignments and the remaining operators come
+//! next (RFC 0002, "Parser implementation").
 //!
 //! Rules taken from Mathematica (checked 2026-12-09):
 //!
 //! - An empty argument is `Null`: `f[a,]` is `f[a, Null]` and `{,}` is
 //!   `{Null, Null}` (Mathematica also warns; warnings come later).
 //! - A line break ends a statement when the expression is complete and no
-//!   bracket is open: `f` ⏎ `[a]` is two statements, while inside brackets
-//!   line breaks are spaces.
-//! - A minus before a number gives a negative number, with or without
-//!   space between them: `- 2` is `-2`.
+//!   bracket is open: `a` ⏎ `+ b` is two statements, `a +` ⏎ `b` is one,
+//!   and inside brackets line breaks are spaces.
+//! - Parentheses keep their grouping: `(a + b) + c` is
+//!   `Plus[Plus[a, b], c]`.
+//! - `a / b` is `Times[a, Power[b, -1]]`, grouped to the left, and binds
+//!   more tightly than `*`: `a b / c` is `Times[a, Times[b, Power[c, -1]]]`.
+//! - A run of comparisons is one expression: `a < b < c` is
+//!   `Less[a, b, c]`, `a < b <= c` is `Inequality[a, Less, b, LessEqual, c]`.
+//! - A prefix `+` gives `Plus[x]` except as a term of a sum: `+a b` is
+//!   `Times[Plus[a], b]`, `a + +b` is `Plus[a, b]`.
+//!
+//! A minus sign follows deviation 12 of RFC 0002 instead, the same way
+//! before every term: `-2` is a number, `a - 2 b` is
+//! `Plus[a, Times[-2, b]]`, `-a b` is `Times[-1, a, b]`, and the sign never
+//! goes into a power or through parentheses (`-2^2`, `-(2)`).
+//!
+//! Mathematica rejects a prefix operator right after `.` (`a.-b`); RT-Math
+//! reads it like after any other operator: `Dot[a, Times[-1, b]]`.
 
-use rtm_core::{Expr, system};
+use rtm_core::{Expr, SymbolId, system};
 
 use crate::context::Contexts;
 use crate::error::{ErrorKind, ParseError, Unclosed};
 use crate::lexer::{Lexer, Op, Token, TokenKind};
+use crate::ops::{self, Form, OpInfo};
 use crate::span::Span;
 
 #[cfg(test)]
 mod tests;
 
-/// The deepest nesting of brackets the parser accepts. The parser is
-/// recursive; deeper input is an error rather than a stack overflow.
+/// The deepest nesting the parser accepts: brackets, parentheses and
+/// operators whose operand is itself an operator expression (`-(-(-x))`,
+/// `a^b^c`) each count as a level, while runs such as `a + b + c` or
+/// `f[a][b]` do not. The parser is recursive; deeper input is an error
+/// rather than a stack overflow.
 ///
-/// Each level takes about 430 bytes of stack in a release build and
-/// 3.2 KB in a debug build (measured 2026-12-09, Apple Silicon), so 256
-/// levels fit easily in a 2 MiB thread stack, Rust's default for new
-/// threads. Provisional: the limit is settled with the operator parser.
+/// Provisional: the limit is settled in a later step, as the largest that
+/// fits a 2 MiB thread stack (Rust's default for new threads) in a debug
+/// build.
 pub const MAX_DEPTH: usize = 256;
 
 /// A statement read from the source: one top-level expression.
@@ -70,10 +89,12 @@ pub struct Parser<'s> {
     lexer: Lexer<'s>,
     src_len: usize,
     peeked: Option<Token<'s>>,
-    /// End of the last token taken.
-    last_end: usize,
+    /// Start and end of the last token taken.
+    last: Span,
     /// The brackets open around the current position, innermost last.
     open: Vec<(Unclosed, Span)>,
+    /// How many operands are being read inside each other.
+    depth: usize,
     /// Set after the end of the input or an error.
     done: bool,
 }
@@ -85,8 +106,9 @@ impl<'s> Parser<'s> {
             lexer: Lexer::new(src),
             src_len: src.len(),
             peeked: None,
-            last_end: 0,
+            last: Span::new(0, 0),
             open: Vec::new(),
+            depth: 0,
             done: false,
         }
     }
@@ -119,7 +141,7 @@ impl<'s> Parser<'s> {
         }
         Ok(Some(Parsed {
             expr,
-            span: Span::new(start, self.last_end),
+            span: Span::new(start, self.last.end),
         }))
     }
 
@@ -138,7 +160,7 @@ impl<'s> Parser<'s> {
             None => self.lex()?,
         };
         if token.kind != TokenKind::Eof {
-            self.last_end = token.span.end;
+            self.last = token.span;
         }
         Ok(token)
     }
@@ -149,7 +171,8 @@ impl<'s> Parser<'s> {
     }
 
     /// The error for `token` standing where `expected` should be. The end
-    /// of the input inside brackets means the input is incomplete.
+    /// of the input inside brackets or after an operator means the input is
+    /// incomplete.
     #[cold]
     #[inline(never)]
     fn unexpected(&self, token: &Token<'_>, expected: &'static str) -> ParseError {
@@ -160,6 +183,11 @@ impl<'s> Parser<'s> {
                 ErrorKind::Incomplete(what),
                 Span::new(open.start, self.src_len),
             );
+        }
+        if token.kind == TokenKind::Eof && expected == "an expression" {
+            // Only an operator comes before an operand at the end: `a +`.
+            let span = Span::new(self.last.start, self.src_len);
+            return ParseError::new(ErrorKind::Incomplete(Unclosed::Operator), span);
         }
         let found = describe(&token.kind);
         ParseError::new(ErrorKind::Unexpected { found, expected }, token.span)
@@ -178,24 +206,156 @@ impl<'s> Parser<'s> {
 
     // --- Expressions ----------------------------------------------------------
 
-    // `expr` and `args` call each other once per bracket level, so their
-    // stack frames decide how deep input can nest. They never hold a token:
-    // everything that does is a separate function kept out of line
-    // (`inline(never)`), which keeps both frames small.
+    // `operand`, `prefix`, `infix` and the functions they call recurse once
+    // per level of nesting, so their stack frames decide how deep input can
+    // nest. They hold no token: everything that does is a separate function
+    // kept out of line (`inline(never)`), which keeps the frames small.
 
+    /// A whole expression, as inside brackets.
     fn expr(&mut self, ctx: &Contexts) -> Result<Expr, ParseError> {
-        let mut expr = match self.take_op(Op::LBrace)? {
-            Some(open) => {
-                let args = self.args(ctx, Op::RBrace, Unclosed::Brace, open)?;
-                normal(Expr::symbol(system::List), args)
-            }
-            None => self.atom(ctx)?,
-        };
-        while let Some(open) = self.take_call()? {
-            let args = self.args(ctx, Op::RBracket, Unclosed::Bracket, open)?;
-            expr = normal(expr, args);
+        Ok(self.operand(ctx, 0)?.into_expr())
+    }
+
+    /// An expression made of operators that bind more tightly than `min`.
+    /// A sign in front may still be pending (see [`Term`]).
+    fn operand(&mut self, ctx: &Contexts, min: u16) -> Result<Term, ParseError> {
+        self.descend()?;
+        let first = self.prefix(ctx)?;
+        let term = self.infixes(ctx, first, min)?;
+        self.depth -= 1;
+        Ok(term)
+    }
+
+    /// Applies the operators after `left` that bind more tightly than `min`.
+    fn infixes(&mut self, ctx: &Contexts, mut left: Term, min: u16) -> Result<Term, ParseError> {
+        while let Some(next) = self.next_infix(min)? {
+            left = match next {
+                Infix::Call(open) => self.call(ctx, left, open)?,
+                Infix::Product => self.product(ctx, left)?,
+                Infix::Op(info) => self.operator(ctx, info, left)?,
+            };
         }
-        Ok(expr)
+        Ok(left)
+    }
+
+    /// An atom, a bracketed expression or a prefix operator with its operand.
+    fn prefix(&mut self, ctx: &Contexts) -> Result<Term, ParseError> {
+        Ok(match self.prefix_token(ctx)? {
+            Prefix::Atom(atom) => atom,
+            Prefix::Paren(open) => self.paren(ctx, open)?,
+            Prefix::Brace(open) => {
+                let args = self.args(ctx, Op::RBrace, Unclosed::Brace, open)?;
+                Term::new(normal(Expr::symbol(system::List), args))
+            }
+            Prefix::Sign(sign) => self.operand(ctx, ops::SIGN)?.signed(sign),
+            Prefix::Not(times) => self.not(ctx, times)?,
+        })
+    }
+
+    /// `(expr)`.
+    fn paren(&mut self, ctx: &Contexts, open: Span) -> Result<Term, ParseError> {
+        self.open.push((Unclosed::Paren, open));
+        let expr = self.expr(ctx)?;
+        self.close(Op::RParen, "`)`")?;
+        self.open.pop();
+        Ok(Term::new(expr))
+    }
+
+    /// `!x`, or `!!x` when `times` is 2.
+    fn not(&mut self, ctx: &Contexts, times: u8) -> Result<Term, ParseError> {
+        let info = ops::prefix(Op::Bang).expect("in the table");
+        let mut expr = self.operand(ctx, info.power)?.into_expr();
+        for _ in 0..times {
+            expr = normal(Expr::symbol(info.head), vec![expr]);
+        }
+        Ok(Term::new(expr))
+    }
+
+    /// `left[args]`, after the `[` at `open`.
+    fn call(&mut self, ctx: &Contexts, left: Term, open: Span) -> Result<Term, ParseError> {
+        let args = self.args(ctx, Op::RBracket, Unclosed::Bracket, open)?;
+        Ok(Term::new(normal(left.into_expr(), args)))
+    }
+
+    /// Applies the operator `info`, or a run of it, to `left`. The
+    /// operator is not taken yet.
+    fn operator(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Term, ParseError> {
+        let expr = match (info.form, info.op) {
+            (Form::Postfix, _) => {
+                self.skip()?;
+                normal(Expr::symbol(info.head), vec![left.into_expr()])
+            }
+            (Form::Right, _) => {
+                self.skip()?;
+                let right = self.operand(ctx, info.power - 1)?.into_expr();
+                normal(Expr::symbol(info.head), vec![left.into_expr(), right])
+            }
+            (Form::Left, _) => self.quotient(ctx, info, left)?,
+            (Form::Flat, Op::Plus | Op::Minus) => self.sum(ctx, left)?,
+            (Form::Chain, _) => self.chain(ctx, left)?,
+            _ => self.run(ctx, info, left)?,
+        };
+        Ok(Term::new(expr))
+    }
+
+    /// `a / b`: `Times[a, Power[b, -1]]`.
+    fn quotient(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
+        self.skip()?;
+        let right = self.operand(ctx, info.power)?.into_expr();
+        let mut args = Vec::with_capacity(3);
+        left.push_factor(&mut args);
+        args.push(normal(
+            Expr::symbol(system::Power),
+            vec![right, Expr::from(-1)],
+        ));
+        Ok(normal(Expr::symbol(system::Times), args))
+    }
+
+    /// `a . b . c` and other `Flat` operators.
+    fn run(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
+        let mut args = vec![left.into_expr()];
+        while self.take_same_run(info)? {
+            args.push(self.operand(ctx, info.power)?.into_expr());
+        }
+        Ok(normal(Expr::symbol(info.head), args))
+    }
+
+    /// `a b c` or `a * b * c`, starting with `left`.
+    fn product(&mut self, ctx: &Contexts, left: Term) -> Result<Term, ParseError> {
+        let mut args = Vec::with_capacity(2);
+        left.push_factor(&mut args);
+        while self.take_factor()? {
+            args.push(self.operand(ctx, ops::TIMES)?.into_expr());
+        }
+        Ok(Term::new(normal(Expr::symbol(system::Times), args)))
+    }
+
+    /// `a + b - c`, starting with `left`.
+    fn sum(&mut self, ctx: &Contexts, left: Term) -> Result<Expr, ParseError> {
+        let mut args = vec![left.into_term_of_sum()];
+        while let Some(op) = self.take_sum_op()? {
+            let term = if op == Op::Plus {
+                self.operand(ctx, ops::PLUS)?
+            } else {
+                // `a - x ...` reads as `a + (-x ...)`: the sign goes to the
+                // first factor, as for a prefix minus (deviation 12).
+                let first = self.operand(ctx, ops::SIGN)?.signed(Sign::Minus);
+                self.infixes(ctx, first, ops::PLUS)?
+            };
+            args.push(term.into_term_of_sum());
+        }
+        Ok(normal(Expr::symbol(system::Plus), args))
+    }
+
+    /// `a < b <= c`, starting with `left`.
+    fn chain(&mut self, ctx: &Contexts, left: Term) -> Result<Expr, ParseError> {
+        let mut operands = vec![left.into_expr()];
+        let mut heads: Vec<SymbolId> = Vec::new();
+        while let Some(head) = self.take_comparison()? {
+            heads.push(head);
+            operands.push(self.operand(ctx, ops::COMPARE)?.into_expr());
+        }
+        Ok(comparison(heads, operands))
     }
 
     /// The arguments up to `close`, whose opening bracket was at `open`.
@@ -206,7 +366,7 @@ impl<'s> Parser<'s> {
         what: Unclosed,
         open: Span,
     ) -> Result<Vec<Expr>, ParseError> {
-        self.enter(what, open)?;
+        self.open.push((what, open));
         let mut args = Vec::new();
         if self.take_op(close)?.is_none() {
             loop {
@@ -225,14 +385,136 @@ impl<'s> Parser<'s> {
         Ok(args)
     }
 
-    /// Opens a bracket level, unless that goes beyond [`MAX_DEPTH`].
+    /// Goes one level deeper, unless that goes beyond [`MAX_DEPTH`].
     #[inline(never)]
-    fn enter(&mut self, what: Unclosed, open: Span) -> Result<(), ParseError> {
-        if self.open.len() >= MAX_DEPTH {
-            return Err(ParseError::new(ErrorKind::TooDeep, open));
+    fn descend(&mut self) -> Result<(), ParseError> {
+        if self.depth > MAX_DEPTH {
+            let span = self.peek()?.span;
+            return Err(ParseError::new(ErrorKind::TooDeep, span));
         }
-        self.open.push((what, open));
+        self.depth += 1;
         Ok(())
+    }
+
+    /// The next token as an operator that continues the expression, if it
+    /// binds more tightly than `min`. Outside brackets, a token at the start
+    /// of a line begins a new statement instead.
+    #[inline(never)]
+    fn next_infix(&mut self, min: u16) -> Result<Option<Infix>, ParseError> {
+        let at_top = self.open.is_empty();
+        let next = self.peek()?;
+        if at_top && next.newline_before {
+            return Ok(None);
+        }
+        let (infix, power) = match next.kind {
+            TokenKind::Op(Op::LBracket) => (Infix::Call(next.span), ops::CALL),
+            TokenKind::Op(op) => match ops::infix(op) {
+                Some(info) if info.head == system::Times && info.form == Form::Flat => {
+                    (Infix::Product, ops::TIMES)
+                }
+                Some(info) => (Infix::Op(info), info.power),
+                None if starts_operand(&next.kind) => (Infix::Product, ops::TIMES),
+                None => return Ok(None),
+            },
+            ref kind if starts_operand(kind) => (Infix::Product, ops::TIMES),
+            _ => return Ok(None),
+        };
+        if power <= min {
+            return Ok(None);
+        }
+        if let Infix::Call(_) = infix {
+            self.skip()?;
+        }
+        Ok(Some(infix))
+    }
+
+    /// Takes the token that starts an operand, and says what it starts.
+    #[inline(never)]
+    fn prefix_token(&mut self, ctx: &Contexts) -> Result<Prefix, ParseError> {
+        let token = self.bump()?;
+        let TokenKind::Op(op) = token.kind else {
+            return self
+                .atom(ctx, token)
+                .map(|atom| Prefix::Atom(Term::atom(atom)));
+        };
+        Ok(match op {
+            Op::LParen => Prefix::Paren(token.span),
+            Op::LBrace => Prefix::Brace(token.span),
+            Op::Minus => Prefix::Sign(Sign::Minus),
+            Op::Plus => Prefix::Sign(Sign::Plus),
+            Op::Bang => Prefix::Not(1),
+            Op::BangBang => Prefix::Not(2),
+            _ => return Err(self.unexpected(&token, "an expression")),
+        })
+    }
+
+    /// Takes the next token, already looked at.
+    #[inline(never)]
+    fn skip(&mut self) -> Result<(), ParseError> {
+        self.bump().map(drop)
+    }
+
+    /// The next operator, if it continues the expression (see
+    /// [`next_infix`](Self::next_infix)).
+    #[inline(never)]
+    fn next_op(&mut self) -> Result<Option<Op>, ParseError> {
+        let at_top = self.open.is_empty();
+        let next = self.peek()?;
+        if at_top && next.newline_before {
+            return Ok(None);
+        }
+        Ok(match next.kind {
+            TokenKind::Op(op) => Some(op),
+            _ => None,
+        })
+    }
+
+    /// Takes the next operator if it continues the run of `info`.
+    #[inline(never)]
+    fn take_same_run(&mut self, info: &OpInfo) -> Result<bool, ParseError> {
+        let next = self.next_op()?.and_then(ops::infix);
+        if !next.is_some_and(|next| ops::same_run(info, next)) {
+            return Ok(false);
+        }
+        self.skip()?;
+        Ok(true)
+    }
+
+    /// Takes the next comparison operator.
+    #[inline(never)]
+    fn take_comparison(&mut self) -> Result<Option<SymbolId>, ParseError> {
+        let next = self.next_op()?.and_then(ops::infix);
+        let Some(next) = next.filter(|next| next.form == Form::Chain) else {
+            return Ok(None);
+        };
+        self.skip()?;
+        Ok(Some(next.head))
+    }
+
+    /// Takes a `+` or `-` between terms.
+    #[inline(never)]
+    fn take_sum_op(&mut self) -> Result<Option<Op>, ParseError> {
+        let next = self.next_op()?;
+        let Some(op) = next.filter(|op| matches!(op, Op::Plus | Op::Minus)) else {
+            return Ok(None);
+        };
+        self.bump()?;
+        Ok(Some(op))
+    }
+
+    /// Takes a `*` between factors, or finds one more factor without it.
+    #[inline(never)]
+    fn take_factor(&mut self) -> Result<bool, ParseError> {
+        let at_top = self.open.is_empty();
+        let next = self.peek()?;
+        if at_top && next.newline_before {
+            return Ok(false);
+        }
+        if next.kind == TokenKind::Op(Op::Star) {
+            self.bump()?;
+            return Ok(true);
+        }
+        Ok(starts_operand(&next.kind))
     }
 
     /// Takes the next token if it is `op`, returning its span.
@@ -245,16 +527,15 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// Takes a `[` that applies the expression before it. Outside brackets,
-    /// a `[` at the start of a line begins a new statement instead.
+    /// Takes the closing `op`.
     #[inline(never)]
-    fn take_call(&mut self) -> Result<Option<Span>, ParseError> {
-        let at_top = self.open.is_empty();
-        let next = self.peek()?;
-        if next.kind != TokenKind::Op(Op::LBracket) || (at_top && next.newline_before) {
-            return Ok(None);
+    fn close(&mut self, op: Op, expected: &'static str) -> Result<(), ParseError> {
+        let token = self.bump()?;
+        if token.kind == TokenKind::Op(op) {
+            Ok(())
+        } else {
+            Err(self.unexpected(&token, expected))
         }
-        Ok(Some(self.bump()?.span))
     }
 
     /// Whether the next argument is empty: `f[a,]`, `f[,a]`.
@@ -283,10 +564,9 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// An expression made of one token, or a negative number.
+    /// An expression made of one token that is not an operator.
     #[inline(never)]
-    fn atom(&mut self, ctx: &Contexts) -> Result<Expr, ParseError> {
-        let token = self.bump()?;
+    fn atom(&mut self, ctx: &Contexts, token: Token<'_>) -> Result<Expr, ParseError> {
         Ok(match token.kind {
             TokenKind::Symbol(name) => {
                 let id = ctx
@@ -296,15 +576,158 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Number(n) => Expr::number(n),
             TokenKind::String(s) => Expr::string(s),
-            TokenKind::Op(Op::Minus) if matches!(self.peek()?.kind, TokenKind::Number(_)) => {
-                let TokenKind::Number(n) = self.bump()?.kind else {
-                    unreachable!("peeked a number")
-                };
-                Expr::number(-n)
-            }
             _ => return Err(self.unexpected(&token, "an expression")),
         })
     }
+}
+
+/// What starts an operand.
+#[derive(Debug)]
+enum Prefix {
+    /// A symbol, number or string.
+    Atom(Term),
+    /// `(` at this span.
+    Paren(Span),
+    /// `{` at this span.
+    Brace(Span),
+    /// `-` or `+`.
+    Sign(Sign),
+    /// `!` (1) or `!!` (2).
+    Not(u8),
+}
+
+/// What continues an expression.
+#[derive(Debug, Clone, Copy)]
+enum Infix {
+    /// `[` at this span, already taken: `f[x]`.
+    Call(Span),
+    /// `*` or the start of another factor: `a b`.
+    Product,
+    /// Any other operator in the table.
+    Op(&'static OpInfo),
+}
+
+/// A sign in front of an operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sign {
+    None,
+    Minus,
+    Plus,
+}
+
+/// An operand whose sign in front may still be pending, because where it
+/// goes depends on what follows (deviation 12): `-2` is a number, `-2 b`
+/// is `Times[-2, b]`, `-x y` is `Times[-1, x, y]`, and `-x` alone is
+/// `Times[-1, x]`. A pending `+` is dropped in a sum (`a + +b`) and
+/// otherwise gives `Plus[x]`, as in Mathematica.
+#[derive(Debug)]
+struct Term {
+    expr: Expr,
+    sign: Sign,
+    /// `expr` is a number written without sign or parentheses.
+    literal: bool,
+}
+
+impl Term {
+    #[inline(never)]
+    fn new(expr: Expr) -> Term {
+        Term {
+            expr,
+            sign: Sign::None,
+            literal: false,
+        }
+    }
+
+    /// An atom read from one token.
+    #[inline(never)]
+    fn atom(expr: Expr) -> Term {
+        let literal = expr.as_number().is_some();
+        Term {
+            expr,
+            sign: Sign::None,
+            literal,
+        }
+    }
+
+    /// `sign` in front of this operand. The operand's own pending sign
+    /// is applied first: `- -2` is `Times[-1, -2]`, as in Mathematica.
+    #[inline(never)]
+    fn signed(self, sign: Sign) -> Term {
+        let literal = self.literal && self.sign == Sign::None;
+        Term {
+            expr: self.into_expr(),
+            sign,
+            literal,
+        }
+    }
+
+    /// The expression, with the sign applied.
+    #[inline(never)]
+    fn into_expr(self) -> Expr {
+        match self.sign {
+            Sign::None => self.expr,
+            Sign::Minus if self.literal => negate(&self.expr),
+            Sign::Minus => normal(Expr::symbol(system::Times), vec![Expr::from(-1), self.expr]),
+            Sign::Plus => normal(Expr::symbol(system::Plus), vec![self.expr]),
+        }
+    }
+
+    /// The expression as a term of a sum, where a `+` in front is dropped.
+    #[inline(never)]
+    fn into_term_of_sum(self) -> Expr {
+        if self.sign == Sign::Plus {
+            self.expr
+        } else {
+            self.into_expr()
+        }
+    }
+
+    /// Pushes the expression as the first factor of a product, where a
+    /// `-` in front becomes the factor `-1`, or negates a number.
+    #[inline(never)]
+    fn push_factor(self, args: &mut Vec<Expr>) {
+        if self.sign == Sign::Minus && !self.literal {
+            args.push(Expr::from(-1));
+            args.push(self.expr);
+        } else {
+            args.push(self.into_expr());
+        }
+    }
+}
+
+/// The negated number `expr`.
+fn negate(expr: &Expr) -> Expr {
+    let n = expr.as_number().expect("a number literal");
+    Expr::number(-n.clone())
+}
+
+/// `Less[a, b, c]` for one kind of comparison, otherwise
+/// `Inequality[a, Less, b, LessEqual, c]`.
+#[inline(never)]
+fn comparison(heads: Vec<SymbolId>, operands: Vec<Expr>) -> Expr {
+    if heads.iter().all(|&h| h == heads[0]) {
+        return normal(Expr::symbol(heads[0]), operands);
+    }
+    let mut args = Vec::with_capacity(2 * operands.len() - 1);
+    let mut operands = operands.into_iter();
+    args.extend(operands.next());
+    for (head, operand) in heads.into_iter().zip(operands) {
+        args.push(Expr::symbol(head));
+        args.push(operand);
+    }
+    normal(Expr::symbol(system::Inequality), args)
+}
+
+/// Whether a token of this kind can start an operand, and so a further
+/// factor of a product written without `*`: `2 x`, `a (b + c)`.
+fn starts_operand(kind: &TokenKind<'_>) -> bool {
+    matches!(
+        kind,
+        TokenKind::Symbol(_)
+            | TokenKind::Number(_)
+            | TokenKind::String(_)
+            | TokenKind::Op(Op::LParen | Op::LBrace)
+    )
 }
 
 /// `head[args]`, out of line (see `Parser::expr`).

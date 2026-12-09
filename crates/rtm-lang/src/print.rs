@@ -73,8 +73,21 @@ impl fmt::Display for FullForm<'_> {
                             next: 0,
                             opened: false,
                         });
-                        current = Some(head);
-                        continue;
+                        match head.kind() {
+                            // A negative number as a head needs parentheses:
+                            // `-1[x]` reads as `Times[-1, 1[x]]`. Mathematica
+                            // writes `(-1)[x]`, but also `-1.5`[x]`, which
+                            // does not read back.
+                            ExprKind::Number(n) if n.signum() < 0 && n.as_rational().is_none() => {
+                                f.write_char('(')?;
+                                write_number(f, n)?;
+                                f.write_char(')')?;
+                            }
+                            _ => {
+                                current = Some(head);
+                                continue;
+                            }
+                        }
                     }
                     ExprKind::Symbol(id) => write_symbol(f, self.ctx, id)?,
                     ExprKind::Number(n) => write_number(f, n)?,

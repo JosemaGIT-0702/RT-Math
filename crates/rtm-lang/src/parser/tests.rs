@@ -57,6 +57,7 @@ fn forms_that_print_differently() {
     assert_eq!(ff("f[,a]"), "f[Null, a]");
     assert_eq!(ff("{,}"), "List[Null, Null]");
     assert_eq!(ff("{a,}"), "List[a, Null]");
+    assert_eq!(ff("f[a b,]"), "f[Times[a, b], Null]");
     assert_eq!(ff("{}"), "List[]");
     assert_eq!(ff("f[]"), "f[]");
     assert_eq!(ff("f [a]"), "f[a]");
@@ -111,17 +112,45 @@ fn statements() {
 }
 
 #[test]
-fn line_break_before_bracket_ends_the_statement() {
-    // Mathematica: f ⏎ [a] is an error at top level.
+fn line_breaks_end_complete_statements() {
+    // Mathematica: outside brackets, a line break ends the statement when
+    // what comes before is complete; f ⏎ [a] is an error.
     let ctx = Contexts::default();
-    let mut parser = Parser::new("f\n[a]");
-    let first = parser.next_statement(&ctx).unwrap().unwrap();
-    assert_eq!(full_form(&first.expr, &ctx).to_string(), "f");
-    let e = parser.next_statement(&ctx).unwrap().unwrap_err();
-    assert_eq!(e.kind(), &unexpected("`[`", "an expression"));
-    assert_eq!(e.span(), Span::new(2, 3));
-    // The parser stops after an error.
-    assert!(parser.next_statement(&ctx).is_none());
+    for (src, statements) in [
+        ("a\n+b", &["a", "Plus[b]"][..]),
+        ("a\n-b", &["a", "Times[-1, b]"]),
+        ("a b\nc", &["Times[a, b]", "c"]),
+        ("2\n3", &["2", "3"]),
+        ("a!\nb", &["Factorial[a]", "b"]),
+        ("a\n(b)", &["a", "b"]),
+        ("a\n{b}", &["a", "List[b]"]),
+        ("a\n!b", &["a", "Not[b]"]),
+        ("a +\nb\nc", &["Plus[a, b]", "c"]),
+        ("-\na", &["Times[-1, a]"]),
+        ("(a\n+ b)\n- c", &["Plus[a, b]", "Times[-1, c]"]),
+    ] {
+        let mut parser = Parser::new(src);
+        let mut texts = Vec::new();
+        while let Some(statement) = parser.next_statement(&ctx) {
+            texts.push(full_form(&statement.unwrap().expr, &ctx).to_string());
+        }
+        assert_eq!(texts, statements, "{src:?}");
+    }
+    for (src, found, span) in [
+        ("f\n[a]", "`[`", Span::new(2, 3)),
+        ("a\n*b", "`*`", Span::new(2, 3)),
+        ("a\n== b", "`==`", Span::new(2, 4)),
+    ] {
+        let mut parser = Parser::new(src);
+        assert!(parser.next_statement(&ctx).unwrap().is_ok());
+        let e = parser.next_statement(&ctx).unwrap().unwrap_err();
+        assert_eq!(
+            (e.kind(), e.span()),
+            (&unexpected(found, "an expression"), span)
+        );
+        // The parser stops after an error.
+        assert!(parser.next_statement(&ctx).is_none());
+    }
 }
 
 #[test]
@@ -132,8 +161,16 @@ fn incomplete_input() {
         ("f[a,", Unclosed::Bracket, Span::new(1, 4)),
         ("{a, f[b", Unclosed::Bracket, Span::new(5, 7)),
         ("{a,\n b", Unclosed::Brace, Span::new(0, 6)),
+        ("(a + b", Unclosed::Paren, Span::new(0, 6)),
+        ("f[(a +", Unclosed::Paren, Span::new(2, 6)),
         ("f[\"abc", Unclosed::String, Span::new(2, 6)),
         ("f[a (* b", Unclosed::Comment, Span::new(4, 8)),
+        // An operator waiting for its operand: the REPL reads another line.
+        ("a +", Unclosed::Operator, Span::new(2, 3)),
+        ("a ==  ", Unclosed::Operator, Span::new(2, 6)),
+        ("-", Unclosed::Operator, Span::new(0, 1)),
+        ("a^-", Unclosed::Operator, Span::new(2, 3)),
+        ("!", Unclosed::Operator, Span::new(0, 1)),
     ] {
         let e = error(src);
         assert_eq!(
@@ -150,13 +187,30 @@ fn errors() {
     for (src, kind, span) in [
         ("f[a}", unexpected("`}`", "`,` or `]`"), Span::new(3, 4)),
         ("{a]", unexpected("`]`", "`,` or `}`"), Span::new(2, 3)),
+        ("(a]", unexpected("`]`", "`)`"), Span::new(2, 3)),
+        ("(a, b)", unexpected("`,`", "`)`"), Span::new(2, 3)),
+        ("()", unexpected("`)`", "an expression"), Span::new(1, 2)),
         (")", unexpected("`)`", "an expression"), Span::new(0, 1)),
         (
-            "a b",
-            unexpected("`b`", "the end of the statement"),
-            Span::new(2, 3),
+            "a)",
+            unexpected("`)`", "the end of the statement"),
+            Span::new(1, 2),
         ),
-        ("f[a b]", unexpected("`b`", "`,` or `]`"), Span::new(4, 5)),
+        (
+            "a + * b",
+            unexpected("`*`", "an expression"),
+            Span::new(4, 5),
+        ),
+        (
+            "a == == b",
+            unexpected("`==`", "an expression"),
+            Span::new(5, 7),
+        ),
+        (
+            "a +, b",
+            unexpected("`,`", "an expression"),
+            Span::new(3, 4),
+        ),
         (
             "",
             unexpected("the end of the input", "an expression"),
@@ -183,6 +237,10 @@ fn errors() {
         assert!(!e.is_incomplete());
     }
     assert_eq!(error("f[a}").to_string(), "expected `,` or `]`, found `}`");
+    assert_eq!(
+        error("a +").to_string(),
+        "the input ends where an operand should follow"
+    );
     // Lexer errors come through unchanged.
     assert_eq!(error("f[16^^fg]").span(), Span::new(2, 8));
 }
@@ -190,15 +248,63 @@ fn errors() {
 #[test]
 fn nesting_limit() {
     // Runs on a test thread with Rust's default 2 MiB stack, so this also
-    // checks that the limit fits there in a debug build.
-    let nested = |depth: usize| format!("{}x{}", "f[".repeat(depth), "]".repeat(depth));
-    assert!(parse(&nested(MAX_DEPTH), &Contexts::default()).is_ok());
-    let e = error(&nested(MAX_DEPTH + 1));
-    assert_eq!(e.kind(), &ErrorKind::TooDeep);
-    assert_eq!(e.span(), Span::new(2 * MAX_DEPTH + 1, 2 * MAX_DEPTH + 2));
-    let braces = format!("{}{}", "{".repeat(MAX_DEPTH + 1), "}".repeat(MAX_DEPTH + 1));
-    assert_eq!(error(&braces).kind(), &ErrorKind::TooDeep);
-    // Long heads such as f[a][b][c]... are a loop, not nesting.
+    // checks that the limit fits there in a debug build. Each shape nests
+    // `depth` operands inside each other.
+    type Shape = fn(usize) -> String;
+    let shapes: [(Shape, usize); 6] = [
+        (|n| format!("{}x{}", "f[".repeat(n), "]".repeat(n)), 1),
+        (|n| format!("{}x{}", "{".repeat(n), "}".repeat(n)), 1),
+        (|n| format!("{}x{}", "(".repeat(n), ")".repeat(n)), 1),
+        (|n| format!("{}x", "- ".repeat(n)), 1),
+        (|n| format!("{}x", "a^".repeat(n)), 1),
+        // Two operands per level: `b (...)` inside `a - ...`.
+        (
+            |n| format!("{}x{}", "a - b (".repeat(n / 2), ")".repeat(n / 2)),
+            2,
+        ),
+    ];
+    for (shape, per_level) in shapes {
+        let ok = shape(MAX_DEPTH);
+        assert!(parse(&ok, &Contexts::default()).is_ok(), "{}", &ok[..20]);
+        let e = error(&shape(MAX_DEPTH + per_level));
+        assert_eq!(e.kind(), &ErrorKind::TooDeep, "{}", &ok[..20]);
+    }
+    // The span is where the operand that goes too deep starts.
+    let e = error(&format!("{}x", "f[".repeat(MAX_DEPTH + 1)));
+    assert_eq!(e.span(), Span::new(2 * MAX_DEPTH + 2, 2 * MAX_DEPTH + 3));
+    // Runs are loops, not nesting: f[a][b][c]..., a + b + c + ...
     let curried = format!("f{}", "[a]".repeat(10 * MAX_DEPTH));
     assert!(parse(&curried, &Contexts::default()).is_ok());
+    let sum = vec!["a"; 10 * MAX_DEPTH].join(" - 2 b ");
+    assert!(parse(&sum, &Contexts::default()).is_ok());
+}
+
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Text made of the pieces operators are written with.
+    fn soup() -> impl Strategy<Value = String> {
+        let piece = proptest::sample::select(&[
+            "a", "b", "2", "1.5", "\"s\"", " ", "\n", "+", "-", "*", "/", "^", "!", "!!", ".",
+            "**", "<>", "==", "!=", "<", "<=", ">", ">=", "===", "=!=", "&&", "||", "(", ")", "[",
+            "]", "{", "}", ",", "f[",
+        ]);
+        proptest::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat())
+    }
+
+    proptest! {
+        /// Never panics; whatever reads, its FullForm reads back the same.
+        #[test]
+        fn operator_soup(src in soup()) {
+            let ctx = Contexts::default();
+            let mut parser = Parser::new(&src);
+            while let Some(Ok(statement)) = parser.next_statement(&ctx) {
+                let text = full_form(&statement.expr, &ctx).to_string();
+                let back = parse(&text, &ctx).map_err(|e| TestCaseError::fail(format!("{text}: {e}")))?;
+                prop_assert_eq!(back, statement.expr, "{:?} -> {}", src, text);
+            }
+        }
+    }
 }

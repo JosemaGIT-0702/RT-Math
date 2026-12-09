@@ -99,6 +99,28 @@ fn normal_expressions() {
 }
 
 #[test]
+fn negative_heads() {
+    // Mathematica writes (-1)[x], and -1.5`[x], which reads back as
+    // Times[-1, 1.5`[x]]; RT-Math puts both in parentheses.
+    let x = sym("Global`x");
+    for (head, text) in [
+        ("-1", "(-1)[x]"),
+        ("-1.5", "(-1.5`)[x]"),
+        ("-1.5`30", "(-1.5`30.)[x]"),
+        ("1", "1[x]"),
+    ] {
+        let e = Expr::normal(num(head), [x.clone()]);
+        assert_eq!(ff(&e), text);
+        assert_eq!(parse(text, &Contexts::default()).unwrap(), e);
+    }
+    let third = Rational::new(Integer::from(-1), Integer::from(3)).unwrap();
+    assert_eq!(
+        ff(&Expr::normal(Expr::number(third), [x])),
+        "Rational[-1, 3][x]"
+    );
+}
+
+#[test]
 fn deep_expressions_print() {
     // Far deeper than the parser accepts; printing uses no recursion.
     let depth = 100_000;

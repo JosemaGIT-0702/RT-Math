@@ -46,14 +46,15 @@ system_symbols! {
     HoldPattern, Unevaluated, Evaluate, Failure,
 
     // Arithmetic.
-    Plus, Times, Power, Dot, NonCommutativeMultiply, Factorial,
+    Plus, Times, Power, Dot, NonCommutativeMultiply, Factorial, Factorial2,
+    StringJoin,
 
     // Constants.
     True, False, Pi, E, I, Infinity, DirectedInfinity,
 
     // Comparison and logic.
     Equal, Unequal, Less, LessEqual, Greater, GreaterEqual, SameQ, UnsameQ,
-    And, Or, Not,
+    Inequality, And, Or, Not,
 
     // Rules and assignments.
     Rule, RuleDelayed, Set, SetDelayed, Unset, UpSet, UpSetDelayed, TagSet,

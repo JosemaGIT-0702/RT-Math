@@ -18,10 +18,26 @@ use crate::span::Span;
 /// Reading stops at the first error (RFC 0002, "Parser implementation").
 /// [`is_incomplete`](ParseError::is_incomplete) tells "this is wrong" from
 /// "this needs more lines", which is what a REPL asks before reading on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseError {
+#[derive(Clone, PartialEq, Eq)]
+pub struct ParseError(
+    // Boxed, so that every `Result` the recursive parser passes along stays
+    // small: errors are rare, the stack space is not.
+    Box<Inner>,
+);
+
+#[derive(Clone, PartialEq, Eq)]
+struct Inner {
     kind: ErrorKind,
     span: Span,
+}
+
+impl fmt::Debug for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParseError")
+            .field("kind", &self.0.kind)
+            .field("span", &self.0.span)
+            .finish()
+    }
 }
 
 /// What went wrong.
@@ -59,8 +75,9 @@ pub enum ErrorKind {
     },
     /// The symbol table refused a name (in practice only when it is full).
     Symbol(SymbolError),
-    /// Brackets nested deeper than the parser's limit. The parser is
-    /// recursive, and the limit keeps it from overflowing the stack.
+    /// Brackets or operators nested deeper than the parser's limit
+    /// ([`MAX_DEPTH`](crate::MAX_DEPTH)). The parser is recursive, and the
+    /// limit keeps it from overflowing the stack.
     TooDeep,
 }
 
@@ -78,28 +95,32 @@ pub enum Unclosed {
     Bracket,
     /// Curly braces: `{a`.
     Brace,
+    /// Parentheses: `(a`.
+    Paren,
+    /// An operator still waiting for its operand: `a +`.
+    Operator,
 }
 
 impl ParseError {
     pub(crate) fn new(kind: ErrorKind, span: Span) -> ParseError {
-        ParseError { kind, span }
+        ParseError(Box::new(Inner { kind, span }))
     }
 
     /// What went wrong.
     pub fn kind(&self) -> &ErrorKind {
-        &self.kind
+        &self.0.kind
     }
 
     /// Where: the offending text, or for incomplete input the part that is
     /// still open.
     pub fn span(&self) -> Span {
-        self.span
+        self.0.span
     }
 
     /// Whether the input only ended too early, so that more lines may
     /// complete it.
     pub fn is_incomplete(&self) -> bool {
-        matches!(self.kind, ErrorKind::Incomplete(_))
+        matches!(self.0.kind, ErrorKind::Incomplete(_))
     }
 }
 
@@ -125,11 +146,15 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InvalidSymbol => f.write_str("invalid symbol name"),
             ErrorKind::Incomplete(Unclosed::Bracket) => f.write_str("`[` is not closed"),
             ErrorKind::Incomplete(Unclosed::Brace) => f.write_str("`{` is not closed"),
+            ErrorKind::Incomplete(Unclosed::Paren) => f.write_str("`(` is not closed"),
+            ErrorKind::Incomplete(Unclosed::Operator) => {
+                f.write_str("the input ends where an operand should follow")
+            }
             ErrorKind::Unexpected { found, expected } => {
                 write!(f, "expected {expected}, found {found}")
             }
             ErrorKind::Symbol(e) => write!(f, "{e}"),
-            ErrorKind::TooDeep => f.write_str("brackets are nested too deeply"),
+            ErrorKind::TooDeep => f.write_str("the expression is nested too deeply"),
         }
     }
 }
@@ -138,7 +163,7 @@ impl fmt::Display for ParseError {
     /// The message, without the position: callers that have the source
     /// text add the line and column with [`Span::line_col`].
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.kind, f)
+        fmt::Display::fmt(&self.0.kind, f)
     }
 }
 
