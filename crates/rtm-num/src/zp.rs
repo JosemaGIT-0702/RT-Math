@@ -374,7 +374,7 @@ pub(crate) fn is_prime(n: u64) -> bool {
         return false;
     }
     for q in BASES {
-        if n % q == 0 {
+        if n.is_multiple_of(q) {
             return n == q;
         }
     }

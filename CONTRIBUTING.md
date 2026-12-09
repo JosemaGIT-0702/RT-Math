@@ -71,6 +71,10 @@ header.
 
 ## Development
 
+RT-Math tracks the **latest stable Rust**: `rust-version` in `Cargo.toml` is
+raised with each stable release, and CI builds with the latest stable. Run
+`rustup update` if the build asks for a newer compiler.
+
 ```sh
 cargo build --workspace
 cargo test --workspace

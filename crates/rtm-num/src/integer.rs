@@ -249,7 +249,7 @@ impl Integer {
         if let Repr::Small(n) = self.0 {
             match n {
                 0 | 1 => return Ok(self.clone()),
-                -1 => return Ok(Integer::from(if exp % 2 == 0 { 1 } else { -1 })),
+                -1 => return Ok(Integer::from(if exp.is_multiple_of(2) { 1 } else { -1 })),
                 _ => {
                     // |n| >= 2 here, so an exponent beyond u32 overflows i64
                     // anyway and goes straight to the big path.

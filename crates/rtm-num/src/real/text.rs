@@ -305,7 +305,7 @@ fn machine_text(v: f64) -> String {
 /// between `...402` and `...403` (16 digits each), and it writes `...403`.
 fn even_on_tie(v: f64, digits: String, exp: i128) -> String {
     let d: u64 = digits.parse().expect("at most 17 digits");
-    if d % 2 == 0 {
+    if d.is_multiple_of(2) {
         return digits;
     }
     // v = m * 2^e, m odd; the decimals are d * 10^k.
@@ -318,7 +318,7 @@ fn even_on_tie(v: f64, digits: String, exp: i128) -> String {
         let five = 5u64.checked_pow(u32::try_from(k.unsigned_abs()).unwrap_or(u32::MAX));
         let odd_part = match five {
             Some(p) if k >= 0 => t.checked_mul(p),
-            Some(p) => (t % p == 0).then(|| t / p),
+            Some(p) => t.is_multiple_of(p).then(|| t / p),
             None => None,
         };
         odd_part == Some(m) && e == k - 1

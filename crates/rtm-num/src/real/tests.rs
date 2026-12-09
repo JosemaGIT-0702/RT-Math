@@ -355,11 +355,11 @@ fn check_exact_op(x: &Real, r: &Rational, op: Op, real_left: bool) -> Result<(),
     } else {
         (r.clone(), x.to_rational())
     };
-    if let Op::Div = op {
-        if let Err(e) = NumError::check_division(a.is_zero(), b.is_zero()) {
-            prop_assert_eq!(got, Err(e));
-            return Ok(());
-        }
+    if let Op::Div = op
+        && let Err(e) = NumError::check_division(a.is_zero(), b.is_zero())
+    {
+        prop_assert_eq!(got, Err(e));
+        return Ok(());
     }
     let got = got.unwrap();
     let bits = x.precision().bits();

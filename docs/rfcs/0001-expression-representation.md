@@ -32,7 +32,7 @@ enum Node {
     Symbol(SymbolId),                // interned, see below
     Number(Number),                  // rtm-num's Number: Integer, Rational
                                      // (normalized, denominator > 1) or Real
-    String(Arc<str>),
+    String(Box<str>),                // the node is already shared through Expr
     Normal { head: Expr, args: Box<[Expr]>, meta: Meta },
 }
 
@@ -50,6 +50,13 @@ struct Meta {
   unchanged subtrees.
 - The structural hash is computed at construction, so hashing and the fast
   path of equality (`hash differs ⇒ not equal`) are O(1).
+- The hash has **no random seed** *(decided 2026-12-09)*: an expression
+  hashes the same on every run, so hash-table order can never make output
+  differ between runs. Crafted inputs could therefore be made to collide on
+  purpose, which slows hash tables down but never gives a wrong result,
+  since equality still compares structure. A random seed is added once
+  RT-Math reads input from untrusted sources (a public server, remote
+  registries). The hash is never stored or shown, so that changes no output.
 - `flags` cache facts the evaluator needs often. In particular, an
   "evaluated against definitions version N" stamp lets the evaluator skip
   re-evaluating unchanged subexpressions. Wolfram does the same. The stamp is
