@@ -128,6 +128,11 @@ fn line_breaks_end_complete_statements() {
         ("a +\nb\nc", &["Plus[a, b]", "c"]),
         ("-\na", &["Times[-1, a]"]),
         ("(a\n+ b)\n- c", &["Plus[a, b]", "Times[-1, c]"]),
+        // Mathematica: `a;` is complete, so a line break ends it.
+        ("a;\nb", &["CompoundExpression[a, Null]", "b"]),
+        ("a>>b.m\nc", &["Put[a, \"b.m\"]", "c"]),
+        ("a;;\nb", &["Span[a, All]", "b"]),
+        ("<<a.m\nb", &["Get[\"a.m\"]", "b"]),
     ] {
         let mut parser = Parser::new(src);
         let mut texts = Vec::new();
@@ -174,6 +179,12 @@ fn incomplete_input() {
         ("x:", Unclosed::Operator, Span::new(1, 2)),
         ("f /: g", Unclosed::Operator, Span::new(5, 6)),
         ("a ->", Unclosed::Operator, Span::new(2, 4)),
+        ("a[[1", Unclosed::Part, Span::new(1, 4)),
+        ("a[[1]", Unclosed::Part, Span::new(1, 5)),
+        ("a~f", Unclosed::Operator, Span::new(2, 3)),
+        ("<<", Unclosed::Operator, Span::new(0, 2)),
+        ("f::", Unclosed::Operator, Span::new(1, 3)),
+        ("∂_x", Unclosed::Operator, Span::new(3, 5)),
     ] {
         let e = error(src);
         assert_eq!(
@@ -225,9 +236,43 @@ fn errors() {
             Span::new(2, 3),
         ),
         (
-            "f[[1]]",
-            unexpected("`[[`", "the end of the statement"),
-            Span::new(1, 3),
+            "a[[1,]]",
+            unexpected("`]`", "an expression"),
+            Span::new(5, 6),
+        ),
+        ("a[[1])", unexpected("`)`", "a second `]`"), Span::new(5, 6)),
+        ("a~f+g~b", unexpected("`+`", "`~`"), Span::new(3, 4)),
+        (
+            "f::1",
+            unexpected("a number", "a message name"),
+            Span::new(3, 4),
+        ),
+        (
+            "a>>b >>c",
+            unexpected("`>>`", "the end of the `>>`"),
+            Span::new(5, 7),
+        ),
+        (
+            "a>>b>>c",
+            unexpected("`>`", "the end of the file name"),
+            Span::new(4, 5),
+        ),
+        (
+            "<<a(b)",
+            unexpected("`(`", "the end of the file name"),
+            Span::new(3, 4),
+        ),
+        ("<<;", unexpected("`;`", "a file name"), Span::new(2, 3)),
+        (
+            r"\[PartialD]x",
+            unexpected("`x`", "`_x` or `_{x, y}` after `∂`"),
+            Span::new(11, 12),
+        ),
+        ("∂_{} f", unexpected("`}`", "a variable"), Span::new(5, 6)),
+        (
+            "∂_ x",
+            unexpected("`x`", "a variable, or `{`, after `∂_`"),
+            Span::new(5, 6),
         ),
         (":a", unexpected("`:`", "an expression"), Span::new(0, 1)),
         (
@@ -270,7 +315,10 @@ fn nesting_limit() {
     // checks that the limit fits there in a debug build. Each shape nests
     // `depth` operands inside each other.
     type Shape = fn(usize) -> String;
-    let shapes: [(Shape, usize); 8] = [
+    let shapes: [(Shape, usize); 11] = [
+        (|n| format!("{}f", "∂_x ".repeat(n)), 1),
+        (|n| format!("{}x{}", "a[[".repeat(n), "]]".repeat(n)), 1),
+        (|n| format!("{}x", "++".repeat(n)), 1),
         (|n| format!("{}x", "a->".repeat(n)), 1),
         (|n| format!("{}x", "f@".repeat(n)), 1),
         (|n| format!("{}x{}", "f[".repeat(n), "]".repeat(n)), 1),
@@ -312,7 +360,8 @@ mod properties {
             "**", "<>", "==", "!=", "<", "<=", ">", ">=", "===", "=!=", "&&", "||", "(", ")", "[",
             "]", "{", "}", ",", "f[", "_", "x_", "x__h", "_.", "#", "##2", "%", ":", "?", "->",
             ":>", "/.", "//.", "=", ":=", "^=", "=.", "+=", "&", "//", "@", "/@", "@@", "@@@", "|",
-            "..", "...", "/;", "~~", "|->", "/:", "@*", "/*",
+            "..", "...", "/;", "~~", "|->", "/:", "@*", "/*", "[[", "]]", ";;", ";", "::", "'",
+            "~", "++", "--", "<->", "<<a", ">>b", "∈", "∂", "∂_x", "∂_{",
         ]);
         proptest::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat())
     }

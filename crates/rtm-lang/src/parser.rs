@@ -10,10 +10,10 @@
 //! far it reads `FullForm` (symbols, numbers, strings, `h[args]`,
 //! `{args}`), parentheses, the operators of arithmetic, comparison and
 //! logic, patterns (`x_h`, `x:p`, `p:d`, `p?f`, `p /; c`, `p..`, `a|b`),
-//! rules, assignments, pure functions (`#`, `&`, `|->`), `%`, and the
-//! `@`, `//`, `/@`, `@@`, `@@@`, `@*`, `/*` forms. Parts, `;`, `::`, `'`,
-//! `~f~`, increments and the remaining Unicode operators come next (RFC
-//! 0002, "Parser implementation").
+//! rules, assignments, pure functions (`#`, `&`, `|->`), `%`, the `@`,
+//! `//`, `/@`, `@@`, `@@@`, `@*`, `/*` forms, parts and spans (`e[[i]]`,
+//! `a;;b`), `;`, `::`, `'`, `~f~`, `++`, `--`, `<->`, `<<`, `>>`, `>>>`,
+//! `∈` and `∂_x` (RFC 0002, "Parser implementation").
 //!
 //! Rules taken from Mathematica (checked 2026-12-09):
 //!
@@ -35,6 +35,23 @@
 //!   gives the default (`x:a + y:b` is `Optional[Pattern[x, Plus[a, y]], b]`).
 //! - `p?f` takes a single atom or bracketed expression as `f`
 //!   (`x_?f[#]` is `PatternTest[x_, f][#]`), and `p?f?g` is an error.
+//! - A part of `;;` or `;` left out is `All` (1 before the first `;;`) or
+//!   `Null`: `a;;` is `Span[a, All]`, `;;b` is `Span[1, b]`, `a;` is
+//!   `CompoundExpression[a, Null]`. A `;;` after a complete span starts
+//!   another one, multiplied in: `a;;b;;` is
+//!   `Times[Span[a, b], Span[1, All]]`. A line break after `a;` or `a;;`
+//!   ends the statement.
+//! - `e[[i]]` binds like a call; an empty part (`a[[1,]]`) is an error.
+//! - `f'` is postfix and binds more tightly than `!` but less tightly than
+//!   `@`, `/@` and `~f~`: `f@x'` is `Derivative[1][f[x]]`.
+//! - After `<<`, `>>` and `>>>` a file name is read as written, up to a
+//!   space, `;`, `,` or closing bracket: `<<a/b.m` is `Get["a/b.m"]`.
+//!   `x >> a >> b` is an error.
+//!
+//! Mathematica reads `a[ [1] ]` (a space between the brackets) as a part;
+//! RT-Math reads `[[` only as one token, so this is an error. `∂_x f`
+//! (`D[f, x]`) is RT-Math's plain text for Mathematica's 2D `∂` with a
+//! subscript (RFC 0002, deviation 14).
 //!
 //! A minus sign follows deviation 12 of RFC 0002 instead, the same way
 //! before every term: `-2` is a number, `a - 2 b` is
@@ -97,6 +114,8 @@ pub struct Parser<'s> {
     lexer: Lexer<'s>,
     src_len: usize,
     peeked: Option<Token<'s>>,
+    /// The token after `peeked`, when `;;` needed to look that far.
+    peeked2: Option<Token<'s>>,
     /// Start and end of the last token taken.
     last: Span,
     /// The brackets open around the current position, innermost last.
@@ -117,6 +136,7 @@ impl<'s> Parser<'s> {
             lexer: Lexer::new(src),
             src_len: src.len(),
             peeked: None,
+            peeked2: None,
             last: Span::new(0, 0),
             open: Vec::new(),
             depth: 0,
@@ -161,15 +181,31 @@ impl<'s> Parser<'s> {
 
     fn peek(&mut self) -> Result<&Token<'s>, ParseError> {
         if self.peeked.is_none() {
-            self.peeked = Some(self.lex()?);
+            self.peeked = Some(match self.peeked2.take() {
+                Some(token) => token,
+                None => self.lex()?,
+            });
         }
         Ok(self.peeked.as_ref().expect("just filled"))
+    }
+
+    /// The token after the next one.
+    #[inline(never)]
+    fn peek2(&mut self) -> Result<&Token<'s>, ParseError> {
+        self.peek()?;
+        if self.peeked2.is_none() {
+            self.peeked2 = Some(self.lex()?);
+        }
+        Ok(self.peeked2.as_ref().expect("just filled"))
     }
 
     fn bump(&mut self) -> Result<Token<'s>, ParseError> {
         let token = match self.peeked.take() {
             Some(token) => token,
-            None => self.lex()?,
+            None => match self.peeked2.take() {
+                Some(token) => token,
+                None => self.lex()?,
+            },
         };
         if token.kind != TokenKind::Eof {
             self.last = token.span;
@@ -243,6 +279,7 @@ impl<'s> Parser<'s> {
         while let Some(next) = self.next_infix(min)? {
             left = match next {
                 Infix::Call(open) => self.call(ctx, left, open)?,
+                Infix::Part(open) => self.part(ctx, left, open)?,
                 Infix::Product => self.product(ctx, left)?,
                 Infix::Op(info) => self.operator(ctx, info, left)?,
             };
@@ -262,6 +299,12 @@ impl<'s> Parser<'s> {
             Prefix::Sign(sign) => self.operand(ctx, ops::SIGN)?.signed(sign),
             Prefix::Not(times) => self.not(ctx, times)?,
             Prefix::Pattern(name) => self.pattern(ctx, name)?,
+            Prefix::Pre(head) => {
+                let operand = self.operand(ctx, ops::INCREMENT - 1)?.into_expr();
+                Term::new(normal(Expr::symbol(head), vec![operand]))
+            }
+            Prefix::Span => Term::new(self.span(ctx, Expr::from(1))?),
+            Prefix::PartialD => self.partial_d(ctx)?,
             Prefix::Optional(blank) => self.optional(ctx, blank)?,
         })
     }
@@ -328,6 +371,15 @@ impl<'s> Parser<'s> {
         let expr = match (info.form, info.op) {
             (_, Op::Question) => self.test(ctx, left)?,
             (_, Op::SlashColon) => self.tag(ctx, left)?,
+            (_, Op::ColonColon) => self.message_name(info, left)?,
+            (_, Op::Quote) => self.derivative(left)?,
+            (_, Op::Tilde) => self.infix_call(ctx, info, left)?,
+            (_, Op::SemiSemi) => {
+                self.skip()?;
+                self.span(ctx, left.into_expr())?
+            }
+            (_, Op::GreaterGreater | Op::GreaterGreaterGreater) => self.put(info, left)?,
+            (_, Op::Semi) => self.compound(ctx, info, left)?,
             (Form::Postfix, _) => {
                 self.skip()?;
                 normal(Expr::symbol(info.head), vec![left.into_expr()])
@@ -389,6 +441,145 @@ impl<'s> Parser<'s> {
             args.push(self.operand(ctx, ops::SET - 1)?.into_expr());
         }
         Ok(normal(Expr::symbol(head), args))
+    }
+
+    /// `e[[i, j]]` after the `[[` at `open`: `Part[e, i, j]`. Unlike in
+    /// `f[...]`, an empty part is an error, as in Mathematica.
+    fn part(&mut self, ctx: &Contexts, left: Term, open: Span) -> Result<Term, ParseError> {
+        self.open.push((Unclosed::Part, open));
+        let outer = std::mem::replace(&mut self.in_pattern, false);
+        let mut args = vec![left.into_expr()];
+        if self.take_op(Op::RBracket)?.is_none() {
+            loop {
+                args.push(self.expr(ctx)?);
+                if !self.separator(Op::RBracket)? {
+                    break;
+                }
+            }
+        }
+        self.close(Op::RBracket, "a second `]`")?;
+        self.in_pattern = outer;
+        self.open.pop();
+        Ok(Term::new(normal(Expr::symbol(system::Part), args)))
+    }
+
+    /// `a ;; b ;; c` after the first `;;`, where `first` is `a` (or 1).
+    /// As in Mathematica, a `;;` right after a complete span starts another
+    /// one, multiplied: `a;;b;;` is `Times[Span[a, b], Span[1, All]]`.
+    fn span(&mut self, ctx: &Contexts, first: Expr) -> Result<Expr, ParseError> {
+        let span = self.span_parts(ctx, first)?;
+        if self.next_op()? != Some(Op::SemiSemi) {
+            return Ok(span);
+        }
+        let mut factors = vec![span];
+        while self.next_op()? == Some(Op::SemiSemi) {
+            self.skip()?;
+            factors.push(self.span_parts(ctx, Expr::from(1))?);
+        }
+        Ok(normal(Expr::symbol(system::Times), factors))
+    }
+
+    /// The second and third parts of a span. A part left out is `All`;
+    /// the third needs its own `;;` and an operand after it.
+    fn span_parts(&mut self, ctx: &Contexts, first: Expr) -> Result<Expr, ParseError> {
+        let mut parts = vec![first];
+        parts.push(if self.starts_span_part()? {
+            self.operand(ctx, ops::SPAN)?.into_expr()
+        } else {
+            Expr::symbol(system::All)
+        });
+        if self.take_third_span_part()? {
+            parts.push(self.operand(ctx, ops::SPAN)?.into_expr());
+        }
+        Ok(normal(Expr::symbol(system::Span), parts))
+    }
+
+    /// `a; b; c`: `CompoundExpression[a, b, c]`, with `Null` for a part
+    /// left out (`a;` is `CompoundExpression[a, Null]`).
+    fn compound(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
+        let mut args = vec![left.into_expr()];
+        while self.take_same_run(info)? {
+            args.push(if self.starts_next_expression()? {
+                self.operand(ctx, info.power)?.into_expr()
+            } else {
+                Expr::symbol(system::Null)
+            });
+        }
+        Ok(normal(Expr::symbol(info.head), args))
+    }
+
+    /// `f::tag::lang`: `MessageName[f, "tag", "lang"]`.
+    fn message_name(&mut self, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
+        let mut args = vec![left.into_expr()];
+        while self.take_same_run(info)? {
+            args.push(self.message_tag()?);
+        }
+        Ok(normal(Expr::symbol(info.head), args))
+    }
+
+    /// `f'''`: `Derivative[3][f]`. Spaces may separate the quotes.
+    fn derivative(&mut self, left: Term) -> Result<Expr, ParseError> {
+        let mut order: i64 = 0;
+        while self.next_op()? == Some(Op::Quote) {
+            self.skip()?;
+            order += 1;
+        }
+        let head = normal(Expr::symbol(system::Derivative), vec![Expr::from(order)]);
+        Ok(normal(head, vec![left.into_expr()]))
+    }
+
+    /// `a ~f~ b`: `f[a, b]`.
+    fn infix_call(
+        &mut self,
+        ctx: &Contexts,
+        info: &OpInfo,
+        left: Term,
+    ) -> Result<Expr, ParseError> {
+        self.skip()?;
+        let f = self.operand(ctx, info.power)?.into_expr();
+        self.close(Op::Tilde, "`~`")?;
+        let right = self.operand(ctx, info.power)?.into_expr();
+        Ok(normal(f, vec![left.into_expr(), right]))
+    }
+
+    /// `x >> file` and `x >>> file`: `Put[x, "file"]`, `PutAppend[x,
+    /// "file"]`. As in Mathematica, they do not chain.
+    fn put(&mut self, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
+        self.skip()?;
+        let file = self.file_name()?;
+        if matches!(
+            self.next_op()?,
+            Some(Op::GreaterGreater | Op::GreaterGreaterGreater)
+        ) {
+            return Err(self.unexpected_next("the end of the `>>`"));
+        }
+        Ok(normal(
+            Expr::symbol(info.head),
+            vec![left.into_expr(), file],
+        ))
+    }
+
+    /// `∂_x f` and `∂_{x, y} f` after the `∂`: `D[f, x]`, `D[f, x, y]`.
+    /// This is RT-Math's plain text for Mathematica's 2D `∂` with a
+    /// subscript; the braces stand for the subscript box, so `∂_{{x, 2}} f`
+    /// is `D[f, {x, 2}]`, as there.
+    fn partial_d(&mut self, ctx: &Contexts) -> Result<Term, ParseError> {
+        let mut args = vec![Expr::symbol(system::Null)];
+        match self.subscript(ctx)? {
+            Subscript::Name(x) => args.push(x),
+            Subscript::Brace(open) => {
+                args.extend(self.args(ctx, Op::RBrace, Unclosed::Brace, open)?);
+                if args.len() == 1 {
+                    let kind = ErrorKind::Unexpected {
+                        found: "`}`".into(),
+                        expected: "a variable",
+                    };
+                    return Err(ParseError::new(kind, self.last));
+                }
+            }
+        }
+        args[0] = self.operand(ctx, ops::PARTIAL_D)?.into_expr();
+        Ok(Term::new(normal(Expr::symbol(system::D), args)))
     }
 
     /// `a / b`: `Times[a, Power[b, -1]]`.
@@ -503,6 +694,7 @@ impl<'s> Parser<'s> {
         }
         let (infix, power) = match next.kind {
             TokenKind::Op(Op::LBracket) => (Infix::Call(next.span), ops::CALL),
+            TokenKind::Op(Op::LPart) => (Infix::Part(next.span), ops::CALL),
             TokenKind::Op(op) => match ops::infix(op) {
                 Some(info) if info.head == system::Times && info.form == Form::Flat => {
                     (Infix::Product, ops::TIMES)
@@ -517,7 +709,7 @@ impl<'s> Parser<'s> {
         if power <= min {
             return Ok(None);
         }
-        if let Infix::Call(_) = infix {
+        if let Infix::Call(_) | Infix::Part(_) = infix {
             self.skip()?;
         }
         Ok(Some(infix))
@@ -549,6 +741,14 @@ impl<'s> Parser<'s> {
             Op::Plus => Prefix::Sign(Sign::Plus),
             Op::Bang => Prefix::Not(1),
             Op::BangBang => Prefix::Not(2),
+            Op::PlusPlus => Prefix::Pre(system::PreIncrement),
+            Op::MinusMinus => Prefix::Pre(system::PreDecrement),
+            Op::SemiSemi => Prefix::Span,
+            Op::PartialD => Prefix::PartialD,
+            Op::LessLess => {
+                let file = self.file_name()?;
+                Prefix::Atom(Term::new(normal(Expr::symbol(system::Get), vec![file])))
+            }
             _ => return Err(self.unexpected(&token, "an expression")),
         })
     }
@@ -575,6 +775,97 @@ impl<'s> Parser<'s> {
             TokenKind::Op(Op::EqualDot) => (system::TagUnset, false),
             _ => return Err(self.unexpected(&token, "`=`, `:=` or `=.`")),
         })
+    }
+
+    /// The subscript after `∂`: `_x`, or `_{` with the `{` taken.
+    #[inline(never)]
+    fn subscript(&mut self, ctx: &Contexts) -> Result<Subscript, ParseError> {
+        let token = self.bump()?;
+        if let TokenKind::Blank(blank) = &token.kind
+            && blank.name.is_none()
+            && blank.kind == BlankKind::Blank
+        {
+            match blank.head.as_deref() {
+                Some(name) => {
+                    return ctx
+                        .resolve(name)
+                        .map(|x| Subscript::Name(Expr::symbol(x)))
+                        .map_err(|e| ParseError::new(ErrorKind::Symbol(e), token.span));
+                }
+                None => {
+                    if let Some(open) = self.take_op(Op::LBrace)? {
+                        return Ok(Subscript::Brace(open));
+                    }
+                    return Err(self.unexpected_next("a variable, or `{`, after `∂_`"));
+                }
+            }
+        }
+        Err(self.unexpected(&token, "`_x` or `_{x, y}` after `∂`"))
+    }
+
+    /// The file name after `<<`, `>>` or `>>>`, which the lexer reads
+    /// differently from other text.
+    #[inline(never)]
+    fn file_name(&mut self) -> Result<Expr, ParseError> {
+        debug_assert!(self.peeked.is_none() && self.peeked2.is_none());
+        match self.lexer.file_name()? {
+            Some(token) => {
+                self.last = token.span;
+                let TokenKind::String(name) = token.kind else {
+                    unreachable!("file names are strings")
+                };
+                Ok(Expr::string(name))
+            }
+            None => Err(self.unexpected_next("a file name")),
+        }
+    }
+
+    /// The `tag` of `f::tag`: a name without context, or a string.
+    #[inline(never)]
+    fn message_tag(&mut self) -> Result<Expr, ParseError> {
+        let token = self.bump()?;
+        match token.kind {
+            TokenKind::Symbol(name) if !name.contains('`') => Ok(Expr::string(name)),
+            TokenKind::String(name) => Ok(Expr::string(name)),
+            _ => Err(self.unexpected(&token, "a message name")),
+        }
+    }
+
+    /// Whether an expression starts next, in the same statement.
+    #[inline(never)]
+    fn starts_next_expression(&mut self) -> Result<bool, ParseError> {
+        let at_top = self.open.is_empty();
+        let next = self.peek()?;
+        Ok(!(at_top && next.newline_before) && starts_expression(&next.kind))
+    }
+
+    /// Whether a part of a span starts next: an expression other than
+    /// another `;;`.
+    #[inline(never)]
+    fn starts_span_part(&mut self) -> Result<bool, ParseError> {
+        let at_top = self.open.is_empty();
+        let next = self.peek()?;
+        Ok(!(at_top && next.newline_before)
+            && next.kind != TokenKind::Op(Op::SemiSemi)
+            && starts_expression(&next.kind))
+    }
+
+    /// Takes the `;;` before the third part of a span, if a part follows
+    /// it.
+    #[inline(never)]
+    fn take_third_span_part(&mut self) -> Result<bool, ParseError> {
+        if self.next_op()? != Some(Op::SemiSemi) {
+            return Ok(false);
+        }
+        let at_top = self.open.is_empty();
+        let after = self.peek2()?;
+        let part = !(at_top && after.newline_before)
+            && after.kind != TokenKind::Op(Op::SemiSemi)
+            && starts_expression(&after.kind);
+        if part {
+            self.skip()?;
+        }
+        Ok(part)
     }
 
     /// Takes the next token, already looked at.
@@ -763,8 +1054,22 @@ enum Prefix {
     Not(u8),
     /// `sym:`, with the `:` taken.
     Pattern(Expr),
+    /// `++` or `--`: `PreIncrement` or `PreDecrement`.
+    Pre(SymbolId),
+    /// `;;`: `Span[1, ...]`.
+    Span,
+    /// `∂`: `D[f, x]`.
+    PartialD,
     /// `blank:`, with the `:` taken.
     Optional(Expr),
+}
+
+/// The subscript of `∂`.
+enum Subscript {
+    /// `_x`.
+    Name(Expr),
+    /// `_{` at this span, already taken.
+    Brace(Span),
 }
 
 /// What continues an expression.
@@ -772,6 +1077,8 @@ enum Prefix {
 enum Infix {
     /// `[` at this span, already taken: `f[x]`.
     Call(Span),
+    /// `[[` at this span, already taken: `e[[i]]`.
+    Part(Span),
     /// `*` or the start of another factor: `a b`.
     Product,
     /// Any other operator in the table.
@@ -901,8 +1208,14 @@ fn starts_operand(kind: &TokenKind<'_>) -> bool {
             | TokenKind::Slot(_)
             | TokenKind::SlotSequence(_)
             | TokenKind::Out(_)
-            | TokenKind::Op(Op::LParen | Op::LBrace)
+            | TokenKind::Op(Op::LParen | Op::LBrace | Op::LessLess | Op::PartialD)
     )
+}
+
+/// Whether a token of this kind can start an expression: an operand, or a
+/// prefix operator.
+fn starts_expression(kind: &TokenKind<'_>) -> bool {
+    starts_operand(kind) || matches!(kind, TokenKind::Op(op) if ops::prefix(*op).is_some())
 }
 
 /// `head[args]`, out of line (see `Parser::expr`).

@@ -455,6 +455,62 @@ impl<'s> Lexer<'s> {
         })
     }
 
+    /// The file name after `<<`, `>>` or `>>>`, as a string token: a
+    /// string literal, or the text up to the first character that cannot
+    /// be part of a file name, taken as written (`<<a/b.m` is
+    /// `Get["a/b.m"]`, `<<C:\x.m` keeps its backslash). As in Mathematica,
+    /// a file name holds letters, digits, `` $`/.\!-_:*~? `` and balanced
+    /// `[ ]`, and ends at whitespace, `;`, `,` or a closing bracket.
+    /// `None` if no file name follows.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a string literal, or another character right after
+    /// the name (`<<a(b)`), as in Mathematica.
+    pub fn file_name(&mut self) -> Result<Option<Token<'s>>, ParseError> {
+        let bytes = self.src.as_bytes();
+        let space_before = matches!(bytes.get(self.pos), Some(b' ' | b'\t'));
+        while let Some(b' ' | b'\t') = bytes.get(self.pos) {
+            self.pos += 1;
+        }
+        if bytes.get(self.pos) == Some(&b'"') {
+            return self.next_token().map(Some);
+        }
+        let start = self.pos;
+        let mut depth = 0usize;
+        for c in self.src[start..].chars() {
+            match c {
+                '[' => depth += 1,
+                ']' if depth > 0 => depth -= 1,
+                c if c.is_alphanumeric() || "$`/.\\!-_:*~?".contains(c) => {}
+                _ => break,
+            }
+            self.pos += c.len_utf8();
+        }
+        if self.pos == start {
+            return Ok(None);
+        }
+        if let Some(c) = self.src[self.pos..].chars().next()
+            && !c.is_whitespace()
+            && !matches!(c, ';' | ',' | ')' | ']' | '}')
+        {
+            let kind = ErrorKind::Unexpected {
+                found: format!("`{c}`").into(),
+                expected: "the end of the file name",
+            };
+            return Err(ParseError::new(
+                kind,
+                Span::new(self.pos, self.pos + c.len_utf8()),
+            ));
+        }
+        Ok(Some(Token {
+            kind: TokenKind::String(Cow::Borrowed(&self.src[start..self.pos])),
+            span: Span::new(start, self.pos),
+            space_before,
+            newline_before: false,
+        }))
+    }
+
     // --- Characters -------------------------------------------------------
 
     /// The character at `pos`, after line continuations and escapes.

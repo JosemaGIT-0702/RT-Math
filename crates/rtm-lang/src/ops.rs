@@ -15,6 +15,13 @@
 //!   2895 instead of 2900.
 //! - `||` binds less tightly than `&&`: 2140 instead of 2150.
 //! - `|->` has no `Precedence` in Mathematica; it groups like `=` (400).
+//! - `∂_x f` (`D[f, x]`) is RT-Math's plain-text form of Mathematica's 2D
+//!   `∂` with a subscript, which has no linear form there. It binds as
+//!   the 2D form does (`Precedence[PartialD]`, 550): `∂_x f^2` is
+//!   `D[f^2, x]`, `∂_x f g` is `D[f, x] g`.
+//! - `'` binds more tightly than `!` and less tightly than `/@`, `~f~` and
+//!   `@` (`f@x'` is `Derivative[1][f[x]]`): 6150, although its
+//!   `Precedence` is 670.
 //!
 //! Every entry has a test checked against Mathematica (`ops/tests.rs`).
 
@@ -76,6 +83,12 @@ pub(crate) const PATTERN: u16 = 1500;
 pub(crate) const OPTIONAL: u16 = 1400;
 /// Binding power of `=` and the other assignments.
 pub(crate) const SET: u16 = 400;
+/// Binding power of `++` and `--`.
+pub(crate) const INCREMENT: u16 = 6600;
+/// Binding power of `∂_x`.
+pub(crate) const PARTIAL_D: u16 = 5500;
+/// Binding power of `;;`.
+pub(crate) const SPAN: u16 = 3050;
 
 const fn row(op: Op, form: Form, power: u16, head: SymbolId) -> OpInfo {
     OpInfo {
@@ -95,6 +108,19 @@ pub(crate) const PREFIX: &[OpInfo] = &[
     row(Op::Bang, Form::Prefix, 2300, system::Not),
     // `!!x` is `Not[Not[x]]`.
     row(Op::BangBang, Form::Prefix, 2300, system::Not),
+    row(Op::PlusPlus, Form::Prefix, INCREMENT, system::PreIncrement),
+    row(
+        Op::MinusMinus,
+        Form::Prefix,
+        INCREMENT,
+        system::PreDecrement,
+    ),
+    // `<<file` is `Get["file"]`, the file name read as written.
+    row(Op::LessLess, Form::Prefix, 7200, system::Get),
+    // `;;b` is `Span[1, b]`.
+    row(Op::SemiSemi, Form::Prefix, SPAN, system::Span),
+    // `∂_x f` is `D[f, x]`; `∂_{x, y} f` is `D[f, x, y]`.
+    row(Op::PartialD, Form::Prefix, PARTIAL_D, system::D),
 ];
 
 /// Operators that come after or between their operands, most tightly
@@ -103,17 +129,25 @@ pub(crate) const PREFIX: &[OpInfo] = &[
 /// `sym:p` (`Pattern`) and `p:d` (`Optional`) are not here: the parser
 /// reads them as part of the symbol or blank before the `:`.
 pub(crate) const INFIX: &[OpInfo] = &[
+    // `f::tag` is `MessageName[f, "tag"]`.
+    row(Op::ColonColon, Form::Flat, 7500, system::MessageName),
     // `p?f` is `PatternTest[p, f]`. Its right operand is a single atom or
     // bracketed expression: `x_?f[#]` is `PatternTest[x_, f][#]`.
     row(Op::Question, Form::Left, 6800, system::PatternTest),
+    row(Op::PlusPlus, Form::Postfix, INCREMENT, system::Increment),
+    row(Op::MinusMinus, Form::Postfix, INCREMENT, system::Decrement),
     row(Op::AtStar, Form::Flat, 6500, system::Composition),
     row(Op::SlashStar, Form::Flat, 6480, system::RightComposition),
     // `f @ x` is `f[x]`.
     row(Op::At, Form::Right, 6400, system::Null),
+    // `a ~f~ b` is `f[a, b]`.
+    row(Op::Tilde, Form::Left, 6300, system::Null),
     row(Op::SlashAt, Form::Right, 6200, system::Map),
     row(Op::SlashSlashAt, Form::Right, 6200, system::MapAll),
     row(Op::AtAt, Form::Right, 6200, system::Apply),
     row(Op::AtAtAt, Form::Right, 6200, system::MapApply),
+    // `f'` is `Derivative[1][f]`, `f''` is `Derivative[2][f]`.
+    row(Op::Quote, Form::Postfix, 6150, system::Derivative),
     row(Op::Bang, Form::Postfix, 6100, system::Factorial),
     row(Op::BangBang, Form::Postfix, 6100, system::Factorial2),
     row(Op::LessGreater, Form::Flat, 6000, system::StringJoin),
@@ -132,6 +166,9 @@ pub(crate) const INFIX: &[OpInfo] = &[
     // `a - b` is `Plus[a, Times[-1, b]]`, with the sign folding of
     // deviation 12.
     row(Op::Minus, Form::Flat, PLUS, system::Plus),
+    // `a ;; b ;; c` is `Span[a, b, c]`; a part left out is `All` (or 1
+    // before the first `;;`).
+    row(Op::SemiSemi, Form::Left, SPAN, system::Span),
     row(Op::EqualEqual, Form::Chain, COMPARE, system::Equal),
     row(Op::BangEqual, Form::Chain, COMPARE, system::Unequal),
     row(Op::Less, Form::Chain, COMPARE, system::Less),
@@ -140,6 +177,7 @@ pub(crate) const INFIX: &[OpInfo] = &[
     row(Op::GreaterEqual, Form::Chain, COMPARE, system::GreaterEqual),
     row(Op::EqualEqualEqual, Form::Flat, 2895, system::SameQ),
     row(Op::EqualBangEqual, Form::Flat, 2895, system::UnsameQ),
+    row(Op::Element, Form::Flat, 2500, system::Element),
     row(Op::AmpAmp, Form::Flat, 2150, system::And),
     row(Op::BarBar, Form::Flat, 2140, system::Or),
     row(Op::DotDot, Form::Postfix, 1700, system::Repeated),
@@ -147,6 +185,7 @@ pub(crate) const INFIX: &[OpInfo] = &[
     row(Op::Bar, Form::Flat, 1600, system::Alternatives),
     row(Op::TildeTilde, Form::Flat, 1350, system::StringExpression),
     row(Op::SlashSemi, Form::Left, 1300, system::Condition),
+    row(Op::LessMinusGreater, Form::Right, 1250, system::TwoWayRule),
     row(Op::MinusGreater, Form::Right, 1200, system::Rule),
     row(Op::Rule, Form::Right, 1200, system::Rule),
     row(Op::ColonGreater, Form::Right, 1200, system::RuleDelayed),
@@ -172,6 +211,16 @@ pub(crate) const INFIX: &[OpInfo] = &[
     // `Precedence`; it groups like `=` (`a = x |-> b = c` is
     // `Set[a, Function[x, Set[b, c]]]`).
     row(Op::BarMinusGreater, Form::Right, SET, system::Function),
+    // `x >> file` is `Put[x, "file"]`; `x >> a >> b` is an error.
+    row(Op::GreaterGreater, Form::Left, 300, system::Put),
+    row(
+        Op::GreaterGreaterGreater,
+        Form::Left,
+        300,
+        system::PutAppend,
+    ),
+    // `a; b` is `CompoundExpression[a, b]`; a part left out is `Null`.
+    row(Op::Semi, Form::Flat, 100, system::CompoundExpression),
 ];
 
 /// The prefix meaning of `op`.

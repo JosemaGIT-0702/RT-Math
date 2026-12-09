@@ -97,6 +97,8 @@ pub enum Unclosed {
     Brace,
     /// Parentheses: `(a`.
     Paren,
+    /// Part brackets: `e[[1`.
+    Part,
     /// An operator still waiting for what follows it: `a +`, `f /: g`.
     Operator,
 }
@@ -147,6 +149,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::Incomplete(Unclosed::Bracket) => f.write_str("`[` is not closed"),
             ErrorKind::Incomplete(Unclosed::Brace) => f.write_str("`{` is not closed"),
             ErrorKind::Incomplete(Unclosed::Paren) => f.write_str("`(` is not closed"),
+            ErrorKind::Incomplete(Unclosed::Part) => f.write_str("`[[` is not closed"),
             ErrorKind::Incomplete(Unclosed::Operator) => {
                 f.write_str("the input ends before the operator is complete")
             }

@@ -47,17 +47,17 @@ system_symbols! {
 
     // Arithmetic.
     Plus, Times, Power, Dot, NonCommutativeMultiply, Factorial, Factorial2,
-    StringJoin,
+    StringJoin, D, Derivative, Increment, Decrement, PreIncrement, PreDecrement,
 
     // Constants.
     True, False, Pi, E, I, Infinity, DirectedInfinity,
 
     // Comparison and logic.
     Equal, Unequal, Less, LessEqual, Greater, GreaterEqual, SameQ, UnsameQ,
-    Inequality, And, Or, Not,
+    Inequality, And, Or, Not, Element,
 
     // Rules and assignments.
-    Rule, RuleDelayed, Set, SetDelayed, Unset, UpSet, UpSetDelayed, TagSet,
+    Rule, RuleDelayed, TwoWayRule, Set, SetDelayed, Unset, UpSet, UpSetDelayed, TagSet,
     TagSetDelayed, TagUnset, ReplaceAll, ReplaceRepeated, AddTo, SubtractFrom,
     TimesBy, DivideBy, ApplyTo,
 
@@ -67,7 +67,7 @@ system_symbols! {
 
     // Functions and parts.
     Function, Slot, SlotSequence, Map, MapAll, Apply, MapApply, Composition,
-    RightComposition, Part, Span, Out,
+    RightComposition, Part, Span, All, Out, MessageName, Get, Put, PutAppend,
 
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,

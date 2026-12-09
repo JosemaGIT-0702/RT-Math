@@ -84,7 +84,8 @@ the project's name or branding.
   `\[CapitalGamma]`, …), plus `\[Infinity]`, `\[PartialD]`, `\[Rule]`,
   `\[RuleDelayed]`, `\[Element]`, `\[Degree]`, `\[ImaginaryI]` and
   `\[ExponentialE]`. The list can grow in later phases. Writing the Unicode
-  characters directly (`α`, `∞`, `∂`) is always equivalent.
+  characters directly (`α`, `∞`, `∂`) is always equivalent. `∂` reads as
+  a derivative, `∂_x f` (deviation 14).
 - As in Mathematica, **`\[Pi]`/`π` means the constant `Pi`**, not a Greek
   symbol, and `\[ImaginaryI]`/`ⅈ` and `\[ExponentialE]`/`ⅇ` mean `I` and `E`
   *(decided 2026-12-04)*. All other Greek letters are ordinary symbols.
@@ -257,6 +258,15 @@ the same result as in Mathematica.
     and the flat tree are equal after evaluation. Other operators keep their
     parentheses: `(a == b) == c` is not `a == b == c`.
     *Reason: readable output for trees the evaluator has not flattened yet.*
+14. **`∂_x f` is a plain-text derivative.** In Mathematica `∂` works only in
+    2D input, with the variable in a subscript box; every plain-text form of
+    it is a syntax error. RT-Math reads `∂_x f` as `D[f, x]`, with braces
+    standing for the subscript box: `∂_{x, y} f` is `D[f, x, y]` and
+    `∂_{{x, 2}} f` is `D[f, {x, 2}]`. It binds as the 2D form does
+    (`Precedence` 550): `∂_x f^2` is `D[f^2, x]`, `∂_x f g` is
+    `D[f, x] g` and `a ∂_x f` is `a D[f, x]`. Printers write `D[f, x]`, so
+    printed output stays readable by Mathematica *(decided 2026-12-09)*.
+    *Reason: the notation physicists write, without 2D input.*
 
 ### Parser implementation
 
@@ -292,9 +302,13 @@ generators. *Decided 2026-12-09:*
   The table's binding powers are Mathematica's `Precedence` values times
   ten, adjusted where Mathematica groups operators of equal `Precedence`
   differently (`===` below `==`, `||` below `&&`); `|->`, which has no
-  `Precedence`, groups like `=`. A prefix operator right
-  after `.` is accepted (`a.-b` is `Dot[a, Times[-1, b]]`), where
-  Mathematica reports a syntax error *(decided 2026-12-09)*.
+  `Precedence`, groups like `=`; `'` binds between `!` and `/@`, as
+  Mathematica groups it, not at its `Precedence` (670). A prefix operator
+  right after `.` is accepted (`a.-b` is `Dot[a, Times[-1, b]]`), where
+  Mathematica reports a syntax error *(decided 2026-12-09)*. After `<<`,
+  `>>` and `>>>` the file name is read as written, as in Mathematica
+  (`<<a/b.m` is `Get["a/b.m"]`). `[[` is one token, so `a[ [1] ]`, which
+  Mathematica reads as `Part[a, 1]`, is an error.
 - **Errors:** parsing stops at the first error, with a span and a message.
   Incomplete input (an unclosed bracket, string or comment, or an operator
   still waiting for what follows it, as in `a +` or `f /: g`) is reported
@@ -376,3 +390,7 @@ deviation 12 a prefix minus also goes into the product that follows
 (`-a b` is `Times[-1, a, b]`); `a.-b` is accepted; an operator waiting for
 its operand at the end of the input is incomplete input; negative numbers as
 heads print in parentheses; the operator table's binding powers.
+
+Amended on 2026-12-09 (parts, spans and the remaining operators): deviation
+14 (`∂_x f` is `D[f, x]`); `'` binds as Mathematica groups it; file names
+after `<<`, `>>` and `>>>` are read as written; `a[ [1] ]` is an error.
