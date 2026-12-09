@@ -202,16 +202,88 @@ The following deviation comes from the package rules of
     built-ins, and installed code cannot reach files or the network
     unannounced.*
 
+The following deviations come from the parser and printer design
+*(decided 2026-12-09)*. Both change only unevaluated trees: evaluation gives
+the same result as in Mathematica.
+
+12. **Consistent sign folding.** Mathematica's parser folds a minus sign
+    into a number in some cases and not others (`-2 b` is `Times[-2, b]`,
+    but `a - 2 b` is `Plus[a, Times[-1, 2, b]]`). RT-Math applies one rule
+    to a minus, unary (`-x`) or binary (`a - x`), in front of a term:
+    1. a number becomes the negated number: `a - 2` is `Plus[a, -2]`;
+    2. in a product or quotient written without parentheses whose first
+       factor is a number, that number is negated: `a - 2 b` is
+       `Plus[a, Times[-2, b]]` and `a - 2/3` is `Plus[a, Times[-2, Power[3, -1]]]`,
+       the same terms as `-2 b` and `-2/3`;
+    3. otherwise `-1` is put in front as a factor: `a - b` is
+       `Plus[a, Times[-1, b]]`, `a - x 2` is `Plus[a, Times[-1, x, 2]]`.
+
+    A sign never moves into the base of a power (`-2^2` is
+    `Times[-1, Power[2, 2]]`, which is −4) or through parentheses
+    (`-(2 b)` is `Times[-1, Times[2, b]]`).
+    *Reason: the same term always gives the same tree.*
+13. **`InputForm` drops redundant parentheses for `Flat` heads.** Parentheses
+    keep their grouping when parsed, as in Mathematica: `(a + b) + c` is
+    `Plus[Plus[a, b], c]`. Mathematica prints that back as `(a + b) + c`;
+    RT-Math prints `a + b + c` whenever the inner and outer head are the same
+    and have the `Flat` attribute (`Plus`, `Times`, `Dot`,
+    `NonCommutativeMultiply`, `And`, `Or`, `StringJoin`), because the nested
+    and the flat tree are equal after evaluation. Other operators keep their
+    parentheses: `(a == b) == c` is not `a == b == c`.
+    *Reason: readable output for trees the evaluator has not flattened yet.*
+
 ### Parser implementation
 
 `rtm-lang` uses a hand-written lexer and a Pratt (precedence-climbing) parser
 driven by the operator table. Hand-written parsers give the best error messages
 and handle Wolfram's context-sensitive cases (implicit multiplication, `;;`,
 `.` as `Dot` versus a decimal point, the `&` precedence) more easily than parser
-generators.
+generators. *Decided 2026-12-09:*
 
-Every parsed node keeps a **source span** for error messages, and
-`FullForm[Parse[s]]` must round-trip for every test input.
+- **Straight to expressions.** The parser builds `Expr` values directly, with
+  no syntax tree in between, so large data files (amplitudes) cost no extra
+  memory or pass. Source spans are kept for errors, warnings and each
+  top-level statement. Spans for single nodes, which the evaluator's
+  messages will need (deviation 4), come in Phase 2 as a side table keyed by
+  node, filled only when asked for.
+- **Symbols are resolved while parsing**, as in Mathematica: a short name is
+  the first existing symbol on `$ContextPath`, otherwise a new symbol in
+  `$Context`; ``a`b`` is a full name and `` `b`` is relative to `$Context`.
+  The contexts are passed for each top-level statement, so
+  `BeginPackage`/`Begin` take effect from the next statement on. Printers
+  write a symbol's short name when reading it back gives the same symbol,
+  and its full name otherwise.
+- **Parse-time rewrites follow Mathematica** except for sign folding
+  (deviation 12): parentheses keep their grouping, chains such as
+  `a == b == c` give one `Equal[a, b, c]`, and `2/3` is
+  `Times[2, Power[3, -1]]`, not a number; making rational numbers (and
+  complex numbers, RFC 0001) is the evaluator's job. So `Rational[1, 3]`,
+  as `FullForm` prints the number, reads back as an expression, as in
+  Mathematica.
+- **Operators:** every plain-text operator of the Wolfram operator table,
+  plus the Unicode forms of the named characters above (`→`, `∈`, `∂`, …).
+  Not yet: `<|…|>` (`Association`) and box syntax `\(…\)` (deviation 3).
+- **Errors:** parsing stops at the first error, with a span and a message.
+  Incomplete input (an unclosed bracket, string or comment) is reported as
+  such, so the REPL can ask for another line. Warnings (deviation 6) come
+  back next to the result.
+- **Depth:** the parser is recursive with a nesting limit, beyond which it
+  returns an error; the printers use an explicit stack, so any expression the
+  evaluator builds can be printed.
+- **Printers:** `FullForm` and `InputForm` print the same text as
+  Mathematica, except for deviation 13. `TeXForm` follows after the REPL.
+- **Later:** data-only mode and the Wolfram data-import conversions (see
+  "Files and import") come with `Get`/`Import` and artifact loading.
+
+**Round trips.** `FullForm` text read back and printed again is the same
+text. An expression printed with `FullForm` or `InputForm` reads back as the
+same expression, with two exceptions. Rational and complex numbers read back
+as expressions that evaluate to them (`Rational[1, 3]` from `FullForm`,
+`1/3` and `1 + 2*I` from `InputForm`), as in Mathematica. And `InputForm`
+flattens nested `Flat` heads (deviation 13). Every operator has a test whose
+expected `FullForm` and `InputForm` were checked against Mathematica when it
+was written (deviations marked as such); the tests run without Mathematica.
+Property tests check the round trips on random expressions.
 
 ## Alternatives considered
 
@@ -247,3 +319,8 @@ and machine reals follow deviation 4.
 Amended again on 2026-12-04 (seventh gap review): deviation 11 lists the
 package rules of RFC 0006 (one context per package, context clashes,
 reserved context names, declared capabilities).
+
+Amended on 2026-12-09 (Phase 1 parser design): parser implementation
+decisions (expressions built directly, symbol resolution while parsing,
+operator coverage, errors, depth, printers), deviations 12 (consistent sign
+folding) and 13 (`InputForm` drops redundant parentheses for `Flat` heads).

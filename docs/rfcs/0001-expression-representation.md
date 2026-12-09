@@ -167,7 +167,7 @@ descending degree) without changing the stored expression.
 | `Integer` | `i64` inline; promoted to a big integer on overflow |
 | `Rational` | pair of integers, normalized; demoted to `Integer` when the denominator is 1 |
 | `Real` | either a machine `f64` or an arbitrary-precision **ball** (see below) |
-| `Complex` | `Complex[re, im]` normal expression over the above |
+| `Complex` | a number with real and imaginary parts from the types above, an atom as in Mathematica (`AtomQ[1 + I]` is `True`); implemented in `rtm-num` early in Phase 2 *(decided 2026-12-09, replacing a `Complex[re, im]` normal expression)* |
 | Finite fields | `Zp` elements for modular algorithms (polynomial GCD, rational reconstruction) |
 
 **Arbitrary-precision reals use ball arithmetic** (resolved Q3). A real number
@@ -321,3 +321,10 @@ evaluation is not designed here, but nothing in this RFC may rule it out.
     `Number` node; strings are `Box<str>`; the hash has no random seed until
     untrusted input arrives; evaluation stamps come from one process-wide
     counter; flags share the hash word. See "The expression type".
+14. **Complex numbers:** Resolved (2026-12-09): `Complex` becomes a
+    `Number` variant (an atom) instead of a `Complex[re, im]` normal
+    expression, so rules and `Length` do not reach inside it (as in
+    Mathematica: `(1 + 2 I) /. 2 -> 3` leaves it unchanged) and complex
+    arithmetic stays inside `rtm-num`. It is implemented early in Phase 2,
+    when evaluator arithmetic needs it; the mixing rules for its parts and its
+    place in the canonical order are fixed then. See "Number tower".
