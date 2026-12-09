@@ -88,6 +88,19 @@ the project's name or branding.
 - As in Mathematica, **`\[Pi]`/`π` means the constant `Pi`**, not a Greek
   symbol, and `\[ImaginaryI]`/`ⅈ` and `\[ExponentialE]`/`ⅇ` mean `I` and `E`
   *(decided 2026-12-04)*. All other Greek letters are ordinary symbols.
+- *Decided 2026-12-09 (lexer):*
+  - `→` (U+2192) and `⧴` (U+29F4) read as `\[Rule]` and `\[RuleDelayed]`.
+    Mathematica reads `→` as `\[RightArrow]`, an operator without built-in
+    meaning, and stores `\[Rule]` as a private-use character, which RT-Math
+    also accepts.
+  - Inside a string, a named character outside the list is kept as the text
+    `\[Name]`, so Mathematica data whose strings use other named characters
+    still reads; outside strings it is an error.
+  - `∞` and `°` are always the symbols `Infinity` and `Degree`. In
+    Mathematica they are letters inside a longer name (`a∞b` is one symbol);
+    in RT-Math symbol names hold only letters, digits and `$`, so `a∞b` is a
+    product. Letters such as `π` and `ⅈ` mean `Pi` and `I` only on their own
+    (`aπ` is a symbol), as in Mathematica.
 - `Method` names are **case-sensitive strings**, as in Mathematica
   (`Method -> "GaussKronrod"`) (resolved Q3).
 
@@ -324,3 +337,7 @@ Amended on 2026-12-09 (Phase 1 parser design): parser implementation
 decisions (expressions built directly, symbol resolution while parsing,
 operator coverage, errors, depth, printers), deviations 12 (consistent sign
 folding) and 13 (`InputForm` drops redundant parentheses for `Flat` heads).
+
+Amended on 2026-12-09 (lexer): `→`/`⧴` read as rules, unknown named
+characters stay as text inside strings, `∞` and `°` never join names (see
+"Named characters and `Method` names").

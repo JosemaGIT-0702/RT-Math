@@ -371,6 +371,10 @@ version = "0.0.0"
 [[package]]
 name = "rtm-lang"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "rtm-num",
+]
 
 [[package]]
 name = "rtm-num"

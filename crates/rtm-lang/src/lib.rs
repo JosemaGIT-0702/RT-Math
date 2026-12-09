@@ -6,4 +6,16 @@
 
 //! Parser and printers for the RT-Math language (Wolfram-like syntax).
 //!
-//! Status: skeleton (Phase 0). See `ARCHITECTURE.md`.
+//! The design is RFC 0002 ("Language syntax"), section "Parser
+//! implementation". Status: the [`lexer`] is written; the parser and the
+//! `FullForm`/`InputForm` printers follow.
+
+#![warn(missing_docs)]
+
+mod chars;
+mod error;
+pub mod lexer;
+mod span;
+
+pub use error::{ErrorKind, ParseError, Unclosed};
+pub use span::Span;

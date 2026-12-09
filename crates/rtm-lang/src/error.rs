@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Parse errors.
+
+use core::fmt;
+
+use rtm_num::ParseNumberError;
+
+use crate::span::Span;
+
+/// Why the text could not be read, and where.
+///
+/// Reading stops at the first error (RFC 0002, "Parser implementation").
+/// [`is_incomplete`](ParseError::is_incomplete) tells "this is wrong" from
+/// "this needs more lines", which is what a REPL asks before reading on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    kind: ErrorKind,
+    span: Span,
+}
+
+/// What went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// The input ended while something was still open. More input may
+    /// complete it.
+    Incomplete(Unclosed),
+    /// A character that cannot start a token here, such as a control
+    /// character or a non-letter symbol like `€`.
+    UnexpectedCharacter(char),
+    /// `\[Name]` outside a string, with a name outside RT-Math's list (RFC
+    /// 0002, "Named characters"). Names are case-sensitive: `\[alpha]` is
+    /// unknown too. Inside a string an unknown name is kept as text.
+    UnknownNamedCharacter(Box<str>),
+    /// A backslash escape that does not exist, such as `\q` in a string, a
+    /// `\:` without four hexadecimal digits, or an escape outside a string
+    /// that gives anything but a letter.
+    InvalidEscape,
+    /// Box syntax such as `\(` outside a string. RT-Math reads plain text
+    /// only (RFC 0002, deviation 3).
+    BoxSyntax,
+    /// A number literal that `rtm-num` rejects, such as `16^^fg` or `2*^x`.
+    InvalidNumber(ParseNumberError),
+    /// A symbol name with an empty or invalid context part, such as ``a` ``
+    /// or ``a`1``.
+    InvalidSymbol,
+}
+
+/// What was left open when the input ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Unclosed {
+    /// A string: `"abc`.
+    String,
+    /// A comment: `(* abc`.
+    Comment,
+    /// A line continuation: a backslash at the very end of the input.
+    LineContinuation,
+}
+
+impl ParseError {
+    pub(crate) fn new(kind: ErrorKind, span: Span) -> ParseError {
+        ParseError { kind, span }
+    }
+
+    /// What went wrong.
+    pub fn kind(&self) -> &ErrorKind {
+        &self.kind
+    }
+
+    /// Where: the offending text, or for incomplete input the part that is
+    /// still open.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    /// Whether the input only ended too early, so that more lines may
+    /// complete it.
+    pub fn is_incomplete(&self) -> bool {
+        matches!(self.kind, ErrorKind::Incomplete(_))
+    }
+}
+
+impl fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErrorKind::Incomplete(Unclosed::String) => f.write_str("the string is not closed"),
+            ErrorKind::Incomplete(Unclosed::Comment) => f.write_str("the comment is not closed"),
+            ErrorKind::Incomplete(Unclosed::LineContinuation) => {
+                f.write_str("the input ends with a line continuation")
+            }
+            ErrorKind::UnexpectedCharacter(c) => {
+                write!(f, "unexpected character {c:?} (U+{:04X})", u32::from(*c))
+            }
+            ErrorKind::UnknownNamedCharacter(name) => {
+                write!(f, "unknown named character \\[{name}]")
+            }
+            ErrorKind::InvalidEscape => f.write_str("invalid escape sequence"),
+            ErrorKind::BoxSyntax => {
+                f.write_str("box syntax is not supported; RT-Math reads plain text only")
+            }
+            ErrorKind::InvalidNumber(e) => write!(f, "invalid number: {e}"),
+            ErrorKind::InvalidSymbol => f.write_str("invalid symbol name"),
+        }
+    }
+}
+
+impl fmt::Display for ParseError {
+    /// The message, without the position: callers that have the source
+    /// text add the line and column with [`Span::line_col`].
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.kind, f)
+    }
+}
+
+impl std::error::Error for ParseError {}
