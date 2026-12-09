@@ -15,6 +15,7 @@ use rtm_num::{Integer, Number, Rational, Real};
 use crate::hash::{StableHasher, Tag};
 use crate::symbol::SymbolId;
 
+mod order;
 #[cfg(test)]
 mod tests;
 
@@ -193,6 +194,24 @@ impl Expr {
     /// `a == b`; the converse does not hold.
     pub fn ptr_eq(a: &Expr, b: &Expr) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
+    }
+}
+
+#[cfg(test)]
+impl Expr {
+    /// A copy where every normal node has hash 0, so that comparisons
+    /// cannot use hashes and have to look at structure.
+    pub(crate) fn without_hashes(&self) -> Expr {
+        match self.kind() {
+            ExprKind::Normal { head, args } => {
+                let items = std::iter::once(head)
+                    .chain(args)
+                    .map(Expr::without_hashes)
+                    .collect();
+                Expr(Arc::new(Node::Normal(Normal { items, hash: 0 })))
+            }
+            _ => self.clone(),
+        }
     }
 }
 

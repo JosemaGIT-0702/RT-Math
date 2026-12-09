@@ -10,37 +10,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::system;
-
-fn sym(short: &str) -> Expr {
-    Expr::symbol(SymbolId::intern(&format!("ExprTest`{short}")).unwrap())
-}
-
-/// A number from a literal, or a rational from `p/q`.
-fn num(text: &str) -> Expr {
-    match text.split_once('/') {
-        Some((p, q)) => Expr::from(Rational::new(p.parse().unwrap(), q.parse().unwrap()).unwrap()),
-        None => Expr::number(text.parse::<Number>().unwrap()),
-    }
-}
-
-fn f(head: &Expr, args: &[Expr]) -> Expr {
-    Expr::normal(head.clone(), args.iter().cloned())
-}
-
-/// Random expressions over a small set of leaves, so that equal
-/// subexpressions built separately come up often.
-fn any_expr() -> impl Strategy<Value = Expr> {
-    let leaf = prop_oneof![
-        prop::sample::select(vec!["x", "y", "f", "g"]).prop_map(sym),
-        (-3i64..3).prop_map(Expr::from),
-        prop::sample::select(vec!["1/2", "-1/3", "1.", "0.5", "1.`30"]).prop_map(num),
-        prop::sample::select(vec!["", "x", "a b"]).prop_map(Expr::string),
-    ];
-    leaf.prop_recursive(5, 64, 4, |inner| {
-        (inner.clone(), prop::collection::vec(inner, 0..4))
-            .prop_map(|(head, args)| Expr::normal(head, args))
-    })
-}
+use crate::test_util::{any_expr, f, num, sym};
 
 #[test]
 fn atoms_expose_their_contents() {
@@ -180,21 +150,6 @@ fn expressions_are_small_and_thread_safe() {
     assert_eq!(size_of::<Option<Expr>>(), 8);
 }
 
-/// A copy of `e` where every normal node has hash 0, so `==` cannot use
-/// hashes and has to compare structure.
-fn without_hashes(e: &Expr) -> Expr {
-    match e.kind() {
-        ExprKind::Normal { head, args } => {
-            let items = std::iter::once(head)
-                .chain(args)
-                .map(without_hashes)
-                .collect();
-            Expr(Arc::new(Node::Normal(Normal { items, hash: 0 })))
-        }
-        _ => e.clone(),
-    }
-}
-
 #[test]
 fn distinct_expressions_get_distinct_hashes() {
     // 100k small, similar expressions: f[i, j], g[i][j], and a few atoms.
@@ -222,7 +177,7 @@ proptest! {
     #[test]
     fn equality_does_not_depend_on_hashes(a in any_expr(), b in any_expr()) {
         let same_text = format!("{a:?}") == format!("{b:?}");
-        prop_assert_eq!(without_hashes(&a) == without_hashes(&b), same_text);
+        prop_assert_eq!(a.without_hashes() == b.without_hashes(), same_text);
     }
 
     #[test]

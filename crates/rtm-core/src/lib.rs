@@ -8,8 +8,8 @@
 //! (RFC 0001).
 //!
 //! Status: in progress (Phase 1). Done so far: the global symbol table
-//! ([`SymbolId`]), the ``System` `` symbols with fixed ids ([`system`]) and
-//! the expression type ([`Expr`]).
+//! ([`SymbolId`]), the ``System` `` symbols with fixed ids ([`system`]), the
+//! expression type ([`Expr`]) and the canonical order (`Ord for Expr`).
 
 #![warn(missing_docs)]
 
@@ -17,6 +17,8 @@ mod expr;
 mod hash;
 mod symbol;
 pub mod system;
+#[cfg(test)]
+mod test_util;
 
 pub use expr::{Expr, ExprKind};
 pub use symbol::{SymbolError, SymbolId, SymbolName};
