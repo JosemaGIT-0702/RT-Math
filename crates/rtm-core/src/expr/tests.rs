@@ -218,3 +218,131 @@ proptest! {
         }
     }
 }
+
+// --- Pattern flag ---
+
+/// Random expressions that sometimes contain pattern heads.
+fn any_pattern_expr() -> impl Strategy<Value = Expr> {
+    let leaf = prop_oneof![
+        3 => any_expr(),
+        1 => prop::sample::select(vec![
+            system::Blank,
+            system::BlankSequence,
+            system::Pattern,
+            system::Alternatives,
+            system::Condition,
+            system::HoldPattern,
+            system::List,
+        ])
+        .prop_map(Expr::symbol),
+    ];
+    leaf.prop_recursive(4, 48, 4, |inner| {
+        (inner.clone(), prop::collection::vec(inner, 0..4))
+            .prop_map(|(head, args)| Expr::normal(head, args))
+    })
+}
+
+/// The flag's definition, checked by walking the whole tree.
+fn has_pattern_head(e: &Expr) -> bool {
+    match e.kind() {
+        ExprKind::Normal { head, args } => {
+            is_pattern_head(head) || has_pattern_head(head) || args.iter().any(has_pattern_head)
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn patterns_are_flagged() {
+    let (x, y) = (sym("x"), sym("y"));
+    let blank = Expr::normal(system::Blank, []);
+    // x_ is Pattern[x, Blank[]]; f[x_] contains it.
+    let x_ = Expr::normal(system::Pattern, [x.clone(), blank.clone()]);
+    assert!(blank.contains_pattern() && x_.contains_pattern());
+    assert!(f(&sym("f"), &[y.clone(), x_.clone()]).contains_pattern());
+    // a | b matches more than itself, so it counts.
+    assert!(Expr::normal(system::Alternatives, [x.clone(), y.clone()]).contains_pattern());
+    // In a head: _[x].
+    assert!(Expr::normal(blank, [x.clone()]).contains_pattern());
+    // No pattern: atoms, f[x, y], and the bare symbol Blank.
+    for e in [
+        x.clone(),
+        Expr::from(1),
+        Expr::string("x_"),
+        f(&sym("f"), &[x, y]),
+    ] {
+        assert!(!e.contains_pattern(), "{e:?}");
+    }
+    assert!(!Expr::symbol(system::Blank).contains_pattern());
+    // Deep inside.
+    let mut deep = x_;
+    for _ in 0..1000 {
+        deep = f(&sym("g"), &[Expr::from(1), deep]);
+    }
+    assert!(deep.contains_pattern());
+}
+
+#[test]
+fn nodes_stay_at_40_bytes() {
+    assert_eq!(size_of::<Node>(), 40);
+}
+
+// --- Evaluation stamps ---
+
+#[test]
+fn stamps_are_never_reused() {
+    let stamps: HashSet<EvalStamp> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| (0..1000).map(|_| EvalStamp::fresh()).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    assert_eq!(stamps.len(), 8000);
+}
+
+#[test]
+fn marking_evaluated_is_per_stamp_and_per_node() {
+    let (s1, s2) = (EvalStamp::fresh(), EvalStamp::fresh());
+    let e = f(&sym("f"), &[sym("x")]);
+    assert!(!e.is_evaluated(s1));
+    e.mark_evaluated(s1);
+    assert!(e.is_evaluated(s1) && !e.is_evaluated(s2));
+    // Clones share the node, and so the stamp.
+    let clone = e.clone();
+    assert!(clone.is_evaluated(s1));
+    // An equal expression built separately is another node: not marked.
+    let rebuilt = f(&sym("f"), &[sym("x")]);
+    assert!(rebuilt == e && !rebuilt.is_evaluated(s1));
+    // A newer stamp replaces the old one (new definitions, or another session).
+    e.mark_evaluated(s2);
+    assert!(e.is_evaluated(s2) && !e.is_evaluated(s1) && !clone.is_evaluated(s1));
+    // Any stamp replaces any other, older or newer: sessions take turns.
+    e.mark_evaluated(s1);
+    assert!(e.is_evaluated(s1) && !e.is_evaluated(s2));
+    e.mark_evaluated(s2);
+    // Subexpressions are separate nodes.
+    assert!(!e.args()[0].is_evaluated(s2) && !e.head().unwrap().is_evaluated(s2));
+    // Atoms carry no stamp.
+    let x = sym("x");
+    x.mark_evaluated(s1);
+    assert!(!x.is_evaluated(s1));
+}
+
+proptest! {
+    #[test]
+    fn pattern_flag_matches_its_definition(e in any_pattern_expr()) {
+        prop_assert_eq!(e.contains_pattern(), has_pattern_head(&e));
+    }
+
+    #[test]
+    fn stamps_do_not_change_value_hash_or_order(a in any_expr(), b in any_expr()) {
+        let (eq, hash, order) = (a == b, a.structural_hash(), a.cmp(&b));
+        a.mark_evaluated(EvalStamp::fresh());
+        prop_assert_eq!(a == b, eq);
+        prop_assert_eq!(a.structural_hash(), hash);
+        prop_assert_eq!(a.cmp(&b), order);
+    }
+}

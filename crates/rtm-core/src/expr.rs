@@ -8,12 +8,15 @@
 
 use core::fmt;
 use core::hash::{Hash, Hasher};
+use core::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use rtm_num::{Integer, Number, Rational, Real};
 
 use crate::hash::{StableHasher, Tag};
 use crate::symbol::SymbolId;
+use crate::system;
 
 mod order;
 #[cfg(test)]
@@ -49,8 +52,65 @@ enum Node {
 struct Normal {
     /// The head, then the arguments: one allocation per node.
     items: Box<[Expr]>,
-    /// Structural hash of the whole expression.
+    /// Structural hash of the whole expression in the low 56 bits, flags in
+    /// the top 8. Flags depend only on structure, so the whole word is still
+    /// a valid hash; sharing it keeps the node at 40 bytes.
     hash: u64,
+    /// The evaluator's stamp ([`EvalStamp`]), 0 when none. The only part of
+    /// a node that changes after construction; it never affects the value,
+    /// hash or order.
+    stamp: AtomicU64,
+}
+
+/// Bits of [`Normal::hash`] holding the hash proper.
+const HASH_MASK: u64 = (1 << 56) - 1;
+/// Flag: the expression contains a pattern construct.
+const CONTAINS_PATTERN: u64 = 1 << 56;
+
+/// Heads that make an expression a pattern construct: an expression without
+/// any of them matches only itself. Erring towards too many heads is safe.
+fn is_pattern_head(head: &Expr) -> bool {
+    head.as_symbol().is_some_and(|id| {
+        matches!(
+            id,
+            system::Blank
+                | system::BlankSequence
+                | system::BlankNullSequence
+                | system::Pattern
+                | system::Optional
+                | system::Condition
+                | system::PatternTest
+                | system::Alternatives
+                | system::Repeated
+                | system::RepeatedNull
+        )
+    })
+}
+
+/// A token for "evaluated under these definitions" (RFC 0001, "The
+/// expression type").
+///
+/// The evaluator takes a fresh stamp whenever a session's definitions change
+/// (and when the session starts), and marks the normal expressions it finds
+/// already fully evaluated with [`Expr::mark_evaluated`]. Later, if
+/// [`Expr::is_evaluated`] says the node carries the session's current stamp,
+/// the evaluator can skip it.
+///
+/// Stamps come from one counter for the whole process, so no two sessions,
+/// nor two definition versions of one session, ever share a stamp. That is
+/// what the RFC's "session id and definitions version" pair guarantees,
+/// packed into 64 bits that never run out (at a billion new stamps per
+/// second, 584 years).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EvalStamp(NonZeroU64);
+
+impl EvalStamp {
+    /// A stamp never handed out before in this process.
+    pub fn fresh() -> EvalStamp {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, Relaxed);
+        EvalStamp(NonZeroU64::new(n).expect("2^64 stamps"))
+    }
 }
 
 /// A borrowed view of an expression, for matching on its kind.
@@ -99,12 +159,21 @@ impl Expr {
         items.extend(args);
         let items = items.into_boxed_slice();
         let mut h = StableHasher::new(Tag::Normal);
+        let mut flags = 0;
         for item in &items {
             h.add(item.structural_hash());
+            flags |= item.flags();
+        }
+        if is_pattern_head(&items[0]) {
+            flags |= CONTAINS_PATTERN;
         }
         h.add(items.len() as u64);
-        let hash = h.finish();
-        Expr(Arc::new(Node::Normal(Normal { items, hash })))
+        let hash = (h.finish() & HASH_MASK) | flags;
+        Expr(Arc::new(Node::Normal(Normal {
+            items,
+            hash,
+            stamp: AtomicU64::new(0),
+        })))
     }
 
     /// The expression's kind, with borrowed contents.
@@ -190,6 +259,44 @@ impl Expr {
         }
     }
 
+    /// Whether the expression contains a pattern construct: a `Blank`
+    /// (`_`, `__`, `___`), `Pattern`, `Optional`, `Condition`,
+    /// `PatternTest`, `Alternatives`, `Repeated` or `RepeatedNull`
+    /// anywhere, heads included. When `false`, the expression matches only
+    /// itself, so matching against it is a plain `==`. Known at
+    /// construction, O(1).
+    pub fn contains_pattern(&self) -> bool {
+        self.flags() & CONTAINS_PATTERN != 0
+    }
+
+    /// Flag bits of the node (none for atoms).
+    fn flags(&self) -> u64 {
+        match &*self.0 {
+            Node::Normal(n) => n.hash & !HASH_MASK,
+            _ => 0,
+        }
+    }
+
+    /// Marks the expression as fully evaluated under `stamp`. Does nothing
+    /// for atoms, which carry no stamp: evaluating one is a single lookup.
+    ///
+    /// Takes `&self`: the stamp is the one part of a node that changes after
+    /// construction. Clones share the node and so the stamp.
+    pub fn mark_evaluated(&self, stamp: EvalStamp) {
+        if let Node::Normal(n) = &*self.0 {
+            n.stamp.store(stamp.0.get(), Relaxed);
+        }
+    }
+
+    /// Whether the expression was marked evaluated under `stamp` and not
+    /// re-marked since. Always `false` for atoms.
+    pub fn is_evaluated(&self, stamp: EvalStamp) -> bool {
+        match &*self.0 {
+            Node::Normal(n) => n.stamp.load(Relaxed) == stamp.0.get(),
+            _ => false,
+        }
+    }
+
     /// Whether two expressions are the same node in memory. `true` implies
     /// `a == b`; the converse does not hold.
     pub fn ptr_eq(a: &Expr, b: &Expr) -> bool {
@@ -208,7 +315,11 @@ impl Expr {
                     .chain(args)
                     .map(Expr::without_hashes)
                     .collect();
-                Expr(Arc::new(Node::Normal(Normal { items, hash: 0 })))
+                Expr(Arc::new(Node::Normal(Normal {
+                    items,
+                    hash: 0,
+                    stamp: AtomicU64::new(0),
+                })))
             }
             _ => self.clone(),
         }

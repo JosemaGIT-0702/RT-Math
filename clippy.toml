@@ -1,0 +1,5 @@
+# `Expr` holds the evaluator's stamp in an atomic, which clippy's
+# `mutable_key_type` lint takes for mutable state. The stamp never affects
+# `==`, `Hash` or `Ord` (RFC 0001), so `Expr` is a sound map key. Clippy
+# matches the type's defining path, not the `rtm_core::Expr` re-export.
+ignore-interior-mutability = ["rtm_core::expr::Expr"]

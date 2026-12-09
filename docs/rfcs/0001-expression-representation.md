@@ -63,9 +63,21 @@ struct Meta {
   the only part of a node that changes after construction. It is updated
   atomically and never affects the expression's value, hash or order.
   Because definitions are per session (see "Symbols") while nodes are
-  shared, the stamp records **both the session id and the definitions
-  version** *(decided 2026-12-04)*. Any other session treats the node as
-  unstamped, so one session's stamp never makes another skip an evaluation.
+  shared, a stamp must identify **both the session and its definitions
+  version** *(decided 2026-12-04)*, so one session's stamp never makes
+  another skip an evaluation. *Implemented as (decided 2026-12-09):* stamps
+  come from **one counter for the whole process**, and a session takes a
+  fresh stamp whenever its definitions change. No two sessions or versions
+  ever share a stamp, which gives the pair's guarantee in a single 64-bit
+  word that never wraps (a split such as 32/32 bits could wrap in a long
+  session and wrongly skip an evaluation). Only normal expressions carry a
+  stamp; evaluating an atom is a single lookup anyway.
+- Besides the stamp, a node's **flags** depend only on its structure and
+  are set at construction *(decided 2026-12-09)*. They share the hash's
+  64-bit word (8 bits of flags, 56 of hash) to keep nodes small. The first
+  flag is "contains a pattern construct" (`_`, `x_`, `a | b`, …); a flag
+  like "numeric" depends on per-session attributes, so it cannot be a node
+  flag.
 - The `Node` layout stays private. All access goes through methods on `Expr`,
   so the storage can change later (see Alternatives) without breaking
   dependents.
@@ -291,3 +303,7 @@ evaluation is not designed here, but nothing in this RFC may rule it out.
 12. **Sixth gap review:** Resolved (2026-12-04): stored results record the
     canonical-order version and are re-sorted in memory when it differs from
     the reader's.
+13. **Implementation (Phase 1):** Resolved (2026-12-09): numbers are one
+    `Number` node; strings are `Box<str>`; the hash has no random seed until
+    untrusted input arrives; evaluation stamps come from one process-wide
+    counter; flags share the hash word. See "The expression type".
