@@ -8,6 +8,7 @@
 
 use core::fmt;
 
+use rtm_core::SymbolError;
 use rtm_num::ParseNumberError;
 
 use crate::span::Span;
@@ -49,6 +50,18 @@ pub enum ErrorKind {
     /// A symbol name with an empty or invalid context part, such as ``a` ``
     /// or ``a`1``.
     InvalidSymbol,
+    /// A token that cannot stand here.
+    Unexpected {
+        /// The token found, as written in messages: `` `)` ``, `a number`.
+        found: Box<str>,
+        /// What could have stood there instead.
+        expected: &'static str,
+    },
+    /// The symbol table refused a name (in practice only when it is full).
+    Symbol(SymbolError),
+    /// Brackets nested deeper than the parser's limit. The parser is
+    /// recursive, and the limit keeps it from overflowing the stack.
+    TooDeep,
 }
 
 /// What was left open when the input ended.
@@ -61,6 +74,10 @@ pub enum Unclosed {
     Comment,
     /// A line continuation: a backslash at the very end of the input.
     LineContinuation,
+    /// Square brackets: `f[a`.
+    Bracket,
+    /// Curly braces: `{a`.
+    Brace,
 }
 
 impl ParseError {
@@ -106,6 +123,13 @@ impl fmt::Display for ErrorKind {
             }
             ErrorKind::InvalidNumber(e) => write!(f, "invalid number: {e}"),
             ErrorKind::InvalidSymbol => f.write_str("invalid symbol name"),
+            ErrorKind::Incomplete(Unclosed::Bracket) => f.write_str("`[` is not closed"),
+            ErrorKind::Incomplete(Unclosed::Brace) => f.write_str("`{` is not closed"),
+            ErrorKind::Unexpected { found, expected } => {
+                write!(f, "expected {expected}, found {found}")
+            }
+            ErrorKind::Symbol(e) => write!(f, "{e}"),
+            ErrorKind::TooDeep => f.write_str("brackets are nested too deeply"),
         }
     }
 }

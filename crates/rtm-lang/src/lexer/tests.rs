@@ -267,6 +267,16 @@ fn strings() {
 }
 
 #[test]
+fn octal_escapes() {
+    // Mathematica: exactly three octal digits; "\1" and "\18" are errors.
+    assert_eq!(kinds(r#""a\001b\101\400""#), [string("a\u{1}bA\u{100}")]);
+    for src in [r#""\1""#, r#""\18""#, r#""\01""#] {
+        assert_eq!(error(src).kind(), &ErrorKind::InvalidEscape, "{src}");
+    }
+    assert_eq!(error(r#""ab\9""#).span(), Span::new(3, 5));
+}
+
+#[test]
 fn bad_strings() {
     // Mathematica: "a\qb" is an error.
     let e = error(r#""a\qb""#);

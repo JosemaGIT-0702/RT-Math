@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rtm-core = { path = "../rtm-core" }
 rtm-num = { path = "../rtm-num" }
 
 [dev-dependencies]

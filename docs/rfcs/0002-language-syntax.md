@@ -95,7 +95,9 @@ the project's name or branding.
     also accepts.
   - Inside a string, a named character outside the list is kept as the text
     `\[Name]`, so Mathematica data whose strings use other named characters
-    still reads; outside strings it is an error.
+    still reads; outside strings it is an error. Printers write such text
+    back unchanged (`"\[Bullet]"`), so it reads back the same and
+    Mathematica reads the character it was written for.
   - `∞` and `°` are always the symbols `Infinity` and `Degree`. In
     Mathematica they are letters inside a longer name (`a∞b` is one symbol);
     in RT-Math symbol names hold only letters, digits and `$`, so `a∞b` is a
@@ -233,7 +235,9 @@ the same result as in Mathematica.
 
     A sign never moves into the base of a power (`-2^2` is
     `Times[-1, Power[2, 2]]`, which is −4) or through parentheses
-    (`-(2 b)` is `Times[-1, Times[2, b]]`).
+    (`-(2 b)` is `Times[-1, Times[2, b]]`). This includes a lone number:
+    `-(2)` is `Times[-1, 2]`, where Mathematica reads `-2` *(decided
+    2026-12-09)*.
     *Reason: the same term always gives the same tree.*
 13. **`InputForm` drops redundant parentheses for `Flat` heads.** Parentheses
     keep their grouping when parsed, as in Mathematica: `(a + b) + c` is
@@ -284,7 +288,9 @@ generators. *Decided 2026-12-09:*
   returns an error; the printers use an explicit stack, so any expression the
   evaluator builds can be printed.
 - **Printers:** `FullForm` and `InputForm` print the same text as
-  Mathematica, except for deviation 13. `TeXForm` follows after the REPL.
+  Mathematica, except for deviation 13 and for characters beyond ASCII,
+  which are written as themselves (`α`) where Mathematica writes
+  `\[Alpha]`; both read back the same. `TeXForm` follows after the REPL.
 - **Later:** data-only mode and the Wolfram data-import conversions (see
   "Files and import") come with `Get`/`Import` and artifact loading.
 
@@ -341,3 +347,7 @@ folding) and 13 (`InputForm` drops redundant parentheses for `Flat` heads).
 Amended on 2026-12-09 (lexer): `→`/`⧴` read as rules, unknown named
 characters stay as text inside strings, `∞` and `°` never join names (see
 "Named characters and `Method` names").
+
+Amended on 2026-12-09 (`FullForm` parser and printer): `-(2)` is
+`Times[-1, 2]` (deviation 12), printers write unknown named characters in
+strings back unchanged, and characters beyond ASCII print as themselves.

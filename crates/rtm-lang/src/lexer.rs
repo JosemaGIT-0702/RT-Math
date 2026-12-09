@@ -383,12 +383,12 @@ impl Text {
 
 /// Whether `c` can start a name part: a letter or `$`. The same rule as
 /// `rtm-core`'s symbol table.
-fn is_name_start(c: char) -> bool {
+pub(crate) fn is_name_start(c: char) -> bool {
     c.is_alphabetic() || c == '$'
 }
 
 /// Whether `c` can continue a name part: a letter, a digit or `$`.
-fn is_name_char(c: char) -> bool {
+pub(crate) fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || c == '$'
 }
 
@@ -854,6 +854,20 @@ impl<'s> Lexer<'s> {
                 b'r' => s.push('\r'),
                 b'b' => s.push('\u{8}'),
                 b'f' => s.push('\u{C}'),
+                b'0'..=b'7' => {
+                    // Exactly three octal digits, as Mathematica writes
+                    // control characters: `\001`.
+                    let digits = bytes
+                        .get(stop + 1..stop + 4)
+                        .filter(|d| d.iter().all(|b| (b'0'..=b'7').contains(b)));
+                    let Some(digits) = digits else {
+                        let span = Span::new(stop, stop + 2);
+                        return Err(ParseError::new(ErrorKind::InvalidEscape, span));
+                    };
+                    let code = digits.iter().fold(0, |n, d| n * 8 + u32::from(d - b'0'));
+                    s.push(char::from_u32(code).expect("at most 0o777"));
+                    len = 4;
+                }
                 b' ' => s.push(' '),
                 b'\'' => s.push_str("\\'"), // kept as written, as Mathematica does
                 b'<' | b'>' => {}           // line-breaking hints, dropped

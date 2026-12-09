@@ -156,6 +156,26 @@ pub(crate) fn box_escape(c: u8) -> Option<char> {
     })
 }
 
+/// The name of a character in the list, for printing characters that have
+/// no visible form of their own, such as `\[Rule]`.
+pub(crate) fn name_of(c: char) -> Option<&'static str> {
+    NAMED.iter().find(|entry| entry.1 == c).map(|entry| entry.0)
+}
+
+/// The escape letter of a box character: `(` for `\(`. The inverse of
+/// [`box_escape`].
+pub(crate) fn box_escape_letter(c: char) -> Option<u8> {
+    b"!()*@^_%&+/`"
+        .iter()
+        .copied()
+        .find(|&b| box_escape(b) == Some(c))
+}
+
+/// Whether `c` is in one of Unicode's private use areas.
+pub(crate) fn is_private_use(c: char) -> bool {
+    matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +204,20 @@ mod tests {
         assert_eq!(named("alpha"), None);
         assert_eq!(named("Bullet"), None);
         assert_eq!(named(""), None);
+    }
+
+    #[test]
+    fn reverse_lookups() {
+        assert_eq!(name_of(RULE), Some("Rule"));
+        assert_eq!(name_of('\u{F74E}'), Some("ImaginaryI"));
+        assert_eq!(name_of('x'), None);
+        for b in *b"!()*@^_%&+/`" {
+            let c = box_escape(b).unwrap();
+            assert!(is_private_use(c));
+            assert_eq!(box_escape_letter(c), Some(b));
+        }
+        assert_eq!(box_escape_letter('('), None);
+        assert!(is_private_use(RULE) && !is_private_use('α'));
     }
 
     #[test]
