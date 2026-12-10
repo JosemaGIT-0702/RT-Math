@@ -47,7 +47,7 @@ system_symbols! {
 
     // Arithmetic.
     Plus, Times, Power, Dot, NonCommutativeMultiply, Factorial, Factorial2,
-    StringJoin, D, Derivative, Increment, Decrement, PreIncrement, PreDecrement,
+    StringJoin, D, Derivative, Sqrt, Increment, Decrement, PreIncrement, PreDecrement,
 
     // Constants.
     True, False, Pi, E, I, Infinity, DirectedInfinity,

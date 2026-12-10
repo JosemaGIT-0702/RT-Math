@@ -254,9 +254,12 @@ the same result as in Mathematica.
     `Plus[Plus[a, b], c]`. Mathematica prints that back as `(a + b) + c`;
     RT-Math prints `a + b + c` whenever the inner and outer head are the same
     and have the `Flat` attribute (`Plus`, `Times`, `Dot`,
-    `NonCommutativeMultiply`, `And`, `Or`, `StringJoin`), because the nested
-    and the flat tree are equal after evaluation. Other operators keep their
-    parentheses: `(a == b) == c` is not `a == b == c`.
+    `NonCommutativeMultiply`, `And`, `Or`, `StringJoin`, `Composition`,
+    `RightComposition`, `StringExpression`), because the nested and the flat
+    tree are equal after evaluation. The text is what Mathematica prints for
+    the flattened tree: `Times[a, Times[b, Power[c, -1]]]` is `(a*b)/c`.
+    Other operators keep their parentheses: `(a == b) == c` is not
+    `a == b == c`.
     *Reason: readable output for trees the evaluator has not flattened yet.*
 14. **`∂_x f` is a plain-text derivative.** In Mathematica `∂` works only in
     2D input, with the variable in a subscript box; every plain-text form of
@@ -322,17 +325,37 @@ generators. *Decided 2026-12-09:*
   which are written as themselves (`α`) where Mathematica writes
   `\[Alpha]`; both read back the same. A negative number as a head is
   written in parentheses, ``(-1.5`)[x]``, where Mathematica writes
-  ``-1.5`[x]``, which reads back as ``Times[-1, 1.5`[x]]``. `TeXForm`
-  follows after the REPL.
+  ``-1.5`[x]``, which reads back as ``Times[-1, 1.5`[x]]``. `InputForm`
+  differs in five more ways *(decided 2026-12-09)*:
+  - a product with a leading -1 keeps no parentheses that deviation 12 makes
+    needless: `Times[-1, a, b]` is `-a*b` and `Times[-1, a, Power[b, -1]]`
+    is `-a/b`, where Mathematica writes `-(a*b)` and `-(a/b)`; `-(2*a)`
+    keeps them, since `-2*a` reads -2 as a number;
+  - no stray spaces: `!a`, `a && !b`, `#1 + 1 &`, `a =.` and `a;`, where
+    Mathematica writes ` !a`, `a &&  !b`, `#1 + 1 & `, `a =. ` and `a; `;
+  - an operand of `..` or `...` whose text ends with a dot is followed by a
+    space: `a . 1. ..`, where Mathematica writes `a . 1...`, which reads
+    back as `RepeatedNull[a . 1]` (likewise `Repeated[1.]` is `(1.)..`);
+  - a minus before text that starts with a sign gets parentheses:
+    `Times[-1, PreDecrement[a]]` is `-(--a)`, where Mathematica writes
+    `---a`, which reads back as `--(-a)`;
+  - forms whose Mathematica text reads back as something else are written
+    as `h[args]`: `SlotSequence["a"]` (Mathematica: `##a`, which reads as
+    `##1*a`), `Slot["a b"]` (`#"a b"`), `CompoundExpression[Null]` (`; `).
+
+  `TeXForm` follows after the REPL.
 - **Later:** data-only mode and the Wolfram data-import conversions (see
   "Files and import") come with `Get`/`Import` and artifact loading.
 
 **Round trips.** `FullForm` text read back and printed again is the same
-text. An expression printed with `FullForm` or `InputForm` reads back as the
-same expression, with two exceptions. Rational and complex numbers read back
-as expressions that evaluate to them (`Rational[1, 3]` from `FullForm`,
-`1/3` and `1 + 2*I` from `InputForm`), as in Mathematica. And `InputForm`
-flattens nested `Flat` heads (deviation 13). Every operator has a test whose
+text. An expression printed with `FullForm` reads back as the same
+expression, except that rational and complex numbers read back as
+expressions that evaluate to them (`Rational[1, 3]`). An expression printed
+with `InputForm` reads back as an expression that evaluates to the same one,
+as in Mathematica, but not always as the same tree: `1/3` reads back as
+`Times[1, Power[3, -1]]`, `a/x^2` with `Power[Power[x, 2], -1]`, `Sqrt[x]`
+as itself, `%` as `Out[]`, and nested `Flat` heads flattened (deviation 13).
+Every operator has a test whose
 expected `FullForm` and `InputForm` were checked against Mathematica when it
 was written (deviations marked as such); the tests run without Mathematica.
 Property tests check the round trips on random expressions.
@@ -394,3 +417,10 @@ heads print in parentheses; the operator table's binding powers.
 Amended on 2026-12-09 (parts, spans and the remaining operators): deviation
 14 (`∂_x f` is `D[f, x]`); `'` binds as Mathematica groups it; file names
 after `<<`, `>>` and `>>>` are read as written; `a[ [1] ]` is an error.
+
+Amended on 2026-12-09 (`InputForm` printer): deviation 13 covers
+`Composition`, `RightComposition` and `StringExpression` and prints what
+Mathematica prints for the flattened tree; `InputForm` writes `-a*b`, no
+stray spaces, a space before `..` after a dot, `-(--a)`, and `h[args]` for
+forms whose Mathematica text reads back as something else; an `InputForm`
+round trip gives an expression that evaluates to the same one.
