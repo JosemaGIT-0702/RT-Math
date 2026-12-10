@@ -126,6 +126,37 @@ impl ParseError {
     }
 }
 
+impl ErrorKind {
+    /// The error's message name, as `(symbol, tag)`, named as
+    /// Mathematica's messages for the same kind of error are (checked with
+    /// Mathematica 15): `Syntax::sntxi` for incomplete input,
+    /// `Syntax::stresc` for a bad escape, `Syntax::sntufn` for an unknown
+    /// named character, and `Syntax::sntx` for everything else.
+    ///
+    /// ```
+    /// use rtm_lang::{Contexts, parse};
+    ///
+    /// let ctx = Contexts::default();
+    /// assert_eq!(parse("f[x", &ctx).unwrap_err().kind().message_name(), ("Syntax", "sntxi"));
+    /// assert_eq!(parse("f[x]]", &ctx).unwrap_err().kind().message_name(), ("Syntax", "sntx"));
+    /// ```
+    pub fn message_name(&self) -> (&'static str, &'static str) {
+        let tag = match self {
+            ErrorKind::Incomplete(_) => "sntxi",
+            ErrorKind::InvalidEscape => "stresc",
+            ErrorKind::UnknownNamedCharacter(_) => "sntufn",
+            ErrorKind::UnexpectedCharacter(_)
+            | ErrorKind::BoxSyntax
+            | ErrorKind::InvalidNumber(_)
+            | ErrorKind::InvalidSymbol
+            | ErrorKind::Unexpected { .. }
+            | ErrorKind::Symbol(_)
+            | ErrorKind::TooDeep => "sntx",
+        };
+        ("Syntax", tag)
+    }
+}
+
 impl fmt::Display for ErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

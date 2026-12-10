@@ -69,6 +69,9 @@ system_symbols! {
     Function, Slot, SlotSequence, Map, MapAll, Apply, MapApply, Composition,
     RightComposition, Part, Span, All, Out, MessageName, Get, Put, PutAppend,
 
+    // Output forms and the session (the REPL recognizes these).
+    FullForm, InputForm, Quit, Exit,
+
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,
     HoldAllComplete, SequenceHold, NumericFunction, Protected, Locked,

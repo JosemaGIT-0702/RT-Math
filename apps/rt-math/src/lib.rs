@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The `rtm` command: REPL and script runner for RT-Math.
+//!
+//! In Phase 1 nothing is evaluated: `rtm` reads each statement and writes
+//! it back, in `InputForm` or, when the statement is wrapped in
+//! `FullForm[...]`, in `FullForm`. The pieces:
+//!
+//! | Module | What it does |
+//! |---|---|
+//! | [`session`] | numbers statements, writes them back, knows nothing of terminals |
+//! | [`diagnostic`] | errors and warnings, with the source line and a caret |
+//! | [`plain`] | plain mode, for a file or piped input |
+//! | [`cli`] | the command line |
+
+pub mod cli;
+pub mod diagnostic;
+pub mod plain;
+pub mod session;

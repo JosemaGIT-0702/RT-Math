@@ -7,11 +7,19 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The library holds everything but argument handling, so that tests can
+# drive a session with plain strings.
+[lib]
+name = "rt_math"
+path = "src/lib.rs"
+
 [[bin]]
 name = "rtm"
 path = "src/main.rs"
 
 [dependencies]
+rtm-core = { path = "../../crates/rtm-core" }
+rtm-lang = { path = "../../crates/rtm-lang" }
 
 [lints]
 workspace = true
