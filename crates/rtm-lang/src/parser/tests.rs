@@ -309,13 +309,162 @@ fn errors() {
     assert_eq!(error("f[16^^fg]").span(), Span::new(2, 8));
 }
 
+/// A source, its `FullForm`, and the spans of its warnings.
+type WarningCase = (&'static str, &'static str, &'static [(usize, usize)]);
+
+/// The one statement in `src`, its `FullForm` and its warnings.
+fn warned(src: &str) -> (String, Vec<(WarningKind, Span)>) {
+    let ctx = Contexts::default();
+    let mut parser = Parser::new(src);
+    let statement = parser.next_statement(&ctx).unwrap().unwrap();
+    assert!(parser.next_statement(&ctx).is_none(), "{src:?}");
+    let warnings = statement
+        .warnings
+        .iter()
+        .map(|w| (w.kind(), w.span()))
+        .collect();
+    (full_form(&statement.expr, &ctx).to_string(), warnings)
+}
+
+#[test]
+fn empty_arguments_warn() {
+    // Mathematica: Syntax::com, and the same expressions. The span is the
+    // place of the missing argument.
+    use WarningKind::EmptyArgument as E;
+    let cases: &[WarningCase] = &[
+        ("f[a,]", "f[a, Null]", &[(4, 4)]),
+        ("f[,a]", "f[Null, a]", &[(2, 2)]),
+        ("f[a, , b]", "f[a, Null, b]", &[(4, 5)]),
+        ("{,}", "List[Null, Null]", &[(1, 1), (2, 2)]),
+        ("f[a][,]", "f[a][Null, Null]", &[(5, 5), (6, 6)]),
+        ("∂_{x,} f", "D[f, x, Null]", &[(7, 7)]),
+        ("f[g[,]]", "f[g[Null, Null]]", &[(4, 4), (5, 5)]),
+    ];
+    for &(src, expected, spans) in cases {
+        let spans: Vec<_> = spans.iter().map(|&(a, b)| (E, Span::new(a, b))).collect();
+        assert_eq!(warned(src), (expected.to_string(), spans), "{src:?}");
+    }
+    for src in ["f[]", "{}", "f[a, b]", "a[[1]]"] {
+        assert_eq!(warned(src).1, [], "{src:?}");
+    }
+}
+
+#[test]
+fn line_break_products_warn() {
+    // Deviation 6: Mathematica reads these the same, without a warning.
+    // The span runs from the end of one factor to the start of the next.
+    use WarningKind::LineBreakProduct as L;
+    let cases: &[WarningCase] = &[
+        ("(a\nb)", "Times[a, b]", &[(2, 3)]),
+        ("f[a\n  b]", "f[Times[a, b]]", &[(3, 6)]),
+        ("{a\n(b)}", "List[Times[a, b]]", &[(2, 3)]),
+        ("(a b\nc)", "Times[a, b, c]", &[(4, 5)]),
+        ("(a\nb\nc)", "Times[a, b, c]", &[(2, 3), (4, 5)]),
+        ("(2\nx)", "Times[2, x]", &[(2, 3)]),
+        (
+            "(x_\ny_)",
+            "Times[Pattern[x, Blank[]], Pattern[y, Blank[]]]",
+            &[(3, 4)],
+        ),
+        ("(a\n%)", "Times[a, Out[]]", &[(2, 3)]),
+        ("(a\n#)", "Times[a, Slot[1]]", &[(2, 3)]),
+        ("(a\n\"s\")", "Times[a, \"s\"]", &[(2, 3)]),
+        ("(a\n<<b)", "Times[a, Get[\"b\"]]", &[(2, 3)]),
+        ("(a + b\nc)", "Plus[a, Times[b, c]]", &[(6, 7)]),
+        ("(a (* c *)\nb)", "Times[a, b]", &[(2, 11)]),
+        ("(a\r\nb)", "Times[a, b]", &[(2, 4)]),
+    ];
+    for &(src, expected, spans) in cases {
+        let spans: Vec<_> = spans.iter().map(|&(a, b)| (L, Span::new(a, b))).collect();
+        assert_eq!(warned(src), (expected.to_string(), spans), "{src:?}");
+    }
+    // No warning: an explicit `*`, an operator, a call, a product on one
+    // line, and a line break that ends the statement.
+    for (src, expected) in [
+        ("(a\n*b)", "Times[a, b]"),
+        ("(a*\nb)", "Times[a, b]"),
+        ("(a\n-b)", "Plus[a, Times[-1, b]]"),
+        ("(a\n+b)", "Plus[a, b]"),
+        ("(a\n[b])", "a[b]"),
+        ("(a\n!b)", "Times[Factorial[a], b]"),
+        ("(a\n++b)", "Times[Increment[a], b]"),
+        ("(a;;b\n;;c)", "Span[a, b, c]"),
+        ("(a\n;;b)", "Span[a, b]"),
+        ("(a b)", "Times[a, b]"),
+    ] {
+        assert_eq!(warned(src), (expected.to_string(), vec![]), "{src:?}");
+    }
+    let ctx = Contexts::default();
+    let mut parser = Parser::new("a\nb");
+    for _ in 0..2 {
+        assert_eq!(parser.next_statement(&ctx).unwrap().unwrap().warnings, []);
+    }
+}
+
+#[test]
+fn warnings_belong_to_their_statement() {
+    let ctx = Contexts::default();
+    let mut parser = Parser::new("f[a,]\ng[b]\n(c\nd); h[,]");
+    let mut next = || {
+        let statement = parser.next_statement(&ctx).unwrap().unwrap();
+        let warnings: Vec<_> = statement
+            .warnings
+            .iter()
+            .map(|w| (w.kind(), w.span()))
+            .collect();
+        warnings
+    };
+    assert_eq!(next(), [(WarningKind::EmptyArgument, Span::new(4, 4))]);
+    assert_eq!(next(), []);
+    assert_eq!(
+        next(),
+        [
+            (WarningKind::LineBreakProduct, Span::new(13, 14)),
+            (WarningKind::EmptyArgument, Span::new(20, 20)),
+            (WarningKind::EmptyArgument, Span::new(21, 21)),
+        ]
+    );
+    // An error drops the statement and its warnings.
+    let mut parser = Parser::new("f[a,] +)");
+    assert!(parser.next_statement(&ctx).unwrap().is_err());
+    // `parse` gives the expression alone.
+    assert_eq!(ff("f[a,]"), "f[a, Null]");
+}
+
+#[test]
+fn warning_messages() {
+    let ctx = Contexts::default();
+    let src = "f[x,\n  a\n  b]";
+    let statement = Parser::new(src).next_statement(&ctx).unwrap().unwrap();
+    let shown: Vec<String> = statement
+        .warnings
+        .iter()
+        .map(|w| {
+            let (line, column) = w.span().line_col(src);
+            let (symbol, tag) = w.kind().message_name();
+            format!("{line}:{column} {symbol}::{tag}: {w}")
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "2:4 Syntax::newl: the line break between these factors reads as multiplication; \
+             write `*` if a product is meant"
+        ]
+    );
+    let statement = Parser::new("{a,}").next_statement(&ctx).unwrap().unwrap();
+    let w = statement.warnings[0];
+    assert_eq!(w.kind().message_name(), ("Syntax", "com"));
+    assert_eq!(w.to_string(), "an argument is left out and reads as `Null`");
+}
+
 #[test]
 fn nesting_limit() {
     // Runs on a test thread with Rust's default 2 MiB stack, so this also
     // checks that the limit fits there in a debug build. Each shape nests
     // `depth` operands inside each other.
     type Shape = fn(usize) -> String;
-    let shapes: [(Shape, usize); 11] = [
+    let shapes: [(Shape, usize); 13] = [
         (|n| format!("{}f", "∂_x ".repeat(n)), 1),
         (|n| format!("{}x{}", "a[[".repeat(n), "]]".repeat(n)), 1),
         (|n| format!("{}x", "++".repeat(n)), 1),
@@ -331,6 +480,11 @@ fn nesting_limit() {
             |n| format!("{}x{}", "a - b (".repeat(n / 2), ")".repeat(n / 2)),
             2,
         ),
+        (|n| format!("{}x{}", "∂_{".repeat(n), "} f".repeat(n)), 1),
+        (
+            |n| format!("{}x{}", "a;;b;;(".repeat(n / 2), ")".repeat(n / 2)),
+            2,
+        ),
     ];
     for (shape, per_level) in shapes {
         let ok = shape(MAX_DEPTH);
@@ -341,6 +495,22 @@ fn nesting_limit() {
     // The span is where the operand that goes too deep starts.
     let e = error(&format!("{}x", "f[".repeat(MAX_DEPTH + 1)));
     assert_eq!(e.span(), Span::new(2 * MAX_DEPTH + 2, 2 * MAX_DEPTH + 3));
+    // The deepest nesting of each shape Mathematica's parser reads (checked
+    // 2026-12-10) reads here too.
+    for (open, close, n) in [
+        ("(", ")", 509),
+        ("{", "}", 509),
+        ("f[", "]", 254),
+        ("a + b*(", ")", 169),
+        ("a b (", ")", 254),
+        ("a;;b;;(", ")", 254),
+        ("x:(", ")", 169),
+        ("- ", "", 510),
+        ("a->", "", 255),
+    ] {
+        let src = format!("{}x{}", open.repeat(n), close.repeat(n));
+        assert!(parse(&src, &Contexts::default()).is_ok(), "{open:?} {n}");
+    }
     // Runs are loops, not nesting: f[a][b][c]..., a + b + c + ...
     let curried = format!("f{}", "[a]".repeat(10 * MAX_DEPTH));
     assert!(parse(&curried, &Contexts::default()).is_ok());
@@ -373,6 +543,17 @@ mod properties {
             let ctx = Contexts::default();
             let mut parser = Parser::new(&src);
             while let Some(Ok(statement)) = parser.next_statement(&ctx) {
+                // A warning points at the blanks between two tokens of the
+                // statement (the soup has no comments).
+                for w in &statement.warnings {
+                    let span = w.span();
+                    prop_assert!(statement.span.start <= span.start && span.end <= statement.span.end);
+                    let gap = &src[span.start..span.end];
+                    prop_assert!(gap.trim().is_empty(), "{:?}: {:?}", src, w);
+                    if w.kind() == WarningKind::LineBreakProduct {
+                        prop_assert!(gap.contains('\n'), "{:?}: {:?}", src, w);
+                    }
+                }
                 let text = full_form(&statement.expr, &ctx).to_string();
                 let back = parse(&text, &ctx).map_err(|e| TestCaseError::fail(format!("{text}: {e}")))?;
                 prop_assert_eq!(back, statement.expr, "{:?} -> {}", src, text);

@@ -9,8 +9,9 @@
 //! The design is RFC 0002 ("Language syntax"), section "Parser
 //! implementation". Status: the [`lexer`], name resolution ([`Contexts`]),
 //! the parser ([`Parser`], [`parse`]) for `FullForm` and every operator,
-//! and the `FullForm` and `InputForm` printers ([`full_form`],
-//! [`input_form`]) are written.
+//! with its warnings ([`Warning`]) and nesting limit ([`MAX_DEPTH`]), and
+//! the `FullForm` and `InputForm` printers ([`full_form`], [`input_form`])
+//! are written.
 //!
 //! ```
 //! use rtm_lang::{Contexts, full_form, input_form, parse};
@@ -37,9 +38,11 @@ mod ops;
 mod parser;
 mod print;
 mod span;
+mod warning;
 
 pub use context::{Contexts, InvalidContext};
 pub use error::{ErrorKind, ParseError, Unclosed};
 pub use parser::{MAX_DEPTH, Parsed, Parser, parse};
 pub use print::{FullForm, InputForm, full_form, input_form};
 pub use span::Span;
+pub use warning::{Warning, WarningKind};

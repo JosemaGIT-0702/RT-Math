@@ -1093,8 +1093,15 @@ proptest! {
     fn input_form_reads_back(e in tree()) {
         let ctx = Contexts::default();
         let printed = text(&e);
-        let back = parse(&printed, &ctx)
+        let mut parser = crate::Parser::new(&printed);
+        let statement = parser
+            .next_statement(&ctx)
+            .expect("a statement")
             .map_err(|err| TestCaseError::fail(format!("{printed}: {err}\n{}", ff(&e))))?;
+        prop_assert!(parser.next_statement(&ctx).is_none(), "{}", printed);
+        // Text written by `InputForm` reads without warnings.
+        prop_assert!(statement.warnings.is_empty(), "{}", printed);
+        let back = statement.expr;
         prop_assert_eq!(
             ff(&norm(&back)),
             ff(&norm(&e)),

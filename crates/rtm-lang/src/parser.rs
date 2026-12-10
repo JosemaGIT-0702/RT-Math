@@ -17,8 +17,8 @@
 //!
 //! Rules taken from Mathematica (checked 2026-12-09):
 //!
-//! - An empty argument is `Null`: `f[a,]` is `f[a, Null]` and `{,}` is
-//!   `{Null, Null}` (Mathematica also warns; warnings come later).
+//! - An empty argument is `Null`, with a warning: `f[a,]` is
+//!   `f[a, Null]` and `{,}` is `{Null, Null}`.
 //! - A line break ends a statement when the expression is complete and no
 //!   bracket is open: `a` ⏎ `+ b` is two statements, `a +` ⏎ `b` is one,
 //!   and inside brackets line breaks are spaces.
@@ -60,6 +60,9 @@
 //!
 //! Mathematica rejects a prefix operator right after `.` (`a.-b`); RT-Math
 //! reads it like after any other operator: `Dot[a, Times[-1, b]]`.
+//!
+//! Inside brackets, factors on different lines read as a product, as in
+//! Mathematica, but with a warning: `(a` ⏎ `b)` is `a*b` (deviation 6).
 
 use rtm_core::{Expr, SymbolId, system};
 
@@ -68,6 +71,7 @@ use crate::error::{ErrorKind, ParseError, Unclosed};
 use crate::lexer::{BlankKind, Lexer, Op, OutArg, SlotArg, Token, TokenKind};
 use crate::ops::{self, Form, OpInfo};
 use crate::span::Span;
+use crate::warning::{Warning, WarningKind};
 
 #[cfg(test)]
 mod tests;
@@ -78,10 +82,14 @@ mod tests;
 /// `f[a][b]` do not. The parser is recursive; deeper input is an error
 /// rather than a stack overflow.
 ///
-/// Provisional: the limit is settled in a later step, as the largest that
-/// fits a 2 MiB thread stack (Rust's default for new threads) in a debug
-/// build.
-pub const MAX_DEPTH: usize = 256;
+/// The limit reads anything Mathematica's own parser reads, which stops at
+/// a limit of its own (checked 2026-12-10): it takes 510 levels here, for
+/// 509 nested parentheses or a Horner form `a + b*(a + b*(...))` 169 deep.
+/// And it fits a 2 MiB thread stack (Rust's default for new threads) in a
+/// debug build with a fifth of it to spare: the costliest shape, a chain
+/// such as `a -> a -> ...`, takes about 3.2 KiB per level there, and about
+/// 0.7 KiB in a release build.
+pub const MAX_DEPTH: usize = 512;
 
 /// A statement read from the source: one top-level expression.
 #[derive(Debug, Clone)]
@@ -90,6 +98,9 @@ pub struct Parsed {
     pub expr: Expr,
     /// Where it is in the source.
     pub span: Span,
+    /// What it says that it probably does not mean, in the order found.
+    /// Almost always empty.
+    pub warnings: Vec<Warning>,
 }
 
 /// Reads statements one at a time.
@@ -125,6 +136,8 @@ pub struct Parser<'s> {
     /// Reading the `p` of `sym:p`, where a `:` ends `p` (see
     /// [`Parser::pattern`]).
     in_pattern: bool,
+    /// The warnings of the statement being read.
+    warnings: Vec<Warning>,
     /// Set after the end of the input or an error.
     done: bool,
 }
@@ -141,6 +154,7 @@ impl<'s> Parser<'s> {
             open: Vec::new(),
             depth: 0,
             in_pattern: false,
+            warnings: Vec::new(),
             done: false,
         }
     }
@@ -174,6 +188,7 @@ impl<'s> Parser<'s> {
         Ok(Some(Parsed {
             expr,
             span: Span::new(start, self.last.end),
+            warnings: std::mem::take(&mut self.warnings),
         }))
     }
 
@@ -656,6 +671,7 @@ impl<'s> Parser<'s> {
         if self.take_op(close)?.is_none() {
             loop {
                 let arg = if self.at_empty_arg(close)? {
+                    self.warn_here(WarningKind::EmptyArgument)?;
                     Expr::symbol(system::Null)
                 } else {
                     self.expr(ctx)?
@@ -934,7 +950,22 @@ impl<'s> Parser<'s> {
             self.bump()?;
             return Ok(true);
         }
-        Ok(starts_operand(&next.kind))
+        if !starts_operand(&next.kind) {
+            return Ok(false);
+        }
+        if next.newline_before {
+            self.warn_here(WarningKind::LineBreakProduct)?;
+        }
+        Ok(true)
+    }
+
+    /// Records a warning about the space between the last token taken and
+    /// the next one.
+    #[inline(never)]
+    fn warn_here(&mut self, kind: WarningKind) -> Result<(), ParseError> {
+        let span = Span::new(self.last.end, self.peek()?.span.start);
+        self.warnings.push(Warning::new(kind, span));
+        Ok(())
     }
 
     /// Takes the next token if it is `op`, returning its span.
@@ -1238,7 +1269,8 @@ fn describe(kind: &TokenKind<'_>) -> Box<str> {
     }
 }
 
-/// Reads `src` as exactly one statement.
+/// Reads `src` as exactly one statement, without its warnings: use a
+/// [`Parser`] to get them too.
 ///
 /// ```
 /// use rtm_lang::{Contexts, full_form, parse};

@@ -162,7 +162,9 @@ Mathematica, and each warning can be silenced individually.
    Mathematica reads `(a` ⏎ `b)` as `a*b`. RT-Math still parses it that way
    but warns, suggesting an explicit `*` if the product is intended. Data
    imported from Mathematica is unaffected, because `InputForm` output always
-   writes `*` explicitly.
+   writes `*` explicitly. The warning is `Syntax::newl`, the name of the same
+   warning in Mathematica's notebook front end; Mathematica's kernel (`Get`,
+   `ToExpression`) gives none *(decided 2026-12-10)*.
    *Reason: a classic silent bug in long expressions split over lines.*
 7. **Fewer reserved single-letter symbols.** Mathematica reserves `C`, `D`,
    `E`, `I`, `K`, `N` and `O`. RT-Math keeps `D` (derivative), `E` (Euler's
@@ -315,11 +317,21 @@ generators. *Decided 2026-12-09:*
 - **Errors:** parsing stops at the first error, with a span and a message.
   Incomplete input (an unclosed bracket, string or comment, or an operator
   still waiting for what follows it, as in `a +` or `f /: g`) is reported
-  as such, so the REPL can ask for another line. Warnings (deviation 6) come
-  back next to the result.
-- **Depth:** the parser is recursive with a nesting limit, beyond which it
-  returns an error; the printers use an explicit stack, so any expression the
-  evaluator builds can be printed.
+  as such, so the REPL can ask for another line. Warnings come back with the
+  statement they belong to, each with a kind, a span and a message name, so
+  that `Off[...]` can switch them off once messages exist; until then a
+  caller filters them by kind. There are two: an empty argument read as
+  `Null` (`f[a,]`, `Syntax::com`, as in Mathematica) and a product across a
+  line break (deviation 6, `Syntax::newl`). `Sin (x)`, which reads as
+  `Sin*x`, gets no warning yet: whether a symbol is a function is the
+  evaluator's to know, so it comes with the typo warnings (deviation 5)
+  *(decided 2026-12-10)*.
+- **Depth:** the parser is recursive with a nesting limit of 512 levels,
+  beyond which it returns an error; the printers use an explicit stack, so
+  any expression the evaluator builds can be printed. Mathematica's parser
+  has a limit too, and 512 reads anything it reads (509 nested parentheses
+  take 510 levels), while fitting a 2 MiB thread stack in a debug build
+  with a fifth of it to spare *(decided 2026-12-10)*.
 - **Printers:** `FullForm` and `InputForm` print the same text as
   Mathematica, except for deviation 13 and for characters beyond ASCII,
   which are written as themselves (`α`) where Mathematica writes
@@ -424,3 +436,7 @@ Mathematica prints for the flattened tree; `InputForm` writes `-a*b`, no
 stray spaces, a space before `..` after a dot, `-(--a)`, and `h[args]` for
 forms whose Mathematica text reads back as something else; an `InputForm`
 round trip gives an expression that evaluates to the same one.
+
+Amended on 2026-12-10 (diagnostics): parse warnings (`Syntax::com` for an
+empty argument, `Syntax::newl` for deviation 6) come back with each
+statement and carry message names; the nesting limit is 512.
