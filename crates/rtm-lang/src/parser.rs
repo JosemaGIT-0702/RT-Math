@@ -6,14 +6,15 @@
 
 //! The parser: tokens to expressions.
 //!
-//! A precedence (Pratt) parser driven by the operator table in `ops`. So
-//! far it reads `FullForm` (symbols, numbers, strings, `h[args]`,
-//! `{args}`), parentheses, the operators of arithmetic, comparison and
+//! A precedence (Pratt) parser driven by the operator table in `ops`. It
+//! reads `FullForm` (symbols, numbers, strings, `h[args]`, `{args}`),
+//! parentheses and every plain-text operator: arithmetic, comparison and
 //! logic, patterns (`x_h`, `x:p`, `p:d`, `p?f`, `p /; c`, `p..`, `a|b`),
 //! rules, assignments, pure functions (`#`, `&`, `|->`), `%`, the `@`,
 //! `//`, `/@`, `@@`, `@@@`, `@*`, `/*` forms, parts and spans (`e[[i]]`,
 //! `a;;b`), `;`, `::`, `'`, `~f~`, `++`, `--`, `<->`, `<<`, `>>`, `>>>`,
-//! `∈` and `∂_x` (RFC 0002, "Parser implementation").
+//! `∈` and `∂_x` (RFC 0002, "Parser implementation"). The crate
+//! documentation sums up what users see; this is the detail.
 //!
 //! Rules taken from Mathematica (checked 2026-12-09):
 //!

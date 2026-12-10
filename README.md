@@ -5,11 +5,12 @@ written in Rust, aimed first at High Energy Physics and useful across the
 sciences.
 
 > **Status: Phase 1 (in progress).** The design is settled in
-> [`docs/rfcs/`](docs/rfcs/). Two libraries are done: the numbers
+> [`docs/rfcs/`](docs/rfcs/). Three libraries are done: the numbers
 > (`rtm-num`: integers, rationals, arbitrary-precision reals and prime
-> fields) and the expression core (`rtm-core`: expressions, symbols,
-> attributes and the canonical order). The parser and printer, and the
-> REPL, come next. Nothing is usable as a program yet.
+> fields), the expression core (`rtm-core`: expressions, symbols,
+> attributes and the canonical order) and the language (`rtm-lang`: the
+> parser and the `FullForm` and `InputForm` printers). The REPL comes
+> next. Nothing is usable as a program yet.
 
 ## Goals
 
