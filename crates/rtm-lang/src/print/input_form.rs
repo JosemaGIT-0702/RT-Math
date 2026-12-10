@@ -42,7 +42,7 @@ use core::fmt;
 use rtm_core::{Expr, ExprKind, SymbolId, system};
 use rtm_num::{Integer, Number};
 
-use super::{write_string, write_symbol};
+use super::{ShortNames, write_string, write_symbol};
 use crate::context::Contexts;
 
 #[cfg(test)]
@@ -82,11 +82,12 @@ impl fmt::Display for InputForm<'_> {
         // replaced by the pieces of its layout, so nesting costs heap, not
         // stack.
         let mut stack = vec![Piece::Expr(self.expr.clone(), 0)];
+        let mut names = ShortNames::new(self.ctx);
         while let Some(piece) = stack.pop() {
             match piece {
                 Piece::Str(s) => f.write_str(s)?,
                 Piece::Text(s) => f.write_str(&s)?,
-                Piece::Symbol(id) => write_symbol(f, self.ctx, id)?,
+                Piece::Symbol(id) => write_symbol(f, &mut names, id)?,
                 Piece::Expr(expr, min) => {
                     let layout = layout(&expr);
                     let parens = layout.prec < min;

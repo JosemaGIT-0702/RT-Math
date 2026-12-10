@@ -356,6 +356,25 @@ generators. *Decided 2026-12-09:*
     `##1*a`), `Slot["a b"]` (`#"a b"`), `CompoundExpression[Null]` (`; `).
 
   `TeXForm` follows after the REPL.
+- **Performance** *(measured 2026-12-10, Apple Silicon,
+  `cargo bench -p rtm-lang`)*: a 20,000-term sum shaped like an amplitude
+  (0.99 MB in `InputForm`, 2.2 MB in `FullForm`) reads in 43 ms and 66 ms
+  and is written in 26 ms and 11 ms. Mathematica 15.0.1 on the same machine
+  and text takes 68, 127, 42 and 190 ms (`ToExpression[text, InputForm,
+  Hold]`, `ToString`). Numeric data reads at 70 MB/s (Mathematica: 4.4
+  MB/s). Building the same sum from the `Expr` API takes 6 ms, so reading
+  costs about seven times that; the rest is spread over the lexer (14 ms),
+  allocation (a quarter) and the parser itself. The benchmarks found and
+  fixed four costs *(decided 2026-12-10)*: a scan of the operator table for
+  every token (now an index); a `String` and symbol-table lookups for every
+  symbol a printer writes (now remembered for each print); resolving every
+  occurrence of a name (now once per statement, keeping the symbol's id
+  rather than its node, which rtm-core found contended under threads when
+  shared); and a copy of every real literal in `rtm-num`. The symbol table
+  keeps SipHash, whose seed resists crafted names. Left until real data
+  shows the need (Phase 4 imports): the parser's argument vectors (one
+  extra allocation per call), the `InputForm` printer's piece lists, and
+  the size of tokens.
 - **Later:** data-only mode and the Wolfram data-import conversions (see
   "Files and import") come with `Get`/`Import` and artifact loading.
 
@@ -440,3 +459,7 @@ round trip gives an expression that evaluates to the same one.
 Amended on 2026-12-10 (diagnostics): parse warnings (`Syntax::com` for an
 empty argument, `Syntax::newl` for deviation 6) come back with each
 statement and carry message names; the nesting limit is 512.
+
+Amended on 2026-12-10 (benchmarks): measured performance against
+Mathematica, the four costs the benchmarks found and fixed, and what is left
+for real data.

@@ -1273,3 +1273,14 @@ mod properties {
         }
     }
 }
+
+#[test]
+fn lookups_find_the_first_row() {
+    // The index gives the row a scan of the table would.
+    let key = |row: &OpInfo| (row.op, row.form, row.power, row.head);
+    for &op in Op::ALL {
+        let scan = |table: &'static [OpInfo]| table.iter().find(|row| row.op == op).map(key);
+        assert_eq!(infix(op).map(key), scan(INFIX), "{op:?}");
+        assert_eq!(prefix(op).map(key), scan(PREFIX), "{op:?}");
+    }
+}

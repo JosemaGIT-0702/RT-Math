@@ -650,6 +650,20 @@ impl<'s> Lexer<'s> {
 
     /// Consumes characters while `pred` holds.
     fn take_while(&mut self, text: &mut Text, pred: fn(char) -> bool) -> Result<(), ParseError> {
+        // Plain ASCII needs no decoding: while nothing has been unescaped,
+        // the text is a slice of the source, so skipping is enough. A
+        // non-ASCII character, or a backslash (which no `pred` accepts),
+        // goes the slow way below.
+        debug_assert!(!pred('\\'));
+        if text.owned.is_none() {
+            let bytes = self.src.as_bytes();
+            while let Some(&b) = bytes.get(self.pos)
+                && b.is_ascii()
+                && pred(char::from(b))
+            {
+                self.pos += 1;
+            }
+        }
         while let Some(ch) = self.peek()?
             && pred(ch.c)
         {

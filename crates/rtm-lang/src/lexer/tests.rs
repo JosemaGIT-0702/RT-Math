@@ -212,6 +212,18 @@ fn numbers_split_over_lines() {
     // Mathematica writes long numbers with line continuations.
     assert_eq!(kinds("123\\\n456"), [num("123456")]);
     assert_eq!(kinds("1.5\\\n`30"), [num("1.5`30")]);
+    assert_eq!(kinds("12.3\\\n45*^\\\n6"), [num("12.345*^6")]);
+}
+
+#[test]
+fn names_split_or_escaped_mid_way() {
+    // Plain ASCII is read byte by byte; anything else from where it starts.
+    assert_eq!(kinds("ab\\\ncd e"), [sym("abcd"), sym("e")]);
+    assert_eq!(kinds("ab\\\r\ncd"), [sym("abcd")]);
+    assert_eq!(kinds("aéb c"), [sym("aéb"), sym("c")]);
+    assert_eq!(kinds(r"a\[Beta]c\[Gamma]"), [sym("aβcγ")]);
+    assert_eq!(kinds(r"a1\:03b2x"), [sym("a1βx")]);
+    assert_eq!(kinds("x1y2$z`w3"), [sym("x1y2$z`w3")]);
 }
 
 #[test]

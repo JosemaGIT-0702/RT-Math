@@ -372,6 +372,7 @@ version = "0.0.0"
 name = "rtm-lang"
 version = "0.0.0"
 dependencies = [
+ "divan",
  "proptest",
  "rtm-core",
  "rtm-num",

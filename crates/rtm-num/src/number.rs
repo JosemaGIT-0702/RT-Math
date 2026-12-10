@@ -505,7 +505,10 @@ impl FromStr for Number {
             Some(rest) => (true, rest),
             None => (false, s.strip_prefix('+').unwrap_or(s)),
         };
-        let (radix, body) = match rest.split_once("^^") {
+        // Byte searches: `split_once` with a two-character pattern builds a
+        // substring searcher, which costs more than the rest of a short
+        // literal (rtm-lang's benchmarks).
+        let (radix, body) = match split_pair(rest, *b"^^") {
             Some((base, body)) => {
                 ParseNumberError::check_digits(base, 10)?;
                 let radix = base.parse().unwrap_or(u32::MAX);
@@ -518,10 +521,12 @@ impl FromStr for Number {
             return Err(ParseNumberError::InvalidDigit); // as in 16^^-ff
         }
         if body.contains(['.', '`']) {
-            let sign = if negative { "-" } else { "" };
-            return Real::from_str_radix(&format!("{sign}{body}"), radix).map(Number::from);
+            if !negative {
+                return Real::from_str_radix(body, radix).map(Number::from);
+            }
+            return Real::from_str_radix(&format!("-{body}"), radix).map(Number::from);
         }
-        let (digits, exponent) = match body.split_once("*^") {
+        let (digits, exponent) = match split_pair(body, *b"*^") {
             Some((d, e)) => (d, Some(e)),
             None => (body, None),
         };
@@ -547,6 +552,13 @@ impl FromStr for Number {
             Number::from(n * power)
         })
     }
+}
+
+/// `s` split around the first occurrence of `pair`.
+fn split_pair(s: &str, pair: [u8; 2]) -> Option<(&str, &str)> {
+    let i = s.as_bytes().windows(2).position(|w| w == pair)?;
+    // Both bytes are ASCII, so `i` and `i + 2` are character boundaries.
+    Some((&s[..i], &s[i + 2..]))
 }
 
 #[cfg(test)]

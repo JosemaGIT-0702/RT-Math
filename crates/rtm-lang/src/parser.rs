@@ -64,6 +64,9 @@
 //! Inside brackets, factors on different lines read as a product, as in
 //! Mathematica, but with a warning: `(a` ⏎ `b)` is `a*b` (deviation 6).
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use rtm_core::{Expr, SymbolId, system};
 
 use crate::context::Contexts;
@@ -138,6 +141,11 @@ pub struct Parser<'s> {
     in_pattern: bool,
     /// The warnings of the statement being read.
     warnings: Vec<Warning>,
+    /// The symbols the names in the statement being read stand for. A
+    /// statement is read with one [`Contexts`], so a name means the same
+    /// symbol throughout it; looking it up here is several times cheaper
+    /// than resolving it again (see `benches/parse.rs`).
+    names: HashMap<Cow<'s, str>, SymbolId>,
     /// Set after the end of the input or an error.
     done: bool,
 }
@@ -155,6 +163,7 @@ impl<'s> Parser<'s> {
             depth: 0,
             in_pattern: false,
             warnings: Vec::new(),
+            names: HashMap::new(),
             done: false,
         }
     }
@@ -180,6 +189,7 @@ impl<'s> Parser<'s> {
             return Ok(None);
         }
         let start = first.span.start;
+        self.names.clear();
         let expr = self.expr(ctx)?;
         let next = self.peek()?;
         if next.kind != TokenKind::Eof && !next.newline_before {
@@ -1017,12 +1027,16 @@ impl<'s> Parser<'s> {
 
     /// An expression made of one token that is not an operator.
     #[inline(never)]
-    fn atom(&mut self, ctx: &Contexts, token: Token<'_>) -> Result<Expr, ParseError> {
+    fn atom(&mut self, ctx: &Contexts, token: Token<'s>) -> Result<Expr, ParseError> {
         Ok(match token.kind {
             TokenKind::Symbol(name) => {
+                if let Some(&id) = self.names.get(&name) {
+                    return Ok(Expr::symbol(id));
+                }
                 let id = ctx
                     .resolve(&name)
                     .map_err(|e| ParseError::new(ErrorKind::Symbol(e), token.span))?;
+                self.names.insert(name, id);
                 Expr::symbol(id)
             }
             TokenKind::Number(n) => Expr::number(n),

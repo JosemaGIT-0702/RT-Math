@@ -225,12 +225,31 @@ pub(crate) const INFIX: &[OpInfo] = &[
 
 /// The prefix meaning of `op`.
 pub(crate) fn prefix(op: Op) -> Option<&'static OpInfo> {
-    PREFIX.iter().find(|row| row.op == op)
+    PREFIX_ROWS[op as usize].map(|i| &PREFIX[usize::from(i)])
 }
 
 /// The postfix or infix meaning of `op`.
 pub(crate) fn infix(op: Op) -> Option<&'static OpInfo> {
-    INFIX.iter().find(|row| row.op == op)
+    INFIX_ROWS[op as usize].map(|i| &INFIX[usize::from(i)])
+}
+
+/// For each operator, its row in [`PREFIX`] or [`INFIX`]: the parser looks
+/// operators up several times per token, so a scan of the table showed in
+/// profiles.
+static PREFIX_ROWS: [Option<u8>; Op::ALL.len()] = rows(PREFIX);
+static INFIX_ROWS: [Option<u8>; Op::ALL.len()] = rows(INFIX);
+
+/// The row of each operator in `table`, the first if there are several.
+const fn rows(table: &[OpInfo]) -> [Option<u8>; Op::ALL.len()] {
+    assert!(table.len() <= u8::MAX as usize);
+    let mut rows = [None; Op::ALL.len()];
+    let mut i = table.len();
+    // Backwards, so that the first row of an operator is the one kept.
+    while i > 0 {
+        i -= 1;
+        rows[table[i].op as usize] = Some(i as u8);
+    }
+    rows
 }
 
 /// Whether `a` and `b` continue the same run of a `Flat` or `Chain`

@@ -10,6 +10,7 @@
 //! any depth print (RFC 0002, "Parser implementation").
 
 use core::fmt::{self, Write};
+use std::collections::HashMap;
 
 use rtm_core::{Expr, ExprKind, SymbolId};
 use rtm_num::Number;
@@ -66,6 +67,7 @@ impl fmt::Display for FullForm<'_> {
             opened: bool,
         }
         let mut stack: Vec<Frame<'_>> = Vec::new();
+        let mut names = ShortNames::new(self.ctx);
         let mut current = Some(self.expr);
         loop {
             if let Some(expr) = current.take() {
@@ -92,7 +94,7 @@ impl fmt::Display for FullForm<'_> {
                             }
                         }
                     }
-                    ExprKind::Symbol(id) => write_symbol(f, self.ctx, id)?,
+                    ExprKind::Symbol(id) => write_symbol(f, &mut names, id)?,
                     ExprKind::Number(n) => write_number(f, n)?,
                     ExprKind::String(s) => write_string(f, s)?,
                 }
@@ -123,9 +125,31 @@ impl fmt::Display for FullForm<'_> {
 
 /// A symbol by its short name when that reads back as the same symbol,
 /// otherwise by its full name.
-fn write_symbol(f: &mut impl Write, ctx: &Contexts, id: SymbolId) -> fmt::Result {
+/// Which symbols print by their short name, remembered for one print:
+/// [`Contexts::prints_short`] looks names up in the symbol table, and a
+/// large expression repeats a few symbols many times.
+pub(crate) struct ShortNames<'a> {
+    ctx: &'a Contexts,
+    known: HashMap<SymbolId, bool>,
+}
+
+impl<'a> ShortNames<'a> {
+    pub(crate) fn new(ctx: &'a Contexts) -> ShortNames<'a> {
+        ShortNames {
+            ctx,
+            known: HashMap::new(),
+        }
+    }
+
+    fn prints_short(&mut self, id: SymbolId) -> bool {
+        let ctx = self.ctx;
+        *self.known.entry(id).or_insert_with(|| ctx.prints_short(id))
+    }
+}
+
+fn write_symbol(f: &mut impl Write, names: &mut ShortNames<'_>, id: SymbolId) -> fmt::Result {
     let name = id.name();
-    f.write_str(if ctx.prints_short(id) {
+    f.write_str(if names.prints_short(id) {
         name.short()
     } else {
         name.as_str()

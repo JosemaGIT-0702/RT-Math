@@ -112,6 +112,24 @@ fn statements() {
 }
 
 #[test]
+fn names_resolve_in_each_statement() {
+    // A statement remembers what its names mean; the next statement, read
+    // with other contexts, resolves them again.
+    let a = Contexts::new("NamesA`", ["System`"]).unwrap();
+    let b = Contexts::new("NamesB`", ["System`"]).unwrap();
+    let id = |name: &str| Expr::symbol(SymbolId::intern(name).unwrap());
+    let mut parser = Parser::new("{x, Plus, x}\n{x, Plus}");
+    let first = parser.next_statement(&a).unwrap().unwrap().expr;
+    let (x, plus) = (id("NamesA`x"), id("System`Plus"));
+    assert_eq!(
+        first,
+        Expr::normal(system::List, [x.clone(), plus.clone(), x])
+    );
+    let second = parser.next_statement(&b).unwrap().unwrap().expr;
+    assert_eq!(second, Expr::normal(system::List, [id("NamesB`x"), plus]));
+}
+
+#[test]
 fn line_breaks_end_complete_statements() {
     // Mathematica: outside brackets, a line break ends the statement when
     // what comes before is complete; f ⏎ [a] is an error.
