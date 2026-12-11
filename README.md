@@ -9,8 +9,10 @@ sciences.
 > (`rtm-num`: integers, rationals, arbitrary-precision reals and prime
 > fields), the expression core (`rtm-core`: expressions, symbols,
 > attributes and the canonical order) and the language (`rtm-lang`: the
-> parser and the `FullForm` and `InputForm` printers). The REPL comes
-> next. Nothing is usable as a program yet.
+> parser and the `FullForm` and `InputForm` printers). So is the `rtm`
+> command, a REPL that reads statements and writes them back, but does
+> not evaluate them yet. `TeXForm` comes next, then the evaluator
+> (Phase 2).
 
 ## Goals
 
@@ -33,6 +35,21 @@ sciences.
 - **Reproducible:** a lockfile records the exact versions and hashes of the
   methods, results, packages, plugins and other artifacts behind a
   calculation, and the engine build.
+
+## Trying it
+
+With the [latest stable Rust](https://rustup.rs):
+
+```sh
+cargo run --release -p rt-math                 # the REPL
+echo 'a - 2b // FullForm' | cargo run -q -p rt-math
+cargo install --path apps/rt-math              # installs the `rtm` command
+```
+
+The REPL colors the input as you type, completes names with Tab and keeps
+a history; see the [`rt-math` crate docs](apps/rt-math/src/lib.rs) for the
+keys. It shows what each statement reads as; nothing is computed until the
+evaluator arrives in Phase 2.
 
 ## Layout
 

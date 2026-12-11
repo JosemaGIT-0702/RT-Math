@@ -5,6 +5,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `rtm`: command-line REPL and script runner.
+//!
+//! Reads the command line and picks the mode: the interactive REPL when
+//! standard input and output are both a terminal and no file is given,
+//! plain mode otherwise. Everything else lives in the `rt_math` library,
+//! whose crate docs describe the command.
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;

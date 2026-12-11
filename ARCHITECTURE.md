@@ -6,7 +6,7 @@ Arrows mean "depends on". Dependencies are added to `Cargo.toml` only once code
 actually uses them, so this diagram is the **intended** layering.
 
 ```
-rt-math         → rtm-lang, rtm-eval
+rt-math         → rtm-lang, rtm-core, rtm-eval
 rtm-eval        → rtm-core, rtm-pattern, rtm-artifacts, rtm-plugin-api
 rtm-lang        → rtm-core
 rtm-pattern     → rtm-core
@@ -32,7 +32,7 @@ rtm-numeric     → rtm-core, rtm-num, rtm-artifacts, rtm-plugin-api
 | `rtm-numeric` | `NIntegrate`, `NSolve`, ODEs, linear algebra | 3 |
 | `rtm-poly` | Multivariate polynomials, GCD, factorization, rational functions | 4 |
 | `rtm-plugin-api` | Stable interface for plugins, built-in extensions and higher-level crates: compiled method interfaces and artifact types (Phase 3), WASM component interface (Phase 5) | 3 (WASM: 5) |
-| `apps/rt-math` | REPL and script runner (installs the `rtm` command) | 1+ |
+| `apps/rt-math` | REPL (on the `reedline` line editor) and script runner; installs the `rtm` command | 1+ |
 
 Planned later crates: `rtm-registry` (remote registry client and publishing
 tools; registries are static, phase 6),
