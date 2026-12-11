@@ -4,15 +4,14 @@ An open-source engine for **analytic (symbolic) and numerical computation**,
 written in Rust, aimed first at High Energy Physics and useful across the
 sciences.
 
-> **Status: Phase 1 (in progress).** The design is settled in
+> **Status: Phase 1 done.** The design is settled in
 > [`docs/rfcs/`](docs/rfcs/). Three libraries are done: the numbers
 > (`rtm-num`: integers, rationals, arbitrary-precision reals and prime
 > fields), the expression core (`rtm-core`: expressions, symbols,
 > attributes and the canonical order) and the language (`rtm-lang`: the
-> parser and the `FullForm` and `InputForm` printers). So is the `rtm`
-> command, a REPL that reads statements and writes them back, but does
-> not evaluate them yet. `TeXForm` comes next, then the evaluator
-> (Phase 2).
+> parser and the `FullForm`, `InputForm` and `TeXForm` printers). So is
+> the `rtm` command, a REPL that reads statements and writes them back,
+> but does not evaluate them yet. The evaluator (Phase 2) comes next.
 
 ## Goals
 
@@ -43,6 +42,7 @@ With the [latest stable Rust](https://rustup.rs):
 ```sh
 cargo run --release -p rt-math                 # the REPL
 echo 'a - 2b // FullForm' | cargo run -q -p rt-math
+echo 'x^2/y // TeXForm' | cargo run -q -p rt-math   # \frac{x^2}{y}
 cargo install --path apps/rt-math              # installs the `rtm` command
 ```
 

@@ -41,11 +41,11 @@ fn rtm(args: &[&str], stdin: &str) -> Run {
 fn one_line_per_statement() {
     let run = rtm(
         &[],
-        "a - 2b\nf[x_] := x^2 + 1\n(a + b) + c // FullForm\nx = 5;\n",
+        "a - 2b\nf[x_] := x^2 + 1\n(a + b) + c // FullForm\nx^2/y // TeXForm\nx = 5;\n",
     );
     assert_eq!(
         run.out,
-        "a - 2*b\nf[x_] := x^2 + 1\nPlus[Plus[a, b], c]\nx = 5;\n"
+        "a - 2*b\nf[x_] := x^2 + 1\nPlus[Plus[a, b], c]\n\\frac{x^2}{y}\nx = 5;\n"
     );
     assert_eq!(run.err, "");
     assert_eq!(run.code, 0);

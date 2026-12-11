@@ -25,7 +25,7 @@ rtm-numeric     → rtm-core, rtm-num, rtm-artifacts, rtm-plugin-api
 |---|---|---|
 | `rtm-num` | Big integers, rationals, finite fields, arbitrary-precision reals | 1 (ball arithmetic: 3) |
 | `rtm-core` | Expressions, symbols, canonical order | 1 |
-| `rtm-lang` | Parser, `FullForm`/`InputForm`/LaTeX printers | 1 |
+| `rtm-lang` | Parser, `FullForm`/`InputForm`/`TeXForm` (LaTeX) printers | 1 |
 | `rtm-pattern` | Pattern matching (incl. associative-commutative), rules | 2 |
 | `rtm-eval` | Evaluator, attribute handling, definitions | 2 |
 | `rtm-artifacts` | Artifacts of every type: manifests, resolution, local artifacts and patches, lockfiles | 3 |

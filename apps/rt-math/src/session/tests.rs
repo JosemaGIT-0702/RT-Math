@@ -56,7 +56,8 @@ fn outermost_form_wrapper_chooses_the_form() {
     let mut s = Session::new();
     let o = outputs(
         &mut s,
-        "(a + b) + c // FullForm\nInputForm[a/b]\nFullForm[InputForm[x^2]]",
+        "(a + b) + c // FullForm\nInputForm[a/b]\nFullForm[InputForm[x^2]]\n\
+         x^2/y // TeXForm\nTeXForm[a -> TeXForm[b]]",
     );
     let shown: Vec<_> = o.iter().map(|o| (o.wrapper, o.text.as_str())).collect();
     assert_eq!(
@@ -66,6 +67,8 @@ fn outermost_form_wrapper_chooses_the_form() {
             (Some(Form::Input), "a/b"),
             // Only the outermost wrapper is special, as in Mathematica.
             (Some(Form::Full), "InputForm[Power[x, 2]]"),
+            (Some(Form::TeX), r"\frac{x^2}{y}"),
+            (Some(Form::TeX), r"a\to\mathrm{TeXForm}[b]"),
         ]
     );
     let plain = outputs(&mut s, "a + b");

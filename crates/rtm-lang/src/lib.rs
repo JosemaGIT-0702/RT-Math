@@ -7,8 +7,8 @@
 //! Parser and printers for the RT-Math language (Wolfram-like syntax).
 //!
 //! This crate turns text into expressions and expressions back into text:
-//! it reads what a user types or a file holds, and writes `FullForm` and
-//! `InputForm`. It does not evaluate: `2/3` reads as
+//! it reads what a user types or a file holds, and writes `FullForm`,
+//! `InputForm` and `TeXForm`. It does not evaluate: `2/3` reads as
 //! `Times[2, Power[3, -1]]`, and making the rational number is the
 //! evaluator's job, as in Mathematica. The design is RFC 0002 ("Language
 //! syntax", section "Parser implementation"); expressions come from
@@ -23,7 +23,7 @@
 //! | [`Contexts`] | `$Context` and `$ContextPath`: which symbol a name such as `x` stands for |
 //! | [`ParseError`] | the first error, with its [`ErrorKind`] and span, and whether more input could complete the text |
 //! | [`Warning`], [`WarningKind`] | text that reads, but probably not as meant |
-//! | [`full_form`], [`input_form`] | printers, as [`Display`](core::fmt::Display) values |
+//! | [`full_form`], [`input_form`], [`tex_form`] | printers, as [`Display`](core::fmt::Display) values |
 //! | [`lexer`] | the tokens, for tools such as syntax highlighters |
 //!
 //! A read-evaluate-print loop reads one statement at a time, asks for
@@ -93,7 +93,7 @@
 //!
 //! # Printing
 //!
-//! Both printers write a symbol by its short name when reading that name
+//! The printers write a symbol by its short name when reading that name
 //! back with the same [`Contexts`] gives the same symbol, and by its full
 //! name otherwise. They use no recursion, so expressions of any depth
 //! print.
@@ -105,6 +105,10 @@
 //!   text back gives an expression that evaluates to the same one, but not
 //!   always the same tree: `1/3` reads back as `Times[1, Power[3, -1]]`,
 //!   `Sqrt[x]` as itself rather than `Power[x, 1/2]`, `%` as `Out[]`.
+//! - **`TeXForm`** writes LaTeX math for pasting into a paper, in the
+//!   notation of Mathematica's `TeXForm`: `\frac{a+b}{c d}`, `\sqrt[3]{x}`,
+//!   `f(x)`, `\{a,b\}`, `\pi`, `a\to b`, `\text{x$\_$}`. The text is not
+//!   read back: it needs `amsmath`, and `amssymb` for a few letters.
 //!
 //! # Differences from Mathematica
 //!
@@ -145,8 +149,25 @@
 //!   (Mathematica: `---a`) and `SlotSequence["a"]` (Mathematica: `##a`,
 //!   which reads as `##1*a`).
 //!
+//! In `TeXForm` (RFC 0002, `TeXForm`), the same notation, so the text
+//! typesets as Mathematica's does, with these differences:
+//!
+//! - No spaces TeX ignores: `\pi r^2` (Mathematica: `\pi  r^2`). Nested
+//!   `Flat` heads print flat, as above.
+//! - Multi-letter names are `\mathit{xy}`, and ``System` `` names upright,
+//!   `\mathrm{Hold}[x]` (Mathematica: `\text{xy}`, `\text{Hold}[x]`).
+//! - Reals keep every digit (Mathematica: six for machine reals).
+//! - Text that does not typeset, or typesets as something else, is
+//!   replaced: `x\mapsto x^2` and `a\leftrightarrow b` (Mathematica:
+//!   `\unicode{...}`, which only MathJax reads), `2\ 3.5` (Mathematica:
+//!   `2 3.5`, which reads 23.5), `\left(1.5\times 10^{20}\right)^2`
+//!   (Mathematica: a double superscript).
+//! - Where Mathematica's text is unclear, it is clearer: `(a\&) b`
+//!   (Mathematica: `a\& b`), `-\frac{a}{3}` for `a (-1/3)` (Mathematica:
+//!   `\frac{1}{3} a (-1)`).
+//!
 //! ```
-//! use rtm_lang::{Contexts, full_form, input_form, parse};
+//! use rtm_lang::{Contexts, full_form, input_form, parse, tex_form};
 //!
 //! let ctx = Contexts::default();
 //! let full = |text| full_form(&parse(text, &ctx).unwrap(), &ctx).to_string();
@@ -158,13 +179,21 @@
 //! assert_eq!(input("(a + b) + c"), "a + b + c");
 //! assert_eq!(input("-(a b)"), "-a*b");
 //! assert_eq!(input("#1 + 1 &"), "#1 + 1 &");
+//!
+//! let tex = |text| tex_form(&parse(text, &ctx).unwrap(), &ctx).to_string();
+//! assert_eq!(tex("(a + b)/(c d)"), r"\frac{a+b}{c d}");
+//! assert_eq!(tex("f[x_] := Sqrt[x]/mu^2"), r"f(\text{x$\_$})\text{:=}\frac{\sqrt{x}}{\mu^2}");
 //! ```
 //!
 //! # Not yet
 //!
 //! - Associations (`<|a -> 1|>`) and box syntax (`\(...\)`).
 //! - More Unicode operators (`≤`, `≥`, `≠`, …) and named characters.
-//! - `TeXForm`: after the REPL.
+//! - Function notations in `TeXForm` (`\sin(x)`, `J_n(x)`,
+//!   `\frac{\partial f}{\partial x}`): each crate that defines a function
+//!   will register its notation with it, so a plugin's functions print as
+//!   well as built-in ones. Until then `Sin[x]` is `\mathit{Sin}(x)` and
+//!   `D[f, x]` is `\mathrm{D}[f,x]`.
 //! - A warning for `Sin (x)`, which reads as `Sin*x`: with the evaluator's
 //!   typo warnings (deviation 5), since whether a symbol is a function is
 //!   the evaluator's to know.

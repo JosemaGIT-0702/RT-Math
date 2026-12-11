@@ -1,9 +1,10 @@
 # Contributing to RT-Math
 
-Thanks for your interest! RT-Math is in **Phase 1**: the design is settled
-in the RFCs in [`docs/rfcs/`](docs/rfcs/), and the number library `rtm-num`,
-the expression core `rtm-core`, the parser and printers in `rtm-lang` and the
-`rtm` REPL (`apps/rt-math`) are done; `TeXForm` comes next. The most valuable
+Thanks for your interest! RT-Math has finished **Phase 1**: the design is
+settled in the RFCs in [`docs/rfcs/`](docs/rfcs/), and the number library
+`rtm-num`, the expression core `rtm-core`, the parser and printers (including
+`TeXForm`) in `rtm-lang` and the `rtm` REPL (`apps/rt-math`) are done; the
+evaluator (Phase 2) comes next. The most valuable
 contributions right now are comments on the RFCs and reviews of `rtm-num`,
 `rtm-core`, `rtm-lang` and the REPL.
 

@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use rtm_core::{Expr, system};
-use rtm_lang::{Contexts, Parser, Span, full_form, input_form};
+use rtm_lang::{Contexts, Parser, Span, full_form, input_form, tex_form};
 
 use crate::diagnostic::Diagnostic;
 
@@ -29,6 +29,8 @@ pub enum Form {
     Input,
     /// `FullForm`: every expression as `head[args]`.
     Full,
+    /// `TeXForm`: LaTeX math, for pasting into a paper.
+    TeX,
 }
 
 impl Form {
@@ -37,6 +39,7 @@ impl Form {
         match self {
             Form::Input => "InputForm",
             Form::Full => "FullForm",
+            Form::TeX => "TeXForm",
         }
     }
 }
@@ -61,8 +64,8 @@ pub struct Output {
     pub number: u64,
     /// The text to show.
     pub text: String,
-    /// The form asked for with a top-level `FullForm[e]` or `e // InputForm`,
-    /// if any; without one the text is in `InputForm`.
+    /// The form asked for with a top-level `FullForm[e]`, `e // InputForm`
+    /// or `TeXForm[e]`, if any; without one the text is in `InputForm`.
     pub wrapper: Option<Form>,
     /// What the statement says that it probably does not mean.
     pub warnings: Vec<Diagnostic>,
@@ -176,6 +179,7 @@ impl Iterator for Statements<'_, '_> {
         let (wrapper, expr) = unwrap_form(&parsed.expr);
         let text = match wrapper {
             Some(Form::Full) => full_form(expr, &session.contexts).to_string(),
+            Some(Form::TeX) => tex_form(expr, &session.contexts).to_string(),
             Some(Form::Input) | None => input_form(expr, &session.contexts).to_string(),
         };
         let number = session.line;
@@ -195,13 +199,14 @@ impl Iterator for Statements<'_, '_> {
     }
 }
 
-/// Splits off an outermost `FullForm[e]` or `InputForm[e]`, which says
-/// how to write `e`, as in Mathematica. Only the outermost one: in
-/// `FullForm[InputForm[e]]` the inner one is part of what is written.
+/// Splits off an outermost `FullForm[e]`, `InputForm[e]` or `TeXForm[e]`,
+/// which says how to write `e`, as in Mathematica. Only the outermost one:
+/// in `FullForm[InputForm[e]]` the inner one is part of what is written.
 fn unwrap_form(expr: &Expr) -> (Option<Form>, &Expr) {
     let form = match expr.head().and_then(Expr::as_symbol) {
         Some(system::FullForm) => Form::Full,
         Some(system::InputForm) => Form::Input,
+        Some(system::TeXForm) => Form::TeX,
         _ => return (None, expr),
     };
     match expr.args() {

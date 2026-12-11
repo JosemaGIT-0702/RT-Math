@@ -70,7 +70,7 @@ system_symbols! {
     RightComposition, Part, Span, All, Out, MessageName, Get, Put, PutAppend,
 
     // Output forms and the session (the REPL recognizes these).
-    FullForm, InputForm, Quit, Exit,
+    FullForm, InputForm, TeXForm, Quit, Exit,
 
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,

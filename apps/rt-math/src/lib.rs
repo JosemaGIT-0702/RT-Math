@@ -7,8 +7,8 @@
 //! The `rtm` command: REPL and script runner for RT-Math.
 //!
 //! In Phase 1 nothing is evaluated yet: `rtm` reads each statement and
-//! writes it back, in `InputForm`, or in `FullForm` when the statement asks
-//! for it. That is the Phase 1 milestone: input parses, builds and prints
+//! writes it back, in `InputForm`, or in `FullForm` or `TeXForm` when the
+//! statement asks for it. That is the Phase 1 milestone: input parses, builds and prints
 //! back. Run in a terminal, `rtm` is an interactive REPL; given a file or
 //! piped input, it writes one line per statement (plain mode).
 //!
@@ -71,7 +71,10 @@
 //! -> a                                                Out[3] · 62 µs
 //! -> Plus[b, c]                             Out[4]//FullForm · 71 µs
 //!
-//! <- f[x]]                                                     In[5]
+//! <- x^2/y // TeXForm                                          In[5]
+//! -> \frac{x^2}{y}                                   TeXForm · 58 µs
+//!
+//! <- f[x]]                                                     In[6]
 //! -> Syntax::sntx: expected the end of the statement, found `]`
 //!    f[x]]
 //!        ^
@@ -134,9 +137,11 @@
 //!   one input holds several. A statement that fails to read gets none, so
 //!   retyping it fixed gets the same number.
 //! - **Forms.** A statement written `FullForm[e]` or `e // FullForm` (and
-//!   likewise `InputForm`) shows `e` in that form, as Mathematica's output
-//!   wrappers do; only the outermost one counts, and nothing is evaluated:
-//!   `(a + b) + c // FullForm` is `Plus[Plus[a, b], c]`, not flattened.
+//!   likewise `InputForm` and `TeXForm`) shows `e` in that form, as
+//!   Mathematica's output wrappers do; only the outermost one counts, and
+//!   nothing is evaluated: `(a + b) + c // FullForm` is
+//!   `Plus[Plus[a, b], c]`, not flattened, and `x^2/y // TeXForm` is
+//!   `\frac{x^2}{y}`, LaTeX to paste into a paper.
 //! - **Quitting.** `Quit`, `Exit`, `Quit[]`, `Exit[]`, and `Quit[n]` or
 //!   `Exit[n]` for `n` from 0 to 255 end the session; other arguments make
 //!   an ordinary statement, since there is no evaluator to complain.
@@ -164,7 +169,6 @@
 //!   (Phase 2), the two must share them.
 //! - A configuration file for the REPL's colors and features (the user
 //!   configuration file of RFC 0006), and later maybe a graphical one.
-//! - `TeXForm`.
 
 pub mod cli;
 pub mod complete;

@@ -60,7 +60,7 @@ Usage: rtm [OPTIONS] [FILE]
 Reads statements from FILE, or from standard input when FILE is absent or
 '-', and writes each one back in InputForm, one line per statement. Nothing
 is evaluated yet (Phase 1). Write FullForm[e] or e // FullForm to see the
-full form of e.
+full form of e, and TeXForm[e] or e // TeXForm for LaTeX.
 
 Errors and warnings go to standard error as FILE:LINE:COLUMN: ... with the
 line they point into.
