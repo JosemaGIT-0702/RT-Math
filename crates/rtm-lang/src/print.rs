@@ -85,7 +85,7 @@ impl fmt::Display for FullForm<'_> {
                             // `-1[x]` reads as `Times[-1, 1[x]]`. Mathematica
                             // writes `(-1)[x]`, but also `-1.5`[x]`, which
                             // does not read back.
-                            ExprKind::Number(n) if n.signum() < 0 && n.as_rational().is_none() => {
+                            ExprKind::Number(n) if n.is_negative() && n.as_rational().is_none() => {
                                 f.write_char('(')?;
                                 write_number(f, n)?;
                                 f.write_char(')')?;

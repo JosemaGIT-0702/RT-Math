@@ -930,7 +930,7 @@ fn norm_times(args: Vec<Expr>) -> Expr {
         if let Some(n) = f.as_number() {
             if n.as_integer().is_some() {
                 c = c.checked_mul(n).unwrap();
-            } else if n.signum() < 0 {
+            } else if n.is_negative() {
                 c = -&c;
                 reals.push(-n);
             } else {

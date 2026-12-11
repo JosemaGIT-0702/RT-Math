@@ -12,12 +12,25 @@ use super::*;
 use crate::Precision;
 use crate::test_util::{any_exact_number, any_integer, any_number, any_rational, any_real};
 
-/// RFC 0001: never a fraction with denominator 1.
+/// RFC 0001: never a fraction with denominator 1; a complex number in
+/// normal form (no exact 0 imaginary part, no machine part in a boxed one,
+/// each part canonical).
 fn is_canonical(x: &Number) -> bool {
     match &x.0 {
         Repr::Integer(_) => true,
         Repr::Rational(r) => !r.is_integer(),
-        Repr::Real(_) => true,
+        Repr::Real(_) | Repr::MachineComplex(_) => true,
+        Repr::Complex(_) => {
+            let (re, im) = (x.re(), x.im());
+            let machine = |n: &Number| n.as_real().is_some_and(Real::is_machine);
+            !(im.is_exact() && im.is_zero())
+                && !machine(&re)
+                && !machine(&im)
+                && !re.is_complex()
+                && !im.is_complex()
+                && is_canonical(&re)
+                && is_canonical(&im)
+        }
     }
 }
 
@@ -219,7 +232,7 @@ fn mixed_arithmetic_matches_mathematica() {
     assert!(num("0.").is_zero() && !num("0.").is_exact());
     assert!(num("1.`30").is_one() && num("1").is_one() && !num("1.5").is_one());
     assert_eq!(-num("1.5"), num("-1.5"));
-    assert_eq!(num("-1.5").abs(), num("1.5"));
+    assert_eq!(num("-1.5").abs(), Ok(Some(num("1.5"))));
 }
 
 #[test]
@@ -249,7 +262,7 @@ fn powers_with_reals_match_mathematica() {
 
 #[test]
 fn rounding_to_integers() {
-    let i = Integer::from;
+    let i = |n: i64| Number::from(Integer::from(n));
     for (x, floor, ceil, round) in [
         (num("2.5"), i(2), i(3), i(2)),
         (num("-2.5"), i(-3), i(-2), i(-2)),
@@ -315,7 +328,7 @@ proptest! {
             (sub(&a, &b), &ra - &rb),
             (mul(&a, &b), &ra * &rb),
             (-&a, -&ra),
-            (a.abs(), ra.abs()),
+            (a.abs().unwrap().unwrap(), ra.abs()),
         ] {
             prop_assert!(is_canonical(&got));
             prop_assert_eq!(got.rational().into_owned(), want);
@@ -368,7 +381,7 @@ proptest! {
     #[test]
     fn order_matches_rational(a in any_exact_number(), b in any_exact_number()) {
         prop_assert_eq!(a.cmp(&b), a.rational().cmp(&b.rational()));
-        prop_assert_eq!(a.signum(), a.cmp(&Number::ZERO) as i32);
+        prop_assert_eq!(a.signum(), Some(a.cmp(&Number::ZERO) as i32));
     }
 
     /// RFC 0001's order across all types: by exact value, then exact,
@@ -380,7 +393,7 @@ proptest! {
         let want = value(&a).cmp(&value(&b)).then(rank(&a).cmp(&rank(&b)));
         prop_assert_eq!(a.cmp(&b), want);
         prop_assert_eq!(a.cmp(&b).is_eq(), a == b);
-        prop_assert_eq!(a.signum(), value(&a).signum());
+        prop_assert_eq!(a.signum(), Some(value(&a).signum()));
     }
 
     /// Arithmetic with a real operand is the real arithmetic.

@@ -18,7 +18,8 @@ use crate::rational::Rational;
 use crate::real::{self, Op, Real};
 
 /// A number of any type, as stored in an expression: an [`Integer`], a
-/// [`Rational`] or a [`Real`].
+/// [`Rational`], a [`Real`] or a complex number whose parts are any of
+/// these (RFC 0001, "Complex numbers").
 ///
 /// Arithmetic works across types. Exact results always take the simplest
 /// type that holds them: `1/2 + 1/2` is the `Integer` 1, never the fraction
@@ -26,12 +27,21 @@ use crate::real::{self, Op, Real};
 /// rational with denominator 1. An operation with a real gives a real (see
 /// [`checked_add`](Self::checked_add)). The variants are private so the rule
 /// cannot be bypassed; read a value with [`as_integer`](Self::as_integer),
-/// [`as_rational`](Self::as_rational) and [`as_real`](Self::as_real).
+/// [`as_rational`](Self::as_rational), [`as_real`](Self::as_real), and
+/// [`re`](Self::re) and [`im`](Self::im) for complex numbers.
+///
+/// Complex numbers follow Mathematica's normal form: an exact 0 imaginary
+/// part gives a real number (`(1 + 2 I) + (1 - 2 I)` is the integer 2); a
+/// machine part makes both parts machine reals; otherwise each part keeps
+/// its own type (`1 + 2.`30 I` keeps the exact 1). See
+/// [`complex`](Self::complex).
 ///
 /// Each value therefore has one representation, so the derived `==` and
 /// `Hash` compare structure: `1`, `1.` and ``1.`30`` are three different
 /// numbers. [`Ord`] is RFC 0001's order: by value, and for equal values
-/// exact numbers first, then machine reals, then big reals by precision.
+/// exact numbers first, then machine reals, then big reals by precision;
+/// complex numbers by real part, then imaginary part, a real number having
+/// an exact 0 imaginary part.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Number(Repr);
 
@@ -41,7 +51,15 @@ enum Repr {
     /// Only fractions whose denominator is greater than 1.
     Rational(Rational),
     Real(Real),
+    /// A complex number with two machine parts, stored inline.
+    MachineComplex(complex::MachineParts),
+    /// Any other complex number: exact or big-real parts, the imaginary
+    /// part never an exact 0.
+    Complex(Box<complex::Parts>),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<Number>() == 32);
 
 impl Number {
     /// 0
@@ -75,12 +93,75 @@ impl Number {
         }
     }
 
-    /// Is this an exact number (an integer or a fraction)?
+    /// The complex number `re + im I`, as `Complex[re, im]` in
+    /// Mathematica, in normal form (see the type documentation):
+    /// `Complex[1, 0]` is the integer 1, `Complex[1, 2.]` is
+    /// `1. + 2. I`. The parts may themselves be complex, as in Mathematica,
+    /// where `Complex[1, I]` is `1 + I I == 0`.
+    ///
+    /// # Errors
+    ///
+    /// Only for complex parts, whose combination is arithmetic: as for
+    /// [`checked_add`](Self::checked_add).
+    pub fn complex(re: Number, im: Number) -> Result<Number, NumError> {
+        if !re.is_complex() && !im.is_complex() {
+            return Ok(complex::from_parts(re, im));
+        }
+        // re + im I = (Re re - Im im) + (Im re + Re im) I.
+        let (rr, ri) = complex::parts(&re);
+        let (ir, ii) = complex::parts(&im);
+        Ok(complex::from_parts(
+            rr.checked_sub(&ii)?,
+            ri.checked_add(&ir)?,
+        ))
+    }
+
+    /// The imaginary unit `I`.
+    pub fn i() -> Number {
+        complex::from_parts(Number::ZERO, Number::ONE)
+    }
+
+    /// Is this a complex number (with an imaginary part that is not an
+    /// exact 0)?
+    pub fn is_complex(&self) -> bool {
+        matches!(self.0, Repr::MachineComplex(_) | Repr::Complex(_))
+    }
+
+    /// The real part, like `Re`: the number itself for a real number.
+    pub fn re(&self) -> Number {
+        complex::parts(self).0.into_owned()
+    }
+
+    /// The imaginary part, like `Im`: an exact 0 for a real number
+    /// (`Im[1.5] == 0`, as in Mathematica).
+    pub fn im(&self) -> Number {
+        complex::parts(self).1.into_owned()
+    }
+
+    /// The complex conjugate, like `Conjugate`: the number itself for a
+    /// real number.
+    pub fn conjugate(&self) -> Number {
+        if !self.is_complex() {
+            return self.clone();
+        }
+        let (re, im) = complex::parts(self);
+        complex::from_parts(re.into_owned(), -&*im)
+    }
+
+    /// Is this an exact number (an integer, a fraction, or a complex number
+    /// with exact parts)?
     ///
     /// Identities need it: in Mathematica `x + 0` is `x`, but `x + 0.` and
     /// `1. x` stay as they are. Test `n.is_exact() && n.is_zero()`.
     pub fn is_exact(&self) -> bool {
-        !matches!(self.0, Repr::Real(_))
+        match &self.0 {
+            Repr::Integer(_) | Repr::Rational(_) => true,
+            Repr::Real(_) | Repr::MachineComplex(_) => false,
+            Repr::Complex(_) => {
+                let (re, im) = complex::parts(self);
+                re.is_exact() && im.is_exact()
+            }
+        }
     }
 
     /// The exact value as a fraction, borrowed when it already is one.
@@ -88,7 +169,7 @@ impl Number {
         match &self.0 {
             Repr::Integer(n) => Some(Cow::Owned(Rational::from(n.clone()))),
             Repr::Rational(r) => Some(Cow::Borrowed(r)),
-            Repr::Real(_) => None,
+            Repr::Real(_) | Repr::MachineComplex(_) | Repr::Complex(_) => None,
         }
     }
 
@@ -97,19 +178,29 @@ impl Number {
         self.exact().expect("an exact number")
     }
 
-    /// Is the value 0? True for `0`, `0.` and ``0.`30``; see
-    /// [`is_exact`](Self::is_exact).
+    /// Is the value 0? True for `0`, `0.`, ``0.`30`` and `0. + 0. I`;
+    /// see [`is_exact`](Self::is_exact).
     pub fn is_zero(&self) -> bool {
-        self.signum() == 0
+        match self.signum() {
+            Some(s) => s == 0,
+            None => {
+                let (re, im) = complex::parts(self);
+                re.is_zero() && im.is_zero()
+            }
+        }
     }
 
-    /// Is the value 1? True for `1`, `1.` and ``1.`30``; see
+    /// Is the value 1? True for `1`, `1.`, ``1.`30`` and `1. + 0. I`; see
     /// [`is_exact`](Self::is_exact).
     pub fn is_one(&self) -> bool {
         match &self.0 {
             Repr::Integer(n) => n.is_one(),
             Repr::Rational(_) => false,
             Repr::Real(x) => real::cmp_exact(x, &Rational::from(Integer::ONE)).is_eq(),
+            Repr::MachineComplex(_) | Repr::Complex(_) => {
+                let (re, im) = complex::parts(self);
+                re.is_one() && im.is_zero()
+            }
         }
     }
 
@@ -118,70 +209,92 @@ impl Number {
         matches!(&self.0, Repr::Integer(n) if n.to_i64() == Some(-1))
     }
 
-    /// Is this less than 0?
+    /// Is this a real number less than 0? A complex number is neither
+    /// negative nor positive, as in Mathematica (`Negative[-1 + 0. I]` is
+    /// `False`).
     pub fn is_negative(&self) -> bool {
-        self.signum() < 0
+        self.signum() == Some(-1)
     }
 
-    /// Is this greater than 0?
+    /// Is this a real number greater than 0? See
+    /// [`is_negative`](Self::is_negative).
     pub fn is_positive(&self) -> bool {
-        self.signum() > 0
+        self.signum() == Some(1)
     }
 
-    /// -1, 0 or 1, according to the sign.
-    pub fn signum(&self) -> i32 {
+    /// -1, 0 or 1, according to the sign of a real number; `None` for a
+    /// complex number, whose sign `z/|z|` is none of these.
+    pub fn signum(&self) -> Option<i32> {
         match &self.0 {
-            Repr::Integer(n) => n.signum(),
-            Repr::Rational(r) => r.signum(),
-            Repr::Real(x) => x.signum(),
+            Repr::Integer(n) => Some(n.signum()),
+            Repr::Rational(r) => Some(r.signum()),
+            Repr::Real(x) => Some(x.signum()),
+            Repr::MachineComplex(_) | Repr::Complex(_) => None,
         }
     }
 
-    /// The absolute value.
-    pub fn abs(&self) -> Number {
-        match &self.0 {
+    /// The absolute value, like `Abs`.
+    ///
+    /// For a complex number with exact parts it is exact when it is
+    /// rational (`|3 + 4 I| == 5`) and `Ok(None)` when it is not
+    /// (`|1 + I|` is `Sqrt[2]`, which the evaluator keeps symbolic); with
+    /// inexact parts it is a real, correctly rounded like every other
+    /// operation. A real number's absolute value always exists.
+    ///
+    /// # Errors
+    ///
+    /// For complex numbers only: as for [`checked_add`](Self::checked_add).
+    pub fn abs(&self) -> Result<Option<Number>, NumError> {
+        Ok(Some(match &self.0 {
             Repr::Integer(n) => Number::from(n.abs()),
             Repr::Rational(r) => Number(Repr::Rational(r.abs())),
             Repr::Real(x) => Number::from(x.abs()),
-        }
+            Repr::MachineComplex(_) | Repr::Complex(_) => return complex::abs(self),
+        }))
     }
 
-    /// The greatest integer `<= self`, like `Floor`.
+    /// The greatest integer `<= self`, like `Floor`. For a complex number,
+    /// the floor of each part: `Floor[1.5 + 2.5 I] == 1 + 2 I`.
     ///
     /// # Errors
     ///
     /// None for exact numbers; see [`Real::floor`].
-    pub fn floor(&self) -> Result<Integer, NumError> {
+    pub fn floor(&self) -> Result<Number, NumError> {
         match &self.0 {
-            Repr::Integer(n) => Ok(n.clone()),
-            Repr::Rational(r) => Ok(r.floor()),
-            Repr::Real(x) => x.floor(),
+            Repr::Integer(_) => Ok(self.clone()),
+            Repr::Rational(r) => Ok(Number::from(r.floor())),
+            Repr::Real(x) => x.floor().map(Number::from),
+            Repr::MachineComplex(_) | Repr::Complex(_) => complex::to_gaussian(self, Number::floor),
         }
     }
 
-    /// The least integer `>= self`, like `Ceiling`.
+    /// The least integer `>= self`, like `Ceiling`; for a complex number,
+    /// of each part. See [`floor`](Self::floor).
     ///
     /// # Errors
     ///
     /// None for exact numbers; see [`Real::ceil`].
-    pub fn ceil(&self) -> Result<Integer, NumError> {
+    pub fn ceil(&self) -> Result<Number, NumError> {
         match &self.0 {
-            Repr::Integer(n) => Ok(n.clone()),
-            Repr::Rational(r) => Ok(r.ceil()),
-            Repr::Real(x) => x.ceil(),
+            Repr::Integer(_) => Ok(self.clone()),
+            Repr::Rational(r) => Ok(Number::from(r.ceil())),
+            Repr::Real(x) => x.ceil().map(Number::from),
+            Repr::MachineComplex(_) | Repr::Complex(_) => complex::to_gaussian(self, Number::ceil),
         }
     }
 
-    /// The nearest integer, ties to even, like `Round`.
+    /// The nearest integer, ties to even, like `Round`; for a complex
+    /// number, of each part (`Round[2.5 + 3.5 I] == 2 + 4 I`).
     ///
     /// # Errors
     ///
     /// None for exact numbers; see [`Real::round`].
-    pub fn round(&self) -> Result<Integer, NumError> {
+    pub fn round(&self) -> Result<Number, NumError> {
         match &self.0 {
-            Repr::Integer(n) => Ok(n.clone()),
-            Repr::Rational(r) => Ok(r.round()),
-            Repr::Real(x) => x.round(),
+            Repr::Integer(_) => Ok(self.clone()),
+            Repr::Rational(r) => Ok(Number::from(r.round())),
+            Repr::Real(x) => x.round().map(Number::from),
+            Repr::MachineComplex(_) | Repr::Complex(_) => complex::to_gaussian(self, Number::round),
         }
     }
 
@@ -193,6 +306,15 @@ impl Number {
     /// (`1.5 + 1/3 == 1.8333333333333333`); a big real gives the exact
     /// result correctly rounded at its own precision, since an exact number
     /// has no error.
+    ///
+    /// Complex numbers add part by part with the same rules:
+    /// `(1 + 2 I) + 1.`30` is `2.`30 + 2 I`, its imaginary part still
+    /// exact. Products and quotients follow the same idea: a machine part
+    /// makes every part a machine real and the standard formulas run on
+    /// `f64`s; otherwise each part of the result is exact if every number it
+    /// is computed from is exact, and else the exact value correctly
+    /// rounded to the lowest precision among the big reals it is computed
+    /// from.
     ///
     /// # Errors
     ///
@@ -270,12 +392,17 @@ impl Number {
     ///   all, such as `2^(2^70)`, or a big real result is beyond the range
     ///   of big reals; [`NumError::Underflow`] for the latter below it.
     pub fn pow(&self, exp: &Number) -> Result<Option<Number>, NumError> {
-        NumError::check_power(self.is_zero(), exp.signum().cmp(&0))?;
+        // Complex powers come next (Phase 2, step 2c).
+        let Some(exp_sign) = exp.signum().filter(|_| !self.is_complex()) else {
+            return Ok(None);
+        };
+        NumError::check_power(self.is_zero(), exp_sign.cmp(&0))?;
         match (&self.0, &exp.0) {
             (_, Repr::Real(_)) => Ok(None),
             (Repr::Real(x), _) => Ok(x.pow(&exp.rational())?.map(Number::from)),
             (_, Repr::Integer(e)) => self.pow_integer(e).map(Some),
             (_, Repr::Rational(e)) => self.pow_fraction(e),
+            (_, Repr::MachineComplex(_) | Repr::Complex(_)) => unreachable!("handled above"),
         }
     }
 
@@ -304,7 +431,9 @@ impl Number {
         Ok(match base.0 {
             Repr::Integer(b) => Number::from(b.pow(n)?),
             Repr::Rational(b) => Number::from(b.pow(n)?), // b^0 == 1/1 is whole
-            Repr::Real(_) => unreachable!("exact base"),
+            Repr::Real(_) | Repr::MachineComplex(_) | Repr::Complex(_) => {
+                unreachable!("exact real base")
+            }
         })
     }
 
@@ -347,24 +476,29 @@ impl fmt::Display for Number {
             Repr::Integer(n) => fmt::Display::fmt(n, f),
             Repr::Rational(r) => fmt::Display::fmt(r, f),
             Repr::Real(x) => fmt::Display::fmt(x, f),
+            Repr::MachineComplex(_) | Repr::Complex(_) => complex::fmt(self, f),
         }
     }
 }
 
 impl fmt::Debug for Number {
-    /// The inner value's debug form: `Integer(5)`, `Rational(1/3)` or
-    /// `Real(1.5)`.
+    /// The inner value's debug form: `Integer(5)`, `Rational(1/3)`,
+    /// `Real(1.5)` or `Complex(Integer(1), Integer(2))`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Repr::Integer(n) => fmt::Debug::fmt(n, f),
             Repr::Rational(r) => fmt::Debug::fmt(r, f),
             Repr::Real(x) => fmt::Debug::fmt(x, f),
+            Repr::MachineComplex(_) | Repr::Complex(_) => complex::debug(self, f),
         }
     }
 }
 
 impl Ord for Number {
     fn cmp(&self, other: &Self) -> Ordering {
+        if self.is_complex() || other.is_complex() {
+            return complex::cmp(self, other);
+        }
         match (&self.0, &other.0) {
             (Repr::Integer(a), Repr::Integer(b)) => a.cmp(b),
             (Repr::Real(x), Repr::Real(y)) => x.cmp(y),
@@ -428,6 +562,9 @@ from_primitive!(
 /// use fractions (and `From<Rational>` turns a whole result back into an
 /// Integer), and anything with a real goes to the real arithmetic.
 fn arithmetic(a: &Number, b: &Number, op: Op) -> Result<Number, NumError> {
+    if a.is_complex() || b.is_complex() {
+        return complex::arithmetic(a, b, op);
+    }
     match (&a.0, &b.0) {
         (Repr::Real(x), Repr::Real(y)) => match op {
             Op::Add => x.checked_add(y),
@@ -463,6 +600,7 @@ impl Neg for &Number {
             Repr::Integer(n) => Number(Repr::Integer(-n)),
             Repr::Rational(r) => Number(Repr::Rational(-r)),
             Repr::Real(x) => Number(Repr::Real(-x)),
+            Repr::MachineComplex(_) | Repr::Complex(_) => complex::neg(self),
         }
     }
 }
@@ -560,6 +698,8 @@ fn split_pair(s: &str, pair: [u8; 2]) -> Option<(&str, &str)> {
     // Both bytes are ASCII, so `i` and `i + 2` are character boundaries.
     Some((&s[..i], &s[i + 2..]))
 }
+
+mod complex;
 
 #[cfg(test)]
 mod tests;

@@ -454,7 +454,7 @@ fn plus(args: &[Expr]) -> Option<Layout> {
 /// first factor is a negative number.
 fn negated_term(term: &Expr) -> Option<Expr> {
     if let Some(n) = term.as_number() {
-        return (n.as_rational().is_none() && n.signum() < 0).then(|| Expr::number(-n));
+        return (n.as_rational().is_none() && n.is_negative()).then(|| Expr::number(-n));
     }
     if !term.has_head(system::Times) {
         return None;
@@ -466,7 +466,7 @@ fn negated_term(term: &Expr) -> Option<Expr> {
 /// first is a negative number: a coefficient of -1 is dropped.
 pub(super) fn negate_product(factors: &[Expr]) -> Option<Expr> {
     let (first, rest) = factors.split_first()?;
-    let n = first.as_number().filter(|n| n.signum() < 0)?;
+    let n = first.as_number().filter(|n| n.is_negative())?;
     if rest.is_empty() {
         return None;
     }
@@ -637,7 +637,7 @@ fn denominator(f: &Expr) -> Option<Expr> {
         return None;
     };
     let negated = if let Some(n) = exponent.as_number() {
-        (n.signum() < 0).then(|| Expr::number(-n))?
+        n.is_negative().then(|| Expr::number(-n))?
     } else if exponent.has_head(system::Times) {
         negate_product(&flatten(system::Times, exponent.args()))?
     } else {
@@ -832,7 +832,7 @@ fn slot(head: SymbolId, args: &[Expr]) -> Option<Layout> {
     };
     let hashes = if head == system::Slot { "#" } else { "##" };
     let text = if let Some(n) = arg.as_number().and_then(Number::as_integer) {
-        (n.signum() >= 0).then(|| format!("{hashes}{n}"))?
+        (!n.is_negative()).then(|| format!("{hashes}{n}"))?
     } else {
         // Mathematica writes `##a`, which reads as `##1*a`.
         let name = arg

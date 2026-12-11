@@ -180,6 +180,14 @@ impl Real {
         matches!(self.0, Repr::Machine(_))
     }
 
+    /// The `f64`, if this is a machine real.
+    pub(crate) fn as_machine(&self) -> Option<f64> {
+        match self.0 {
+            Repr::Machine(x) => Some(x),
+            Repr::Big(_) => None,
+        }
+    }
+
     /// Is this 0?
     pub fn is_zero(&self) -> bool {
         self.signum() == 0
@@ -663,9 +671,11 @@ impl fmt::Debug for Real {
 mod exact;
 mod pow;
 mod scale;
+mod sums;
 mod text;
 
 pub(crate) use exact::{cmp_exact, exact_op};
+pub(crate) use sums::{Exact, hypot, ratio};
 
 #[cfg(test)]
 mod tests;

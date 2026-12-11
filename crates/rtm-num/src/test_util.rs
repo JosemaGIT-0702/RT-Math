@@ -55,6 +55,12 @@ pub(crate) fn any_number() -> impl Strategy<Value = Number> {
     prop_oneof![any_exact_number(), any_real().prop_map(Number::from)]
 }
 
+/// Complex numbers with parts of every type (some of them real numbers,
+/// when the imaginary part is an exact 0).
+pub(crate) fn any_complex() -> impl Strategy<Value = Number> {
+    (any_number(), any_number()).prop_map(|(re, im)| Number::complex(re, im).expect("real parts"))
+}
+
 /// A big-real precision of `bits` bits.
 pub(crate) fn bits(bits: u32) -> Precision {
     Precision::Bits(NonZeroU32::new(bits).expect("at least 1 bit"))
