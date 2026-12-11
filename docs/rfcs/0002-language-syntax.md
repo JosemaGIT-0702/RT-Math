@@ -355,7 +355,44 @@ generators. *Decided 2026-12-09:*
     as `h[args]`: `SlotSequence["a"]` (Mathematica: `##a`, which reads as
     `##1*a`), `Slot["a b"]` (`#"a b"`), `CompoundExpression[Null]` (`; `).
 
-  `TeXForm` follows after the REPL.
+- **`TeXForm`** *(decided 2026-12-11)* writes LaTeX math for pasting into
+  papers. It uses Mathematica's notation, so it typesets as Mathematica's
+  `TeXForm` does (`\frac{a+b}{c d}`, `x^{-2}` as `\frac{1}{x^2}`,
+  `\sqrt[3]{x}`, `f(x)`, `f\left(\frac{x}{y}\right)`, `\{a,b\}`, a list
+  of equal-length lists as a matrix, `\pi`, `e`, `i`, `\infty`, `1.5\times
+  10^{20}`, `\text{a string}`), down to its programming constructs:
+  `x_` is `\text{x$\_$}`, `a /. b -> c` is `a\text{/.}\, b\to c`, and
+  `x = 5`, `a == b` and `f[x_] := x^2` are `x=5`, `a=b` and
+  `f(\text{x$\_$})\text{:=}x^2`. The text differs from Mathematica's in
+  these ways:
+  - **Tidy text.** No spaces TeX ignores anyway: `\pi r^2`, `|x|`,
+    `\sin(x)`, where Mathematica writes `\pi  r^2`, `| x|`, `\sin (x)`; a
+    matrix on one line, without the final `\\`.
+  - **Multi-letter names in `\mathit`.** `xy` and `mu12` are `\mathit{xy}`
+    and `\mathit{mu12}`, italic like one-letter names and spaced as one
+    word, where Mathematica writes `\text{xy}`, which turns italic or bold
+    with the text around it. Names spelling a Greek letter are the letter,
+    as in Mathematica: `mu` is `\mu`, `Omega` is `\Omega`.
+    ``System` `` names, which name functions and constants rather than
+    variables, are upright: `\mathrm{Length}[x]`, `\mathrm{True}`, where
+    Mathematica writes `\text{Length}[x]`.
+  - **Function notations come from the functions.** Mathematica writes many
+    functions in their own notation (`\sin (x)`, `J_n(x)`, `\Gamma (x)`,
+    `\frac{\partial f}{\partial x}`). In RT-Math the crate that defines a
+    function registers its notation with it, through the same interface as
+    its definition (principle 1 of ARCHITECTURE.md), so a plugin's functions
+    print as well as built-in ones. `rtm-lang` knows only the notation of
+    what `rtm-core` defines: arithmetic, `Sqrt`, lists, the constants and
+    the operators. Until the evaluator defines `Sin`, `Sin[x]` reads as
+    ``Global`Sin`` and prints as `\mathit{Sin}(x)`.
+  - **Deviation 13** holds as in `InputForm`: `(a + b) + c` is `a+b+c`.
+  - **Text that LaTeX cannot typeset** is replaced: `x |-> x^2` and
+    `Function[x, x^2]` are `x\mapsto x^2`, where Mathematica writes
+    `x\unicode{f4a1}x^2`, which only MathJax reads.
+
+  Each output in the tests was checked against Mathematica's, comparing
+  the TeX tokens without the spaces TeX ignores (differences listed as
+  such), and typesets with `pdflatex`.
 - **Performance** *(measured 2026-12-10, Apple Silicon,
   `cargo bench -p rtm-lang`)*: a 20,000-term sum shaped like an amplitude
   (0.99 MB in `InputForm`, 2.2 MB in `FullForm`) reads in 43 ms and 66 ms
@@ -463,3 +500,8 @@ statement and carry message names; the nesting limit is 512.
 Amended on 2026-12-10 (benchmarks): measured performance against
 Mathematica, the four costs the benchmarks found and fixed, and what is left
 for real data.
+
+Amended on 2026-12-11 (`TeXForm`): Mathematica's notation with tidy text,
+`\mathit` for multi-letter names and `\mathrm` for ``System` `` ones,
+function notations registered by the crates that define the functions,
+deviation 13, and `\mapsto` for `Function`.
