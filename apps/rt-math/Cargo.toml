@@ -20,6 +20,11 @@ path = "src/main.rs"
 [dependencies]
 rtm-core = { path = "../../crates/rtm-core" }
 rtm-lang = { path = "../../crates/rtm-lang" }
+reedline.workspace = true
+nu-ansi-term.workspace = true
+crossterm.workspace = true
+unicode-width.workspace = true
+dirs.workspace = true
 
 [lints]
 workspace = true

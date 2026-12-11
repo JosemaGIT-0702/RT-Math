@@ -10,6 +10,7 @@
 use core::fmt;
 
 use rtm_lang::{ParseError, Span, Warning};
+use unicode_width::UnicodeWidthChar;
 
 /// An error or a warning about the text of a submission.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,9 +53,11 @@ pub struct Snippet<'s> {
     pub column: usize,
     /// That whole line, without its line break.
     pub text: &'s str,
-    /// Spaces up to the span, then a `^` under each of its characters on
-    /// this line (one for an empty span). Tabs in `text` are copied, so the
-    /// caret lines up however wide the terminal draws a tab.
+    /// Spaces up to the span, then carets under it on this line (one for
+    /// an empty span). Spaces and carets follow how wide a terminal draws
+    /// each character: two columns for `日`, none for a combining accent.
+    /// Tabs in `text` are copied, so the caret lines up however wide the
+    /// terminal draws a tab.
     pub caret: String,
 }
 
@@ -88,8 +91,6 @@ impl Diagnostic {
     /// `src` must be the text the diagnostic's span is about.
     ///
     /// A span over several lines gets carets to the end of its first line.
-    /// Characters that terminals draw two columns wide (CJK) take one
-    /// space in the caret line, so carets after them are off by one.
     pub fn snippet<'s>(&self, src: &'s str) -> Snippet<'s> {
         let start = self.span.start;
         let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
@@ -99,13 +100,16 @@ impl Diagnostic {
             .unwrap_or(&src[line_start..line_end]);
         let (line, column) = self.span.line_col(src);
 
-        let mut caret: String = src[line_start..start]
-            .chars()
-            .map(|c| if c == '\t' { '\t' } else { ' ' })
-            .collect();
+        let mut caret = String::new();
+        for c in src[line_start..start].chars() {
+            match c {
+                '\t' => caret.push('\t'),
+                c => caret.extend(std::iter::repeat_n(' ', column_width(c))),
+            }
+        }
         let end = self.span.end.min(line_start + text.len()).max(start);
-        let width = src[start..end].chars().count().max(1);
-        caret.extend(std::iter::repeat_n('^', width));
+        let width: usize = src[start..end].chars().map(column_width).sum();
+        caret.extend(std::iter::repeat_n('^', width.max(1)));
         Snippet {
             line,
             column,
@@ -113,6 +117,12 @@ impl Diagnostic {
             caret,
         }
     }
+}
+
+/// How many columns a terminal draws `c` in; control characters, which
+/// it does not draw, take none.
+fn column_width(c: char) -> usize {
+    c.width().unwrap_or(0)
 }
 
 #[cfg(test)]

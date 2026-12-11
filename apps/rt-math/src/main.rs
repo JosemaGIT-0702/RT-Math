@@ -6,11 +6,12 @@
 
 //! `rtm`: command-line REPL and script runner.
 
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use rt_math::cli::{self, Command, Input};
 use rt_math::plain::{self, Outcome};
+use rt_math::repl;
 use rt_math::session::Session;
 
 /// Bad command line, or input that could not be read or written.
@@ -38,6 +39,10 @@ fn main() -> ExitCode {
 }
 
 fn run(input: &Input) -> ExitCode {
+    // A person at a terminal gets the REPL; files and pipes, plain mode.
+    if *input == Input::Stdin && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return interactive();
+    }
     let (src, origin) = match read(input) {
         Ok(read) => read,
         Err((origin, error)) => {
@@ -60,6 +65,18 @@ fn run(input: &Input) -> ExitCode {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("rtm: cannot write the output: {error}");
+            ExitCode::from(USAGE_OR_IO)
+        }
+    }
+}
+
+fn interactive() -> ExitCode {
+    // https://no-color.org: set and not empty means no colors.
+    let colors = std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+    match repl::run(&mut Session::new(), colors) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!("rtm: terminal error: {error}");
             ExitCode::from(USAGE_OR_IO)
         }
     }

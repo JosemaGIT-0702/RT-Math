@@ -14,10 +14,14 @@
 //! |---|---|
 //! | [`session`] | numbers statements, writes them back, knows nothing of terminals |
 //! | [`diagnostic`] | errors and warnings, with the source line and a caret |
+//! | [`repl`] | the interactive REPL, in a terminal |
+//! | [`render`] | the lines the REPL prints below an input |
 //! | [`plain`] | plain mode, for a file or piped input |
 //! | [`cli`] | the command line |
 
 pub mod cli;
 pub mod diagnostic;
 pub mod plain;
+pub mod render;
+pub mod repl;
 pub mod session;

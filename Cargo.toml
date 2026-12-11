@@ -17,6 +17,11 @@ dashu-float = "0.6"	# MIT OR Apache-2.0; big-real backend of rtm-num
 proptest = "1"		# MIT OR Apache-2.0; tests only
 dashu-ratio = "0.6"	# MIT OR Apache-2.0; tests only (reference for Rational)
 divan = "0.1"		# MIT OR Apache-2.0; benchmarks only
+reedline = "0.53"	# MIT; line editor of the rtm REPL
+nu-ansi-term = "0.50"	# MIT; colors of the rtm REPL (reedline's own)
+crossterm = "0.29"	# MIT; terminal size for the rtm REPL (reedline's own)
+unicode-width = "0.2"	# MIT OR Apache-2.0; column widths for the rtm REPL's carets
+dirs = "6"		# MIT OR Apache-2.0; where the rtm REPL keeps its history
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

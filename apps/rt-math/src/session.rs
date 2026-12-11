@@ -104,13 +104,7 @@ impl Session {
     /// or comment, or an operator at the end, `a +`. Text with any other
     /// error is complete: submitting it shows the error.
     pub fn is_complete(&self, src: &str) -> bool {
-        let mut parser = Parser::new(src);
-        while let Some(result) = parser.next_statement(&self.contexts) {
-            if let Err(error) = result {
-                return !error.is_incomplete();
-            }
-        }
-        true
+        is_complete(src, &self.contexts)
     }
 
     /// Reads a submission, which may hold several statements, one at a
@@ -129,6 +123,19 @@ impl Session {
     }
 }
 
+/// Whether `src`, read with `contexts`, is complete: see
+/// [`Session::is_complete`]. For a line editor's check, which cannot borrow
+/// the session.
+pub fn is_complete(src: &str, contexts: &Contexts) -> bool {
+    let mut parser = Parser::new(src);
+    while let Some(result) = parser.next_statement(contexts) {
+        if let Err(error) = result {
+            return !error.is_incomplete();
+        }
+    }
+    true
+}
+
 /// The events of one submission, from [`Session::submit`].
 #[derive(Debug)]
 pub struct Statements<'a, 's> {
@@ -136,6 +143,15 @@ pub struct Statements<'a, 's> {
     parser: Parser<'s>,
     /// Set after a statement that quits.
     done: bool,
+}
+
+impl Statements<'_, '_> {
+    /// Whether no event is left, so that the one just taken was the last:
+    /// nothing but white space and comments follows, or reading stopped.
+    /// Known without reading the next statement.
+    pub fn at_end(&mut self) -> bool {
+        self.done || self.parser.at_end()
+    }
 }
 
 impl Iterator for Statements<'_, '_> {

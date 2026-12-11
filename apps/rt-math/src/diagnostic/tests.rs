@@ -94,6 +94,24 @@ fn span_at_the_end_of_the_input() {
 }
 
 #[test]
+fn carets_follow_column_widths() {
+    // `日本` takes four columns.
+    let src = "\"日本\" + ]";
+    assert_eq!(show(&error(src), src).2, format!("{src}\n         ^"));
+    let mut d = Diagnostic {
+        severity: Severity::Error,
+        name: ("Syntax", "sntx"),
+        message: String::new(),
+        span: Span::new(1, 7),
+    };
+    assert_eq!(show(&d, src).2, format!("{src}\n ^^^^"));
+    // `é` written as `e` and a combining accent takes one.
+    let src = "\"e\u{301}x\"";
+    d.span = Span::new(4, 5);
+    assert_eq!(show(&d, src).2, format!("{src}\n  ^"));
+}
+
+#[test]
 fn tabs_are_kept_and_characters_count_once() {
     let src = "\tαβ + ]";
     let d = error(src);

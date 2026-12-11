@@ -175,3 +175,30 @@ fn is_complete_asks_for_more_only_when_input_is_unfinished() {
         assert!(!s.is_complete(src), "{src:?}");
     }
 }
+
+#[test]
+fn at_end_tells_the_last_event() {
+    let mut s = Session::new();
+    let mut lasts = Vec::new();
+    let mut statements = s.submit("a\nb (* c *)\n");
+    assert!(!statements.at_end());
+    while statements.next().is_some() {
+        lasts.push(statements.at_end());
+    }
+    assert_eq!(lasts, [false, true]);
+
+    for (src, expected) in [
+        ("a\nf[x]]\nb", vec![false, true]),
+        ("a\nQuit[]\nb", vec![false, true]),
+        // Reading `a` looks at what follows it, so the unclosed comment is
+        // the first event.
+        ("a\n(* open", vec![true]),
+    ] {
+        let mut statements = s.submit(src);
+        let mut lasts = Vec::new();
+        while statements.next().is_some() {
+            lasts.push(statements.at_end());
+        }
+        assert_eq!(lasts, expected, "{src:?}");
+    }
+}

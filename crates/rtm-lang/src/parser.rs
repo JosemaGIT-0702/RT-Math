@@ -184,6 +184,28 @@ impl<'s> Parser<'s> {
         result
     }
 
+    /// Whether no statement is left: only white space and comments remain,
+    /// or the parser stopped after an error. Then
+    /// [`next_statement`](Parser::next_statement) returns `None`.
+    ///
+    /// It looks at the next token only, so it does not depend on the
+    /// [`Contexts`]: a REPL can ask it before evaluating the statement just
+    /// read, to show that statement's result as the last one.
+    ///
+    /// ```
+    /// use rtm_lang::{Contexts, Parser};
+    ///
+    /// let ctx = Contexts::default();
+    /// let mut parser = Parser::new("a\nb (* done *)\n");
+    /// parser.next_statement(&ctx);
+    /// assert!(!parser.at_end());
+    /// parser.next_statement(&ctx);
+    /// assert!(parser.at_end());
+    /// ```
+    pub fn at_end(&mut self) -> bool {
+        self.done || matches!(self.peek(), Ok(token) if token.kind == TokenKind::Eof)
+    }
+
     fn statement(&mut self, ctx: &Contexts) -> Result<Option<Parsed>, ParseError> {
         let first = self.peek()?;
         if first.kind == TokenKind::Eof {
