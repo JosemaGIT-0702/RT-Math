@@ -696,6 +696,1669 @@ fn deviations() {
     }
 }
 
+/// Operators: inputs, our text and Mathematica's `TeXForm` of the same
+/// unevaluated input, with `Rational[n, d]` read as a number (checked
+/// 2026-12-11): the same TeX apart from spaces TeX ignores.
+const OPERATORS: &[(&str, &str, &str)] = &[
+    (r#"Rational[1, 3]"#, r#"\frac{1}{3}"#, r#"\frac{1}{3}"#),
+    (r#"Rational[-2, 3]"#, r#"-\frac{2}{3}"#, r#"-\frac{2}{3}"#),
+    (
+        r#"f[Rational[1, 3]]"#,
+        r#"f\left(\frac{1}{3}\right)"#,
+        r#"f\left(\frac{1}{3}\right)"#,
+    ),
+    (
+        r#"List[Rational[1, 3], Rational[-2, 3]]"#,
+        r#"\left\{\frac{1}{3},-\frac{2}{3}\right\}"#,
+        r#"\left\{\frac{1}{3},-\frac{2}{3}\right\}"#,
+    ),
+    (
+        r#"List[Plus[a, b], Rule[c, d]]"#,
+        r#"\{a+b,c\to d\}"#,
+        r#"\{a+b,c\to d\}"#,
+    ),
+    (r#"Rule[a, b][x]"#, r#"(a\to b)(x)"#, r#"(a\to b)(x)"#),
+    (
+        r#"Map[f, x][y]"#,
+        r#"(f\text{/@}x)(y)"#,
+        r#"(f\text{/@}x)(y)"#,
+    ),
+    (
+        r#"Composition[f, g][x]"#,
+        r#"(f\text{@*}g)(x)"#,
+        r#"(f\text{@*}g)(x)"#,
+    ),
+    (
+        r#"Plus[a, Times[-1, Equal[b, c]]]"#,
+        r#"a-(b=c)"#,
+        r#"a-(b=c)"#,
+    ),
+    (
+        r#"Plus[a, Times[-1, Rule[b, c]]]"#,
+        r#"a-(b\to c)"#,
+        r#"a-(b\to c)"#,
+    ),
+    (r#"Plus[a, Times[-1, Dot[b, c]]]"#, r#"a-b.c"#, r#"a-b.c"#),
+    (
+        r#"Plus[Rational[1, 3], a]"#,
+        r#"\frac{1}{3}+a"#,
+        r#"\frac{1}{3}+a"#,
+    ),
+    (
+        r#"Plus[a, Rational[1, 3]]"#,
+        r#"a+\frac{1}{3}"#,
+        r#"a+\frac{1}{3}"#,
+    ),
+    (
+        r#"Plus[a, Rational[-2, 3]]"#,
+        r#"a-\frac{2}{3}"#,
+        r#"a-\frac{2}{3}"#,
+    ),
+    (
+        r#"Plus[a, Times[Rational[-2, 3], b]]"#,
+        r#"a-\frac{2 b}{3}"#,
+        r#"a-\frac{2 b}{3}"#,
+    ),
+    (
+        r#"Plus[a, Times[Rational[-1, 3], b]]"#,
+        r#"a-\frac{b}{3}"#,
+        r#"a-\frac{b}{3}"#,
+    ),
+    (
+        r#"Plus[a, Times[Rational[-2, 3], Power[x, -1]]]"#,
+        r#"a-\frac{2}{3 x}"#,
+        r#"a-\frac{2}{3 x}"#,
+    ),
+    (
+        r#"Plus[a, Times[Rational[-1, 3], Power[x, -1]]]"#,
+        r#"a-\frac{1}{3 x}"#,
+        r#"a-\frac{1}{3 x}"#,
+    ),
+    (
+        r#"Plus[Rational[1, 3], Times[-1, a]]"#,
+        r#"\frac{1}{3}-a"#,
+        r#"\frac{1}{3}-a"#,
+    ),
+    (r#"Plus[Equal[a, b], c]"#, r#"(a=b)+c"#, r#"(a=b)+c"#),
+    (
+        r#"Plus[Increment[a], b]"#,
+        r#"a\text{++}+b"#,
+        r#"a\text{++}+b"#,
+    ),
+    (
+        r#"Plus[a, PreIncrement[b]]"#,
+        r#"a+\text{++}b"#,
+        r#"a+\text{++}b"#,
+    ),
+    (r#"Plus[Get["a"], b]"#, r#"<<\text{a}+b"#, r#"<<\text{a}+b"#),
+    (
+        r#"Times[-1, PreIncrement[a]]"#,
+        r#"-\text{++}a"#,
+        r#"-\text{++}a"#,
+    ),
+    (
+        r#"Times[-1, Decrement[a]]"#,
+        r#"-a\text{--}"#,
+        r#"-a\text{--}"#,
+    ),
+    (
+        r#"Plus[a, Times[-1, PreDecrement[b]]]"#,
+        r#"a-\text{--}b"#,
+        r#"a-\text{--}b"#,
+    ),
+    (
+        r#"Times[-1, PreDecrement[a], b]"#,
+        r#"-\text{--}a b"#,
+        r#"-\text{--}a b"#,
+    ),
+    (
+        r#"PreDecrement[Times[-1, a]]"#,
+        r#"\text{--}(-a)"#,
+        r#"\text{--}(-a)"#,
+    ),
+    (
+        r#"Times[a, PreDecrement[b]]"#,
+        r#"a (\text{--}b)"#,
+        r#"a (\text{--}b)"#,
+    ),
+    (r#"Times[-1, Rule[a, b]]"#, r#"-(a\to b)"#, r#"-(a\to b)"#),
+    (r#"Times[-1, Factorial[a]]"#, r#"-a!"#, r#"-a!"#),
+    (r#"Times[-1, Dot[a, b]]"#, r#"-a.b"#, r#"-a.b"#),
+    (r#"Times[-1, Equal[a, b]]"#, r#"-(a=b)"#, r#"-(a=b)"#),
+    (
+        r#"Times[-1, Power[x, Rational[1, 2]]]"#,
+        r#"-\sqrt{x}"#,
+        r#"-\sqrt{x}"#,
+    ),
+    (
+        r#"Times[-1, Rational[1, 3]]"#,
+        r#"-\frac{1}{3}"#,
+        r#"-\frac{1}{3}"#,
+    ),
+    (r#"Times[Factorial[a], b]"#, r#"a! b"#, r#"a! b"#),
+    (r#"Times[Dot[a, b], c]"#, r#"a.b c"#, r#"a.b c"#),
+    (r#"Times[a, Dot[b, c]]"#, r#"a b.c"#, r#"a b.c"#),
+    (
+        r#"Times[Decrement[a], b]"#,
+        r#"a\text{--} b"#,
+        r#"a\text{--} b"#,
+    ),
+    (
+        r#"Times[Get["a"], b]"#,
+        r#"<<\text{a} b"#,
+        r#"<<\text{a} b"#,
+    ),
+    (
+        r#"Times[a, Power[x, Rational[-1, 2]]]"#,
+        r#"\frac{a}{\sqrt{x}}"#,
+        r#"\frac{a}{\sqrt{x}}"#,
+    ),
+    (
+        r#"Times[a, Power[x, Rational[-1, 3]]]"#,
+        r#"\frac{a}{\sqrt[3]{x}}"#,
+        r#"\frac{a}{\sqrt[3]{x}}"#,
+    ),
+    (
+        r#"Times[2, Power[x, Rational[1, 2]]]"#,
+        r#"2 \sqrt{x}"#,
+        r#"2 \sqrt{x}"#,
+    ),
+    (
+        r#"Times[2, Power[x, Rational[1, 3]]]"#,
+        r#"2 \sqrt[3]{x}"#,
+        r#"2 \sqrt[3]{x}"#,
+    ),
+    (
+        r#"Times[Rational[1, 3], a]"#,
+        r#"\frac{a}{3}"#,
+        r#"\frac{a}{3}"#,
+    ),
+    (
+        r#"Times[Rational[2, 3], a]"#,
+        r#"\frac{2 a}{3}"#,
+        r#"\frac{2 a}{3}"#,
+    ),
+    (
+        r#"Times[Rational[-2, 3], a]"#,
+        r#"-\frac{2 a}{3}"#,
+        r#"-\frac{2 a}{3}"#,
+    ),
+    (
+        r#"Times[Rational[-3, 2], a]"#,
+        r#"-\frac{3 a}{2}"#,
+        r#"-\frac{3 a}{2}"#,
+    ),
+    (
+        r#"Times[a, Rational[2, 3]]"#,
+        r#"\frac{a 2}{3}"#,
+        r#"\frac{a 2}{3}"#,
+    ),
+    (
+        r#"Times[Rational[-2, 3], a, b]"#,
+        r#"-\frac{2 a b}{3}"#,
+        r#"-\frac{2 a b}{3}"#,
+    ),
+    (
+        r#"Times[Rational[1, 3], a, b]"#,
+        r#"\frac{a b}{3}"#,
+        r#"\frac{a b}{3}"#,
+    ),
+    (
+        r#"Times[Rational[1, 3], Plus[a, b]]"#,
+        r#"\frac{a+b}{3}"#,
+        r#"\frac{a+b}{3}"#,
+    ),
+    (
+        r#"Times[Rational[2, 3], Power[x, -1]]"#,
+        r#"\frac{2}{3 x}"#,
+        r#"\frac{2}{3 x}"#,
+    ),
+    (
+        r#"Times[Rational[1, 3], Power[x, -1]]"#,
+        r#"\frac{1}{3 x}"#,
+        r#"\frac{1}{3 x}"#,
+    ),
+    (
+        r#"Times[Rational[-2, 3], Power[x, -1]]"#,
+        r#"-\frac{2}{3 x}"#,
+        r#"-\frac{2}{3 x}"#,
+    ),
+    (
+        r#"Times[Rational[-2, 3], a, Power[x, -1]]"#,
+        r#"-\frac{2 a}{3 x}"#,
+        r#"-\frac{2 a}{3 x}"#,
+    ),
+    (
+        r#"Times[Power[x, -1], Rational[-1, 3]]"#,
+        r#"-\frac{1}{x 3}"#,
+        r#"-\frac{1}{x 3}"#,
+    ),
+    (
+        r#"Times[2, Rational[1, 3]]"#,
+        r#"\frac{2}{3}"#,
+        r#"\frac{2}{3}"#,
+    ),
+    (
+        r#"Times[Rational[-1, 3], a]"#,
+        r#"-\frac{a}{3}"#,
+        r#"-\frac{a}{3}"#,
+    ),
+    (
+        r#"Times[Rational[-1, 2], a]"#,
+        r#"-\frac{a}{2}"#,
+        r#"-\frac{a}{2}"#,
+    ),
+    (
+        r#"Times[Rational[-1, 3], a, b]"#,
+        r#"-\frac{a b}{3}"#,
+        r#"-\frac{a b}{3}"#,
+    ),
+    (
+        r#"Times[Rational[-1, 3], Power[x, -1]]"#,
+        r#"-\frac{1}{3 x}"#,
+        r#"-\frac{1}{3 x}"#,
+    ),
+    (
+        r#"Times[Rational[-1, 3], a, Power[x, -1]]"#,
+        r#"-\frac{a}{3 x}"#,
+        r#"-\frac{a}{3 x}"#,
+    ),
+    (
+        r#"Times[Rational[-1, 3], Power[a, 2]]"#,
+        r#"-\frac{a^2}{3}"#,
+        r#"-\frac{a^2}{3}"#,
+    ),
+    (
+        r#"Times[Rational[-1, 3], f[x]]"#,
+        r#"-\frac{f(x)}{3}"#,
+        r#"-\frac{f(x)}{3}"#,
+    ),
+    (r#"Power[x, Rational[1, 2]]"#, r#"\sqrt{x}"#, r#"\sqrt{x}"#),
+    (
+        r#"Power[x, Rational[-1, 2]]"#,
+        r#"\frac{1}{\sqrt{x}}"#,
+        r#"\frac{1}{\sqrt{x}}"#,
+    ),
+    (
+        r#"Power[x, Rational[1, 3]]"#,
+        r#"\sqrt[3]{x}"#,
+        r#"\sqrt[3]{x}"#,
+    ),
+    (
+        r#"Power[x, Rational[-1, 3]]"#,
+        r#"\frac{1}{\sqrt[3]{x}}"#,
+        r#"\frac{1}{\sqrt[3]{x}}"#,
+    ),
+    (
+        r#"Power[a, Rational[-1, 3]]"#,
+        r#"\frac{1}{\sqrt[3]{a}}"#,
+        r#"\frac{1}{\sqrt[3]{a}}"#,
+    ),
+    (
+        r#"Power[Rational[1, 3], x]"#,
+        r#"\left(\frac{1}{3}\right)^x"#,
+        r#"\left(\frac{1}{3}\right)^x"#,
+    ),
+    (
+        r#"Power[Rational[-2, 3], x]"#,
+        r#"\left(-\frac{2}{3}\right)^x"#,
+        r#"\left(-\frac{2}{3}\right)^x"#,
+    ),
+    (
+        r#"Power[Power[x, Rational[1, 2]], 2]"#,
+        r#"\sqrt{x}^2"#,
+        r#"\sqrt{x}^2"#,
+    ),
+    (r#"Power[Part[a, 1], 2]"#, r#"a[[1]]^2"#, r#"a[[1]]^2"#),
+    (r#"Power[Factorial[a], 2]"#, r#"(a!)^2"#, r#"(a!)^2"#),
+    (r#"Equal[a, b]"#, r#"a=b"#, r#"a=b"#),
+    (r#"Equal[a, b, c]"#, r#"a=b=c"#, r#"a=b=c"#),
+    (r#"Unequal[a, b]"#, r#"a\neq b"#, r#"a\neq b"#),
+    (r#"Less[a, b, c]"#, r#"a<b<c"#, r#"a<b<c"#),
+    (r#"Equal[a, -1]"#, r#"a=-1"#, r#"a=-1"#),
+    (r#"Equal[a, Times[-1, b]]"#, r#"a=-b"#, r#"a=-b"#),
+    (r#"Equal[Plus[a, b], c]"#, r#"a+b=c"#, r#"a+b=c"#),
+    (r#"Equal[Equal[a, b], c]"#, r#"(a=b)=c"#, r#"(a=b)=c"#),
+    (r#"Equal[a, Equal[b, c]]"#, r#"a=(b=c)"#, r#"a=(b=c)"#),
+    (r#"Less[Less[a, b], c]"#, r#"(a<b)<c"#, r#"(a<b)<c"#),
+    (r#"Equal[a, Less[b, c]]"#, r#"a=(b<c)"#, r#"a=(b<c)"#),
+    (r#"Equal[Less[a, b], c]"#, r#"(a<b)=c"#, r#"(a<b)=c"#),
+    (
+        r#"Inequality[a, Less, b, LessEqual, c]"#,
+        r#"a<b\leq c"#,
+        r#"a<b\leq c"#,
+    ),
+    (r#"SameQ[a, b]"#, r#"a\text{===}b"#, r#"a\text{===}b"#),
+    (
+        r#"UnsameQ[a, b, c]"#,
+        r#"a\text{=!=}b\text{=!=}c"#,
+        r#"a\text{=!=}b\text{=!=}c"#,
+    ),
+    (
+        r#"SameQ[a, Equal[b, c]]"#,
+        r#"a\text{===}(b=c)"#,
+        r#"a\text{===}(b=c)"#,
+    ),
+    (
+        r#"Equal[a, SameQ[b, c]]"#,
+        r#"a=(b\text{===}c)"#,
+        r#"a=(b\text{===}c)"#,
+    ),
+    (
+        r#"SameQ[Equal[a, b], c]"#,
+        r#"(a=b)\text{===}c"#,
+        r#"(a=b)\text{===}c"#,
+    ),
+    (
+        r#"SameQ[SameQ[a, b], c]"#,
+        r#"(a\text{===}b)\text{===}c"#,
+        r#"(a\text{===}b)\text{===}c"#,
+    ),
+    (
+        r#"UnsameQ[a, SameQ[b, c]]"#,
+        r#"a\text{=!=}(b\text{===}c)"#,
+        r#"a\text{=!=}(b\text{===}c)"#,
+    ),
+    (r#"And[a, b]"#, r#"a\land b"#, r#"a\land b"#),
+    (
+        r#"Or[a, And[b, c]]"#,
+        r#"a\lor(b\land c)"#,
+        r#"a\lor (b\land c)"#,
+    ),
+    (
+        r#"And[a, Or[b, c]]"#,
+        r#"a\land(b\lor c)"#,
+        r#"a\land (b\lor c)"#,
+    ),
+    (
+        r#"Or[And[a, b], c]"#,
+        r#"(a\land b)\lor c"#,
+        r#"(a\land b)\lor c"#,
+    ),
+    (
+        r#"And[Or[a, b], c]"#,
+        r#"(a\lor b)\land c"#,
+        r#"(a\lor b)\land c"#,
+    ),
+    (r#"Element[a, b]"#, r#"a\in b"#, r#"a\in b"#),
+    (r#"Element[a, b, c]"#, r#"a\in b\in c"#, r#"a\in b\in c"#),
+    (r#"Element[a, Equal[b, c]]"#, r#"a\in b=c"#, r#"a\in b=c"#),
+    (r#"Dot[a, b]"#, r#"a.b"#, r#"a.b"#),
+    (r#"Dot[a, Times[-1, b]]"#, r#"a.(-b)"#, r#"a.(-b)"#),
+    (r#"Dot[a, -1]"#, r#"a.(-1)"#, r#"a.(-1)"#),
+    (r#"Dot[a, Plus[b, c]]"#, r#"a.(b+c)"#, r#"a.(b+c)"#),
+    (r#"Dot[Blank[], b]"#, r#"(\_).b"#, r#"(\_).b"#),
+    (
+        r#"NonCommutativeMultiply[a, b]"#,
+        r#"a\text{**}b"#,
+        r#"a\text{**}b"#,
+    ),
+    (r#"StringJoin[a, b]"#, r#"a<>b"#, r#"a<>b"#),
+    (
+        r#"StringJoin["a", "b"]"#,
+        r#"\text{a}<>\text{b}"#,
+        r#"\text{a}<>\text{b}"#,
+    ),
+    (r#"Factorial[a]"#, r#"a!"#, r#"a!"#),
+    (r#"Factorial2[a]"#, r#"a\text{!!}"#, r#"a\text{!!}"#),
+    (r#"Factorial[Factorial[a]]"#, r#"(a!)!"#, r#"(a!)!"#),
+    (r#"Factorial[Times[-1, a]]"#, r#"(-a)!"#, r#"(-a)!"#),
+    (r#"Factorial[-1]"#, r#"(-1)!"#, r#"(-1)!"#),
+    (r#"Factorial[Plus[a, b]]"#, r#"(a+b)!"#, r#"(a+b)!"#),
+    (r#"Factorial[f[x]]"#, r#"f(x)!"#, r#"f(x)!"#),
+    (r#"Factorial[Power[x, 2]]"#, r#"x^2!"#, r#"x^2!"#),
+    (r#"Derivative[1][f]"#, r#"f'"#, r#"f'"#),
+    (r#"Derivative[2][f][x]"#, r#"f''(x)"#, r#"f''(x)"#),
+    (r#"Derivative[1, 0][f]"#, r#"f^{(1,0)}"#, r#"f^{(1,0)}"#),
+    (
+        r#"Derivative[1][Derivative[1][f]]"#,
+        r#"\left(f'\right)'"#,
+        r#"\left(f'\right)'"#,
+    ),
+    (r#"Increment[a]"#, r#"a\text{++}"#, r#"a\text{++}"#),
+    (r#"PreIncrement[a]"#, r#"\text{++}a"#, r#"\text{++}a"#),
+    (r#"Decrement[a]"#, r#"a\text{--}"#, r#"a\text{--}"#),
+    (r#"PreDecrement[a]"#, r#"\text{--}a"#, r#"\text{--}a"#),
+    (
+        r#"Increment[Increment[a]]"#,
+        r#"a\text{++}\text{++}"#,
+        r#"a\text{++}\text{++}"#,
+    ),
+    (
+        r#"PreIncrement[Increment[a]]"#,
+        r#"\text{++}(a\text{++})"#,
+        r#"\text{++}(a\text{++})"#,
+    ),
+    (
+        r#"Increment[PreIncrement[a]]"#,
+        r#"\text{++}a\text{++}"#,
+        r#"\text{++}a\text{++}"#,
+    ),
+    (
+        r#"Increment[Times[-1, a]]"#,
+        r#"(-a)\text{++}"#,
+        r#"(-a)\text{++}"#,
+    ),
+    (
+        r#"Increment[Plus[a, b]]"#,
+        r#"(a+b)\text{++}"#,
+        r#"(a+b)\text{++}"#,
+    ),
+    (r#"Part[a, 1]"#, r#"a[[1]]"#, r#"a[[1]]"#),
+    (r#"Part[a, 1, 2]"#, r#"a[[1,2]]"#, r#"a[[1,2]]"#),
+    (r#"Part[Plus[a, b], 1]"#, r#"(a+b)[[1]]"#, r#"(a+b)[[1]]"#),
+    (r#"Part[f[x], 1]"#, r#"f(x)[[1]]"#, r#"f(x)[[1]]"#),
+    (r#"Part[Part[a, 1], 2]"#, r#"a[[1]][[2]]"#, r#"a[[1]][[2]]"#),
+    (
+        r#"Part[a, Span[1, 2]]"#,
+        r#"a[[1\text{;;}2]]"#,
+        r#"a[[1\text{;;}2]]"#,
+    ),
+    (r#"Part[Times[-1, a], 1]"#, r#"(-a)[[1]]"#, r#"(-a)[[1]]"#),
+    (r#"Part[a, 1][x]"#, r#"a[[1]][x]"#, r#"a[[1]][x]"#),
+    (r#"Part[a, -1]"#, r#"a[[-1]]"#, r#"a[[-1]]"#),
+    (r#"Span[a, b]"#, r#"a\text{;;}b"#, r#"a\text{;;}b"#),
+    (r#"Span[1, b]"#, r#"1\text{;;}b"#, r#"1\text{;;}b"#),
+    (
+        r#"Span[a, b, c]"#,
+        r#"a\text{;;}b\text{;;}c"#,
+        r#"a\text{;;}b\text{;;}c"#,
+    ),
+    (r#"Span[-1, -2]"#, r#"-1\text{;;}-2"#, r#"-1\text{;;}-2"#),
+    (
+        r#"Span[Times[-1, a], b]"#,
+        r#"-a\text{;;}b"#,
+        r#"-a\text{;;}b"#,
+    ),
+    (r#"Rule[a, b]"#, r#"a\to b"#, r#"a\to b"#),
+    (r#"Rule[a, Rule[b, c]]"#, r#"a\to b\to c"#, r#"a\to b\to c"#),
+    (
+        r#"Rule[Rule[a, b], c]"#,
+        r#"(a\to b)\to c"#,
+        r#"(a\to b)\to c"#,
+    ),
+    (r#"RuleDelayed[a, b]"#, r#"a:\to b"#, r#"a:\to b"#),
+    (r#"Rule[a, -1]"#, r#"a\to-1"#, r#"a\to -1"#),
+    (
+        r#"ReplaceAll[a, Rule[b, c]]"#,
+        r#"a\text{/.}\,b\to c"#,
+        r#"a\text{/.}\, b\to c"#,
+    ),
+    (
+        r#"ReplaceAll[ReplaceAll[a, b], c]"#,
+        r#"a\text{/.}\,b\text{/.}\,c"#,
+        r#"a\text{/.}\, b\text{/.}\, c"#,
+    ),
+    (
+        r#"ReplaceAll[a, ReplaceAll[b, c]]"#,
+        r#"a\text{/.}\,(b\text{/.}\,c)"#,
+        r#"a\text{/.}\, (b\text{/.}\, c)"#,
+    ),
+    (
+        r#"ReplaceRepeated[a, b]"#,
+        r#"a\text{//.}\,b"#,
+        r#"a\text{//.}\, b"#,
+    ),
+    (r#"Set[a, b]"#, r#"a=b"#, r#"a=b"#),
+    (r#"Set[a, Set[b, c]]"#, r#"a=b=c"#, r#"a=b=c"#),
+    (r#"Set[Set[a, b], c]"#, r#"(a=b)=c"#, r#"(a=b)=c"#),
+    (
+        r#"SetDelayed[f[Pattern[x, Blank[]]], Power[x, 2]]"#,
+        r#"f(\text{x$\_$})\text{:=}x^2"#,
+        r#"f(\text{x$\_$})\text{:=}x^2"#,
+    ),
+    (
+        r#"UpSet[a, b]"#,
+        r#"a\text{${}^{\wedge}$=}b"#,
+        r#"a\text{${}^{\wedge}$=}b"#,
+    ),
+    (
+        r#"UpSetDelayed[a, b]"#,
+        r#"a\text{${}^{\wedge}$:=}b"#,
+        r#"a\text{${}^{\wedge}$:=}b"#,
+    ),
+    (
+        r#"TagSet[f, g[f], b]"#,
+        r#"f\text{/:}g(f)=b"#,
+        r#"f\text{/:}g(f)=b"#,
+    ),
+    (
+        r#"TagSetDelayed[f, g[f], b]"#,
+        r#"f\text{/:}g(f)\text{:=}b"#,
+        r#"f\text{/:}g(f)\text{:=}b"#,
+    ),
+    (
+        r#"TagSet[Set[a, b], c, d]"#,
+        r#"(a=b)\text{/:}c=d"#,
+        r#"(a=b)\text{/:}c=d"#,
+    ),
+    (
+        r#"TagSet[f, Set[a, b], d]"#,
+        r#"f\text{/:}(a=b)=d"#,
+        r#"f\text{/:}(a=b)=d"#,
+    ),
+    (
+        r#"TagSet[f, g, Set[a, b]]"#,
+        r#"f\text{/:}g=(a=b)"#,
+        r#"f\text{/:}g=(a=b)"#,
+    ),
+    (
+        r#"TagSet[TagSet[f, g, h], c, d]"#,
+        r#"(f\text{/:}g=h)\text{/:}c=d"#,
+        r#"(f\text{/:}g=h)\text{/:}c=d"#,
+    ),
+    (
+        r#"TagUnset[f, g[f]]"#,
+        r#"f\text{/:}g(f)\text{=.}"#,
+        r#"f\text{/:}g(f)\text{=.}"#,
+    ),
+    (r#"AddTo[a, b]"#, r#"a\text{+=}b"#, r#"a\text{+=}b"#),
+    (r#"SubtractFrom[a, b]"#, r#"a\text{-=}b"#, r#"a\text{-=}b"#),
+    (r#"TimesBy[a, b]"#, r#"a\text{*=}b"#, r#"a\text{*=}b"#),
+    (r#"DivideBy[a, b]"#, r#"a\text{/=}b"#, r#"a\text{/=}b"#),
+    (r#"ApplyTo[a, f]"#, r#"a\text{//=}f"#, r#"a\text{//=}f"#),
+    (r#"Set[a, Rule[b, c]]"#, r#"a=b\to c"#, r#"a=b\to c"#),
+    (r#"Rule[a, Set[b, c]]"#, r#"a\to(b=c)"#, r#"a\to (b=c)"#),
+    (
+        r#"AddTo[a, Rule[b, c]]"#,
+        r#"a\text{+=}b\to c"#,
+        r#"a\text{+=}b\to c"#,
+    ),
+    (
+        r#"Rule[a, AddTo[b, c]]"#,
+        r#"a\to(b\text{+=}c)"#,
+        r#"a\to (b\text{+=}c)"#,
+    ),
+    (
+        r#"ReplaceAll[a, AddTo[b, c]]"#,
+        r#"a\text{/.}\,(b\text{+=}c)"#,
+        r#"a\text{/.}\, (b\text{+=}c)"#,
+    ),
+    (
+        r#"Set[a, Condition[b, c]]"#,
+        r#"a=b\text{/;}c"#,
+        r#"a=b\text{/;}c"#,
+    ),
+    (
+        r#"SetDelayed[a, CompoundExpression[b, c]]"#,
+        r#"a\text{:=}(b;c)"#,
+        r#"a\text{:=}(b;c)"#,
+    ),
+    (r#"Get["a.m"]"#, r#"<<\text{a.m}"#, r#"<<\text{a.m}"#),
+    (r#"Put[a, "b.m"]"#, r#"a>>\text{b.m}"#, r#"a>>\text{b.m}"#),
+    (
+        r#"PutAppend[a, "b.m"]"#,
+        r#"a>>>\text{b.m}"#,
+        r#"a>>>\text{b.m}"#,
+    ),
+    (r#"Slot[1]"#, r#"\text{$\#$1}"#, r#"\text{$\#$1}"#),
+    (r#"Slot[2]"#, r#"\text{$\#$2}"#, r#"\text{$\#$2}"#),
+    (r#"Slot[0]"#, r#"\text{$\#$0}"#, r#"\text{$\#$0}"#),
+    (r#"Slot["a"]"#, r#"\text{$\#$a}"#, r#"\text{$\#$a}"#),
+    (
+        r#"SlotSequence[1]"#,
+        r#"\text{$\#\#$1}"#,
+        r#"\text{$\#\#$1}"#,
+    ),
+    (
+        r#"SlotSequence[2]"#,
+        r#"\text{$\#\#$2}"#,
+        r#"\text{$\#\#$2}"#,
+    ),
+    (
+        r#"SlotSequence[0]"#,
+        r#"\text{$\#\#$0}"#,
+        r#"\text{$\#\#$0}"#,
+    ),
+    (r#"Out[]"#, r#"\%"#, r#"\%"#),
+    (r#"Out[-1]"#, r#"\%"#, r#"\%"#),
+    (r#"Out[-2]"#, r#"\%\%"#, r#"\%\%"#),
+    (r#"Out[-3]"#, r#"\%\%\%"#, r#"\%\%\%"#),
+    (r#"Out[3]"#, r#"\text{$\%$3}"#, r#"\text{$\%$3}"#),
+    (r#"CompoundExpression[a, b]"#, r#"a;b"#, r#"a;b"#),
+    (
+        r#"CompoundExpression[Set[a, b], c]"#,
+        r#"a=b;c"#,
+        r#"a=b;c"#,
+    ),
+    (
+        r#"CompoundExpression[a, CompoundExpression[b, c]]"#,
+        r#"a;(b;c)"#,
+        r#"a;(b;c)"#,
+    ),
+    (
+        r#"CompoundExpression[CompoundExpression[a, b], c]"#,
+        r#"(a;b);c"#,
+        r#"(a;b);c"#,
+    ),
+    (r#"f[CompoundExpression[a, b]]"#, r#"f(a;b)"#, r#"f(a;b)"#),
+    (
+        r#"Set[a, CompoundExpression[b, c]]"#,
+        r#"a=(b;c)"#,
+        r#"a=(b;c)"#,
+    ),
+    (
+        r#"Plus[CompoundExpression[a, b], c]"#,
+        r#"(a;b)+c"#,
+        r#"(a;b)+c"#,
+    ),
+    (
+        r#"MessageName[f, "usage"]"#,
+        r#"f\text{::}\text{usage}"#,
+        r#"f\text{::}\text{usage}"#,
+    ),
+    (
+        r#"MessageName[f, "tag", "en"]"#,
+        r#"f\text{::}\text{tag}\text{::}\text{en}"#,
+        r#"f\text{::}\text{tag}\text{::}\text{en}"#,
+    ),
+    (
+        r#"MessageName[f, "a1"]"#,
+        r#"f\text{::}\text{a1}"#,
+        r#"f\text{::}\text{a1}"#,
+    ),
+    (
+        r#"MessageName[f, "a b"]"#,
+        r#"f\text{::}\text{a b}"#,
+        r#"f\text{::}\text{a b}"#,
+    ),
+    (
+        r#"MessageName[f, "1a"]"#,
+        r#"f\text{::}\text{1a}"#,
+        r#"f\text{::}\text{1a}"#,
+    ),
+    (
+        r#"MessageName[f, "a`b"]"#,
+        r#"f\text{::}\text{a$\grave{}$b}"#,
+        r#"f\text{::}\text{a$\grave{ }$b}"#,
+    ),
+    (
+        r#"MessageName[f, ""]"#,
+        r#"f\text{::}\text{}"#,
+        r#"f\text{::}\text{}"#,
+    ),
+    (r#"Map[f, x]"#, r#"f\text{/@}x"#, r#"f\text{/@}x"#),
+    (
+        r#"Map[f, Map[g, x]]"#,
+        r#"f\text{/@}g\text{/@}x"#,
+        r#"f\text{/@}g\text{/@}x"#,
+    ),
+    (
+        r#"Map[Map[f, g], x]"#,
+        r#"(f\text{/@}g)\text{/@}x"#,
+        r#"(f\text{/@}g)\text{/@}x"#,
+    ),
+    (r#"Map[f, -1]"#, r#"f\text{/@}(-1)"#, r#"f\text{/@}(-1)"#),
+    (
+        r#"Map[f, Times[-1, a]]"#,
+        r#"f\text{/@}(-a)"#,
+        r#"f\text{/@}(-a)"#,
+    ),
+    (
+        r#"Map[Times[-1, a], f]"#,
+        r#"(-a)\text{/@}f"#,
+        r#"(-a)\text{/@}f"#,
+    ),
+    (r#"MapAll[f, x]"#, r#"f\text{//@}x"#, r#"f\text{//@}x"#),
+    (r#"Apply[f, x]"#, r#"f\text{@@}x"#, r#"f\text{@@}x"#),
+    (
+        r#"Apply[f, Times[-1, a]]"#,
+        r#"f\text{@@}(-a)"#,
+        r#"f\text{@@}(-a)"#,
+    ),
+    (r#"MapApply[f, x]"#, r#"f\text{@@@}x"#, r#"f\text{@@@}x"#),
+    (r#"Composition[f, g]"#, r#"f\text{@*}g"#, r#"f\text{@*}g"#),
+    (
+        r#"Composition[f, g, h]"#,
+        r#"f\text{@*}g\text{@*}h"#,
+        r#"f\text{@*}g\text{@*}h"#,
+    ),
+    (
+        r#"Composition[f, Times[-1, a]]"#,
+        r#"f\text{@*}(-a)"#,
+        r#"f\text{@*}(-a)"#,
+    ),
+    (
+        r#"Composition[Times[-1, a], f]"#,
+        r#"(-a)\text{@*}f"#,
+        r#"(-a)\text{@*}f"#,
+    ),
+    (
+        r#"RightComposition[f, g]"#,
+        r#"f\text{/*}g"#,
+        r#"f\text{/*}g"#,
+    ),
+    (
+        r#"Pattern[x, Blank[]]"#,
+        r#"\text{x$\_$}"#,
+        r#"\text{x$\_$}"#,
+    ),
+    (
+        r#"Pattern[x, Blank[h]]"#,
+        r#"\text{x$\_$h}"#,
+        r#"\text{x$\_$h}"#,
+    ),
+    (
+        r#"Pattern[x, BlankSequence[]]"#,
+        r#"\text{x$\_\_$}"#,
+        r#"\text{x$\_\_$}"#,
+    ),
+    (r#"Blank[]"#, r#"\_"#, r#"\_"#),
+    (r#"Blank[h]"#, r#"\text{$\_$h}"#, r#"\text{$\_$h}"#),
+    (r#"BlankSequence[]"#, r#"\_\_"#, r#"\_\_"#),
+    (
+        r#"BlankNullSequence[h]"#,
+        r#"\text{$\_\_\_$h}"#,
+        r#"\text{$\_\_\_$h}"#,
+    ),
+    (r#"Pattern[x, Alternatives[a, b]]"#, r#"x:a|b"#, r#"x:a|b"#),
+    (r#"Pattern[x, f[y]]"#, r#"x:f(y)"#, r#"x:f(y)"#),
+    (r#"Pattern[x, Plus[a, b]]"#, r#"x:a+b"#, r#"x:a+b"#),
+    (r#"Pattern[x, Times[a, b]]"#, r#"x:a b"#, r#"x:a b"#),
+    (r#"Pattern[x, Power[a, b]]"#, r#"x:a^b"#, r#"x:a^b"#),
+    (
+        r#"Pattern[x, Rule[a, b]]"#,
+        r#"x:(a\to b)"#,
+        r#"x:(a\to b)"#,
+    ),
+    (
+        r#"Pattern[x, PatternTest[Blank[], f]]"#,
+        r#"x:\_?f"#,
+        r#"x:\_?f"#,
+    ),
+    (
+        r#"Pattern[x, Pattern[y, Blank[]]]"#,
+        r#"x:\text{y$\_$}"#,
+        r#"x:\text{y$\_$}"#,
+    ),
+    (r#"Pattern[x, b][y]"#, r#"(x:b)(y)"#, r#"(x:b)(y)"#),
+    (
+        r#"Pattern[x, Blank[]][y]"#,
+        r#"\text{x$\_$}(y)"#,
+        r#"\text{x$\_$}(y)"#,
+    ),
+    (
+        r#"Part[Pattern[x, Blank[]], 1]"#,
+        r#"\text{x$\_$}[[1]]"#,
+        r#"\text{x$\_$}[[1]]"#,
+    ),
+    (r#"Plus[a, Pattern[x, b]]"#, r#"a+(x:b)"#, r#"a+(x:b)"#),
+    (
+        r#"Plus[Pattern[x, Blank[]], Pattern[y, Blank[]]]"#,
+        r#"\text{x$\_$}+\text{y$\_$}"#,
+        r#"\text{x$\_$}+\text{y$\_$}"#,
+    ),
+    (
+        r#"Times[Pattern[x, Blank[]], 2]"#,
+        r#"\text{x$\_$} 2"#,
+        r#"\text{x$\_$} 2"#,
+    ),
+    (
+        r#"Times[2, Pattern[x, Blank[h]]]"#,
+        r#"2 \text{x$\_$h}"#,
+        r#"2 \text{x$\_$h}"#,
+    ),
+    (
+        r#"Power[Pattern[x, Plus[a, b]], 2]"#,
+        r#"(x:a+b)^2"#,
+        r#"(x:a+b)^2"#,
+    ),
+    (
+        r#"Rule[Pattern[x, Blank[]], x]"#,
+        r#"\text{x$\_$}\to x"#,
+        r#"\text{x$\_$}\to x"#,
+    ),
+    (r#"Times[2, Blank[]]"#, r#"2 \_"#, r#"2 \_"#),
+    (
+        r#"Times[2, Blank[h]]"#,
+        r#"2 \text{$\_$h}"#,
+        r#"2 \text{$\_$h}"#,
+    ),
+    (r#"Plus[BlankSequence[], 1]"#, r#"\_\_+1"#, r#"\_\_+1"#),
+    (
+        r#"Optional[Pattern[x, Blank[]]]"#,
+        r#"\text{x$\_$.}"#,
+        r#"\text{x$\_$.}"#,
+    ),
+    (r#"Optional[Blank[]]"#, r#"\text{$\_$.}"#, r#"\text{$\_$.}"#),
+    (
+        r#"Optional[Pattern[x, Blank[]], 0]"#,
+        r#"\text{x$\_$}:0"#,
+        r#"\text{x$\_$}:0"#,
+    ),
+    (
+        r#"Optional[Pattern[x, Blank[h]], 0]"#,
+        r#"\text{x$\_$h}:0"#,
+        r#"\text{x$\_$h}:0"#,
+    ),
+    (r#"Optional[Blank[], 0]"#, r#"\_:0"#, r#"\_:0"#),
+    (
+        r#"Optional[Pattern[x, Plus[a, b]], c]"#,
+        r#"x:a+b:c"#,
+        r#"x:a+b:c"#,
+    ),
+    (r#"Optional[Pattern[x, a], b]"#, r#"x:a:b"#, r#"x:a:b"#),
+    (
+        r#"Optional[Pattern[x, Blank[]], Plus[a, b]]"#,
+        r#"\text{x$\_$}:a+b"#,
+        r#"\text{x$\_$}:a+b"#,
+    ),
+    (
+        r#"Optional[Pattern[x, Blank[]], Rule[a, b]]"#,
+        r#"\text{x$\_$}:(a\to b)"#,
+        r#"\text{x$\_$}:(a\to b)"#,
+    ),
+    (
+        r#"Optional[Pattern[x, Blank[]], Optional[Pattern[y, Blank[]], 1]]"#,
+        r#"\text{x$\_$}:\text{y$\_$}:1"#,
+        r#"\text{x$\_$}:\text{y$\_$}:1"#,
+    ),
+    (
+        r#"Optional[Pattern[x, Blank[]], Pattern[y, Blank[]]]"#,
+        r#"\text{x$\_$}:\text{y$\_$}"#,
+        r#"\text{x$\_$}:\text{y$\_$}"#,
+    ),
+    (
+        r#"Pattern[x, Optional[Pattern[y, Blank[]], 1]]"#,
+        r#"x:(\text{y$\_$}:1)"#,
+        r#"x:(\text{y$\_$}:1)"#,
+    ),
+    (
+        r#"Pattern[x, Optional[Blank[]]]"#,
+        r#"x:\text{$\_$.}"#,
+        r#"x:\text{$\_$.}"#,
+    ),
+    (
+        r#"Times[2, Optional[Pattern[x, Blank[]]]]"#,
+        r#"2 \text{x$\_$.}"#,
+        r#"2 \text{x$\_$.}"#,
+    ),
+    (
+        r#"Times[2, Optional[Blank[]]]"#,
+        r#"2 \text{$\_$.}"#,
+        r#"2 \text{$\_$.}"#,
+    ),
+    (
+        r#"Times[2, Optional[Pattern[x, Blank[]], 1]]"#,
+        r#"2 (\text{x$\_$}:1)"#,
+        r#"2 (\text{x$\_$}:1)"#,
+    ),
+    (
+        r#"Optional[Pattern[x, Blank[]]][y]"#,
+        r#"\text{x$\_$.}(y)"#,
+        r#"\text{x$\_$.}(y)"#,
+    ),
+    (
+        r#"Rule[Optional[Pattern[x, Blank[]]], 1]"#,
+        r#"\text{x$\_$.}\to1"#,
+        r#"\text{x$\_$.}\to 1"#,
+    ),
+    (
+        r#"PatternTest[Pattern[x, Blank[]], f]"#,
+        r#"\text{x$\_$}?f"#,
+        r#"\text{x$\_$}?f"#,
+    ),
+    (r#"PatternTest[x, f[y]]"#, r#"x?(f(y))"#, r#"x?(f(y))"#),
+    (
+        r#"PatternTest[PatternTest[x, f], g]"#,
+        r#"(x?f)?g"#,
+        r#"(x?f)?g"#,
+    ),
+    (
+        r#"PatternTest[Pattern[x, Blank[]], f][y]"#,
+        r#"\text{x$\_$}?f(y)"#,
+        r#"\text{x$\_$}?f(y)"#,
+    ),
+    (
+        r#"Times[2, PatternTest[Blank[], f]]"#,
+        r#"2 \_?f"#,
+        r#"2 \_?f"#,
+    ),
+    (
+        r#"Times[2, PatternTest[Pattern[x, Blank[]], f]]"#,
+        r#"2 \text{x$\_$}?f"#,
+        r#"2 \text{x$\_$}?f"#,
+    ),
+    (
+        r#"Condition[Pattern[x, Blank[]], Greater[x, 0]]"#,
+        r#"\text{x$\_$}\text{/;}x>0"#,
+        r#"\text{x$\_$}\text{/;}x>0"#,
+    ),
+    (
+        r#"Condition[a, Condition[b, c]]"#,
+        r#"a\text{/;}(b\text{/;}c)"#,
+        r#"a\text{/;}(b\text{/;}c)"#,
+    ),
+    (
+        r#"Condition[Condition[a, b], c]"#,
+        r#"a\text{/;}b\text{/;}c"#,
+        r#"a\text{/;}b\text{/;}c"#,
+    ),
+    (
+        r#"Condition[Rule[a, b], c]"#,
+        r#"(a\to b)\text{/;}c"#,
+        r#"(a\to b)\text{/;}c"#,
+    ),
+    (
+        r#"Rule[Condition[a, b], c]"#,
+        r#"a\text{/;}b\to c"#,
+        r#"a\text{/;}b\to c"#,
+    ),
+    (
+        r#"RuleDelayed[Condition[f[Pattern[x, Blank[]]], Greater[x, 0]], x]"#,
+        r#"f(\text{x$\_$})\text{/;}x>0:\to x"#,
+        r#"f(\text{x$\_$})\text{/;}x>0:\to x"#,
+    ),
+    (r#"Repeated[a]"#, r#"a\text{..}"#, r#"a\text{..}"#),
+    (r#"RepeatedNull[a]"#, r#"a\text{...}"#, r#"a\text{...}"#),
+    (
+        r#"Repeated[Repeated[a]]"#,
+        r#"(a\text{..})\text{..}"#,
+        r#"(a\text{..})\text{..}"#,
+    ),
+    (
+        r#"Repeated[Plus[a, b]]"#,
+        r#"a+b\text{..}"#,
+        r#"a+b\text{..}"#,
+    ),
+    (
+        r#"Repeated[Blank[]]"#,
+        r#"(\_)\text{..}"#,
+        r#"(\_)\text{..}"#,
+    ),
+    (
+        r#"Repeated[BlankSequence[]]"#,
+        r#"(\_\_)\text{..}"#,
+        r#"(\_\_)\text{..}"#,
+    ),
+    (
+        r#"Repeated[Blank[h]]"#,
+        r#"\text{$\_$h}\text{..}"#,
+        r#"\text{$\_$h}\text{..}"#,
+    ),
+    (r#"Repeated[1]"#, r#"(1)\text{..}"#, r#"(1)\text{..}"#),
+    (
+        r#"Repeated[Plus[a, 1]]"#,
+        r#"a+1\text{..}"#,
+        r#"a+1\text{..}"#,
+    ),
+    (
+        r#"Repeated[Plus[a, 1.5]]"#,
+        r#"a+1.5\text{..}"#,
+        r#"a+1.5\text{..}"#,
+    ),
+    (r#"Repeated[f[1]]"#, r#"f(1)\text{..}"#, r#"f(1)\text{..}"#),
+    (r#"RepeatedNull[1]"#, r#"(1)\text{...}"#, r#"(1)\text{...}"#),
+    (r#"Alternatives[a, b, c]"#, r#"a|b|c"#, r#"a|b|c"#),
+    (
+        r#"Alternatives[Alternatives[a, b], c]"#,
+        r#"(a|b)|c"#,
+        r#"(a|b)|c"#,
+    ),
+    (
+        r#"Alternatives[a, Rule[b, c]]"#,
+        r#"a|(b\to c)"#,
+        r#"a|(b\to c)"#,
+    ),
+    (
+        r#"Rule[Alternatives[a, b], c]"#,
+        r#"a|b\to c"#,
+        r#"a|b\to c"#,
+    ),
+    (
+        r#"StringExpression[a, b]"#,
+        r#"a\sim\sim b"#,
+        r#"a\sim \sim b"#,
+    ),
+    (
+        r#"StringExpression["a", Blank[]]"#,
+        r#"\text{a}\sim\sim\_"#,
+        r#"\text{a}\sim \sim \_"#,
+    ),
+    (
+        r#"StringExpression[a, Alternatives[b, c]]"#,
+        r#"a\sim\sim b|c"#,
+        r#"a\sim \sim b|c"#,
+    ),
+    (
+        r#"Alternatives[a, StringExpression[b, c]]"#,
+        r#"a|(b\sim\sim c)"#,
+        r#"a|(b\sim \sim c)"#,
+    ),
+    (r#"Not[a]"#, r#"\neg a"#, r#"\neg a"#),
+    (r#"Not[Not[a]]"#, r#"\neg(\neg a)"#, r#"\neg (\neg a)"#),
+    (
+        r#"Not[And[a, b]]"#,
+        r#"\neg(a\land b)"#,
+        r#"\neg (a\land b)"#,
+    ),
+    (r#"Not[Equal[a, b]]"#, r#"\neg a=b"#, r#"\neg a=b"#),
+    (r#"Not[Plus[a, b]]"#, r#"\neg a+b"#, r#"\neg a+b"#),
+    (r#"And[Not[a], b]"#, r#"\neg a\land b"#, r#"\neg a\land b"#),
+    (r#"And[a, Not[b]]"#, r#"a\land\neg b"#, r#"a\land \neg b"#),
+    (r#"Times[a, Not[b]]"#, r#"a (\neg b)"#, r#"a (\neg b)"#),
+    (r#"Equal[a, Not[b]]"#, r#"a=(\neg b)"#, r#"a=(\neg b)"#),
+    (r#"Plus[Not[a], b]"#, r#"(\neg a)+b"#, r#"(\neg a)+b"#),
+    (r#"Rule[a, Not[b]]"#, r#"a\to\neg b"#, r#"a\to \neg b"#),
+    (
+        r#"Function[Plus[Slot[1], 1]]"#,
+        r#"\text{$\#$1}+1\&"#,
+        r#"\text{$\#$1}+1\&"#,
+    ),
+    (r#"Function[Function[a]]"#, r#"(a\&)\&"#, r#"(a\&)\&"#),
+    (r#"f[Function[a]]"#, r#"f(a\&)"#, r#"f(a\&)"#),
+    (r#"Function[a][x]"#, r#"(a\&)(x)"#, r#"(a\&)(x)"#),
+    (r#"List[Function[b]]"#, r#"\{b\&\}"#, r#"\{b\&\}"#),
+    (r#"Set[a, Function[b]]"#, r#"a=b\&"#, r#"a=b\&"#),
+    (r#"Rule[a, Function[b]]"#, r#"a\to(b\&)"#, r#"a\to (b\&)"#),
+    (r#"Function[Rule[a, b]]"#, r#"a\to b\&"#, r#"a\to b\&"#),
+    (r#"Function[Set[a, b]]"#, r#"(a=b)\&"#, r#"(a=b)\&"#),
+    (
+        r#"Function[CompoundExpression[a, b]]"#,
+        r#"(a;b)\&"#,
+        r#"(a;b)\&"#,
+    ),
+    (
+        r#"Times[Plus[a, b], Function[c]]"#,
+        r#"(a+b) (c\&)"#,
+        r#"(a+b) (c\&)"#,
+    ),
+    (
+        r#"Condition[a, Function[b]]"#,
+        r#"a\text{/;}(b\&)"#,
+        r#"a\text{/;}(b\&)"#,
+    ),
+    (
+        r#"Function[Condition[a, b]]"#,
+        r#"a\text{/;}b\&"#,
+        r#"a\text{/;}b\&"#,
+    ),
+    (
+        r#"Composition[f, Function[a]]"#,
+        r#"f\text{@*}(a\&)"#,
+        r#"f\text{@*}(a\&)"#,
+    ),
+    (
+        r#"Map[Function[a], x]"#,
+        r#"(a\&)\text{/@}x"#,
+        r#"(a\&)\text{/@}x"#,
+    ),
+    (
+        r#"PatternTest[x, Function[Greater[Slot[1], 0]]]"#,
+        r#"x?(\text{$\#$1}>0\&)"#,
+        r#"x?(\text{$\#$1}>0\&)"#,
+    ),
+    (r#"Unset[a]"#, r#"a\text{=.}"#, r#"a\text{=.}"#),
+    (
+        r#"Unset[Plus[a, b]]"#,
+        r#"(a+b)\text{=.}"#,
+        r#"(a+b)\text{=.}"#,
+    ),
+    (r#"Plus[Unset[a], b]"#, r#"a\text{=.}+b"#, r#"a\text{=.}+b"#),
+    (r#"CompoundExpression[a, Null]"#, r#"a;"#, r#"a;"#),
+    (r#"CompoundExpression[a, b, Null]"#, r#"a;b;"#, r#"a;b;"#),
+    (r#"Slot["a b"]"#, r#"\text{$\#$a b}"#, r#"\text{$\#$a b}"#),
+    (r#"Slot["1a"]"#, r#"\text{$\#$1a}"#, r#"\text{$\#$1a}"#),
+    (
+        r#"Repeated[Dot[a, 1.]]"#,
+        r#"a.1.\text{..}"#,
+        r#"a.1.\text{..}"#,
+    ),
+    (
+        r#"Times[-1, PreDecrement[a]]"#,
+        r#"-\text{--}a"#,
+        r#"-\text{--}a"#,
+    ),
+    (
+        r#"RepeatedNull[Plus[a, 1.]]"#,
+        r#"a+1.\text{...}"#,
+        r#"a+1.\text{...}"#,
+    ),
+    (r#"Rule[Function[a], b]"#, r#"(a\&)\to b"#, r#"(a\&)\to b"#),
+    (r#"Power[Function[a], 2]"#, r#"(a\&)^2"#, r#"(a\&)^2"#),
+    (r#"Equal[Function[a], b]"#, r#"(a\&)=b"#, r#"(a\&)=b"#),
+    (r#"Part[Function[a], 1]"#, r#"(a\&)[[1]]"#, r#"(a\&)[[1]]"#),
+    (r#"Set[Function[a], b]"#, r#"a\&=b"#, r#"a\&=b"#),
+    (
+        r#"And[Function[a], b]"#,
+        r#"(a\&)\land b"#,
+        r#"(a\&)\land b"#,
+    ),
+    (
+        r#"CompoundExpression[Function[a], b]"#,
+        r#"a\&;b"#,
+        r#"a\&;b"#,
+    ),
+    (r#"Not[Function[a]]"#, r#"\neg(a\&)"#, r#"\neg (a\&)"#),
+    (
+        r#"Times[Increment[a], b]"#,
+        r#"a\text{++} b"#,
+        r#"a\text{++} b"#,
+    ),
+    (r#"Times[Part[a, 1], b]"#, r#"a[[1]] b"#, r#"a[[1]] b"#),
+    (
+        r#"Inequality[a, Less, b, Equal, c, Greater, d]"#,
+        r#"a<b=c>d"#,
+        r#"a<b=c>d"#,
+    ),
+    (r#"Inequality[a, Unequal, b]"#, r#"a\neq b"#, r#"a\neq b"#),
+    (
+        r#"Equal[Plus[a, b], Times[c, d]]"#,
+        r#"a+b=c d"#,
+        r#"a+b=c d"#,
+    ),
+    (r#"Rule[a, Plus[b, c]]"#, r#"a\to b+c"#, r#"a\to b+c"#),
+    (
+        r#"List[Rule[a, 1], Rule[b, 2]]"#,
+        r#"\{a\to1,b\to2\}"#,
+        r#"\{a\to 1,b\to 2\}"#,
+    ),
+    (r#"f[Rule[a, b]]"#, r#"f(a\to b)"#, r#"f(a\to b)"#),
+    (
+        r#"Pattern[xy, Blank[]]"#,
+        r#"\text{xy$\_$}"#,
+        r#"\text{xy$\_$}"#,
+    ),
+    (
+        r#"Power[Slot[1], 2]"#,
+        r#"\text{$\#$1}^2"#,
+        r#"\text{$\#$1}^2"#,
+    ),
+    (r#"Power[Out[], 2]"#, r#"\%^2"#, r#"\%^2"#),
+    (
+        r#"Plus[Out[3], 1]"#,
+        r#"\text{$\%$3}+1"#,
+        r#"\text{$\%$3}+1"#,
+    ),
+    (
+        r#"Power[Derivative[1][f][x], 2]"#,
+        r#"f'(x)^2"#,
+        r#"f'(x)^2"#,
+    ),
+    (
+        r#"Power[Derivative[1][f], 2]"#,
+        r#"\left(f'\right)^2"#,
+        r#"\left(f'\right)^2"#,
+    ),
+    (r#"Derivative[1][f][x, y]"#, r#"f'(x,y)"#, r#"f'(x,y)"#),
+    (r#"Derivative[3][f]"#, r#"f^{(3)}"#, r#"f^{(3)}"#),
+    (r#"Derivative[n][f]"#, r#"f^{(n)}"#, r#"f^{(n)}"#),
+    (r#"Derivative[1][Plus[f, g]]"#, r#"(f+g)'"#, r#"(f+g)'"#),
+    (
+        r#"Derivative[1, 2][f][x, y]"#,
+        r#"f^{(1,2)}(x,y)"#,
+        r#"f^{(1,2)}(x,y)"#,
+    ),
+    (
+        r#"List[Derivative[1][f]]"#,
+        r#"\left\{f'\right\}"#,
+        r#"\left\{f'\right\}"#,
+    ),
+    (r#"Dot[1., b]"#, r#"1..b"#, r#"1..b"#),
+    (
+        r#"Times[x, Power[y, Rational[-2, 3]]]"#,
+        r#"\frac{x}{y^{2/3}}"#,
+        r#"\frac{x}{y^{2/3}}"#,
+    ),
+    (
+        r#"Times[a, Power[x, Rational[-1, 2]], Power[y, -1]]"#,
+        r#"\frac{a}{\sqrt{x} y}"#,
+        r#"\frac{a}{\sqrt{x} y}"#,
+    ),
+    (
+        r#"Times[Power[x, Rational[-1, 2]], -1]"#,
+        r#"-\frac{1}{\sqrt{x}}"#,
+        r#"-\frac{1}{\sqrt{x}}"#,
+    ),
+];
+
+/// Where the text of an operator differs from Mathematica's on purpose
+/// (RFC 0002, `TeXForm`): input, our text, Mathematica's.
+const OPERATOR_DEVIATIONS: &[(&str, &str, &str)] = &[
+    // ``System` `` names are `\mathrm` and others `\mathit` (Mathematica: `\text`).
+    (
+        r#"Times[Span[a, b], Span[1, All]]"#,
+        r#"(a\text{;;}b) (1\text{;;}\mathrm{All})"#,
+        r#"(a\text{;;}b) (1\text{;;}\text{All})"#,
+    ),
+    (r#"Equal[a]"#, r#"\mathrm{Equal}[a]"#, r#"\text{Equal}[a]"#),
+    (r#"Equal[]"#, r#"\mathrm{Equal}[]"#, r#"\text{Equal}[]"#),
+    (r#"Not[a, b]"#, r#"\mathrm{Not}[a,b]"#, r#"\text{Not}[a,b]"#),
+    (
+        r#"Derivative[1]"#,
+        r#"\mathrm{Derivative}[1]"#,
+        r#"\text{Derivative}[1]"#,
+    ),
+    (r#"Part[a]"#, r#"\mathrm{Part}[a]"#, r#"\text{Part}[a]"#),
+    (
+        r#"Span[a, All]"#,
+        r#"a\text{;;}\mathrm{All}"#,
+        r#"a\text{;;}\text{All}"#,
+    ),
+    (
+        r#"Span[1, All]"#,
+        r#"1\text{;;}\mathrm{All}"#,
+        r#"1\text{;;}\text{All}"#,
+    ),
+    (
+        r#"Span[a, All, c]"#,
+        r#"a\text{;;}\mathrm{All}\text{;;}c"#,
+        r#"a\text{;;}\text{All}\text{;;}c"#,
+    ),
+    (
+        r#"Span[1, All, c]"#,
+        r#"1\text{;;}\mathrm{All}\text{;;}c"#,
+        r#"1\text{;;}\text{All}\text{;;}c"#,
+    ),
+    (r#"Span[a]"#, r#"\mathrm{Span}[a]"#, r#"\text{Span}[a]"#),
+    (
+        r#"Rule[a, b, c]"#,
+        r#"\mathrm{Rule}[a,b,c]"#,
+        r#"\text{Rule}[a,b,c]"#,
+    ),
+    (r#"Get[a]"#, r#"\mathrm{Get}[a]"#, r#"\text{Get}[a]"#),
+    (
+        r#"Function[x, x, Listable]"#,
+        r#"\mathrm{Function}[x,x,\mathrm{Listable}]"#,
+        r#"\text{Function}[x,x,\text{Listable}]"#,
+    ),
+    (r#"Slot[a]"#, r#"\mathrm{Slot}[a]"#, r#"\text{Slot}[a]"#),
+    (r#"Slot[-1]"#, r#"\mathrm{Slot}[-1]"#, r#"\text{Slot}[-1]"#),
+    (
+        r#"Slot[1.5]"#,
+        r#"\mathrm{Slot}[1.5]"#,
+        r#"\text{Slot}[1.5]"#,
+    ),
+    (
+        r#"Slot[1, 2]"#,
+        r#"\mathrm{Slot}[1,2]"#,
+        r#"\text{Slot}[1,2]"#,
+    ),
+    (r#"Out[0]"#, r#"\mathrm{Out}[0]"#, r#"\text{Out}[0]"#),
+    (r#"Out[a]"#, r#"\mathrm{Out}[a]"#, r#"\text{Out}[a]"#),
+    (r#"Out[1, 2]"#, r#"\mathrm{Out}[1,2]"#, r#"\text{Out}[1,2]"#),
+    (
+        r#"CompoundExpression[Null, a]"#,
+        r#"\mathrm{Null};a"#,
+        r#"\text{Null};a"#,
+    ),
+    (
+        r#"CompoundExpression[a, Null, b]"#,
+        r#"a;\mathrm{Null};b"#,
+        r#"a;\text{Null};b"#,
+    ),
+    (
+        r#"CompoundExpression[a]"#,
+        r#"\mathrm{CompoundExpression}[a]"#,
+        r#"\text{CompoundExpression}[a]"#,
+    ),
+    (
+        r#"CompoundExpression[]"#,
+        r#"\mathrm{CompoundExpression}[]"#,
+        r#"\text{CompoundExpression}[]"#,
+    ),
+    (
+        r#"MessageName[f, x]"#,
+        r#"\mathrm{MessageName}[f,x]"#,
+        r#"\text{MessageName}[f,x]"#,
+    ),
+    (
+        r#"MessageName[f]"#,
+        r#"\mathrm{MessageName}[f]"#,
+        r#"\text{MessageName}[f]"#,
+    ),
+    (
+        r#"MessageName[f[x], "t"]"#,
+        r#"\mathrm{MessageName}[f(x),\text{t}]"#,
+        r#"\text{MessageName}[f(x),\text{t}]"#,
+    ),
+    (
+        r#"MessageName[Plus[a, b], "t"]"#,
+        r#"\mathrm{MessageName}[a+b,\text{t}]"#,
+        r#"\text{MessageName}[a+b,\text{t}]"#,
+    ),
+    (
+        r#"MessageName["s", "t"]"#,
+        r#"\mathrm{MessageName}[\text{s},\text{t}]"#,
+        r#"\text{MessageName}[\text{s},\text{t}]"#,
+    ),
+    (
+        r#"MessageName[f, "t", "u", "v"]"#,
+        r#"\mathrm{MessageName}[f,\text{t},\text{u},\text{v}]"#,
+        r#"\text{MessageName}[f,\text{t},\text{u},\text{v}]"#,
+    ),
+    (
+        r#"Map[f, x, List[2]]"#,
+        r#"\mathrm{Map}[f,x,\{2\}]"#,
+        r#"\text{Map}[f,x,\{2\}]"#,
+    ),
+    (
+        r#"Apply[f, x, List[1]]"#,
+        r#"\mathrm{Apply}[f,x,\{1\}]"#,
+        r#"\text{Apply}[f,x,\{1\}]"#,
+    ),
+    (
+        r#"Apply[f, x, 1]"#,
+        r#"\mathrm{Apply}[f,x,1]"#,
+        r#"\text{Apply}[f,x,1]"#,
+    ),
+    (
+        r#"Composition[f]"#,
+        r#"\mathrm{Composition}[f]"#,
+        r#"\text{Composition}[f]"#,
+    ),
+    (
+        r#"Blank[f[y]]"#,
+        r#"\mathrm{Blank}[f(y)]"#,
+        r#"\text{Blank}[f(y)]"#,
+    ),
+    (
+        r#"Blank[a, b]"#,
+        r#"\mathrm{Blank}[a,b]"#,
+        r#"\text{Blank}[a,b]"#,
+    ),
+    (
+        r#"Pattern[x, Blank[f[y]]]"#,
+        r#"x:\mathrm{Blank}[f(y)]"#,
+        r#"x:\text{Blank}[f(y)]"#,
+    ),
+    (
+        r#"Pattern[f[x], Blank[]]"#,
+        r#"\mathrm{Pattern}[f(x),\_]"#,
+        r#"\text{Pattern}[f(x),\_]"#,
+    ),
+    (
+        r#"Optional[Pattern[x, Blank[h]]]"#,
+        r#"\mathrm{Optional}[\text{x$\_$h}]"#,
+        r#"\text{Optional}[\text{x$\_$h}]"#,
+    ),
+    (
+        r#"Optional[Blank[h]]"#,
+        r#"\mathrm{Optional}[\text{$\_$h}]"#,
+        r#"\text{Optional}[\text{$\_$h}]"#,
+    ),
+    (
+        r#"Optional[Pattern[x, BlankSequence[]]]"#,
+        r#"\mathrm{Optional}[\text{x$\_\_$}]"#,
+        r#"\text{Optional}[\text{x$\_\_$}]"#,
+    ),
+    (
+        r#"Optional[a, b]"#,
+        r#"\mathrm{Optional}[a,b]"#,
+        r#"\text{Optional}[a,b]"#,
+    ),
+    (
+        r#"Optional[Pattern[x, Blank[]], b, c]"#,
+        r#"\mathrm{Optional}[\text{x$\_$},b,c]"#,
+        r#"\text{Optional}[\text{x$\_$},b,c]"#,
+    ),
+    (
+        r#"PatternTest[Blank[], NumberQ]"#,
+        r#"\_?\mathit{NumberQ}"#,
+        r#"\_?\text{NumberQ}"#,
+    ),
+    (
+        r#"Repeated[a, 3]"#,
+        r#"\mathrm{Repeated}[a,3]"#,
+        r#"\text{Repeated}[a,3]"#,
+    ),
+    (
+        r#"Alternatives[a]"#,
+        r#"\mathrm{Alternatives}[a]"#,
+        r#"\text{Alternatives}[a]"#,
+    ),
+    (
+        r#"SlotSequence["a"]"#,
+        r#"\mathrm{SlotSequence}[\text{a}]"#,
+        r#"\text{SlotSequence}[\text{a}]"#,
+    ),
+    (
+        r#"CompoundExpression[Null]"#,
+        r#"\mathrm{CompoundExpression}[\mathrm{Null}]"#,
+        r#"\text{CompoundExpression}[\text{Null}]"#,
+    ),
+    (
+        r#"Inequality[a, SameQ, b]"#,
+        r#"\mathrm{Inequality}[a,\mathrm{SameQ},b]"#,
+        r#"\text{Inequality}[a,\text{SameQ},b]"#,
+    ),
+    // Deviation 13: nested `Flat` heads print flattened.
+    (
+        r#"And[a, And[b, c]]"#,
+        r#"a\land b\land c"#,
+        r#"a\land (b\land c)"#,
+    ),
+    (
+        r#"Or[Or[a, b], c]"#,
+        r#"a\lor b\lor c"#,
+        r#"(a\lor b)\lor c"#,
+    ),
+    (r#"Dot[Dot[a, b], c]"#, r#"a.b.c"#, r#"(a.b).c"#),
+    (
+        r#"Composition[Composition[f, g], h]"#,
+        r#"f\text{@*}g\text{@*}h"#,
+        r#"(f\text{@*}g)\text{@*}h"#,
+    ),
+    (
+        r#"StringExpression[StringExpression[a, b], c]"#,
+        r#"a\sim\sim b\sim\sim c"#,
+        r#"(a\sim \sim b)\sim \sim c"#,
+    ),
+    // Function notations are registered by the crates that define the functions.
+    (
+        r#"D[f, x]"#,
+        r#"\mathrm{D}[f,x]"#,
+        r#"\frac{\partial f}{\partial x}"#,
+    ),
+    // `\mapsto` and `\leftrightarrow` where Mathematica writes `\unicode{f4a1}` and `\unicode{f120}`, which only MathJax reads.
+    (
+        r#"Function[x, x][y]"#,
+        r#"(x\mapsto x)(y)"#,
+        r#"(x\unicode{f4a1}x)(y)"#,
+    ),
+    (
+        r#"TwoWayRule[a, b]"#,
+        r#"a\leftrightarrow b"#,
+        r#"a\unicode{f120}b"#,
+    ),
+    (
+        r#"TwoWayRule[a, Rule[b, c]]"#,
+        r#"a\leftrightarrow(b\to c)"#,
+        r#"a\unicode{f120}(b\to c)"#,
+    ),
+    (
+        r#"Rule[TwoWayRule[a, b], c]"#,
+        r#"a\leftrightarrow b\to c"#,
+        r#"a\unicode{f120}b\to c"#,
+    ),
+    (
+        r#"TwoWayRule[TwoWayRule[a, b], c]"#,
+        r#"(a\leftrightarrow b)\leftrightarrow c"#,
+        r#"(a\unicode{f120}b)\unicode{f120}c"#,
+    ),
+    (
+        r#"Function[x, Plus[x, 1]]"#,
+        r#"x\mapsto x+1"#,
+        r#"x\unicode{f4a1}x+1"#,
+    ),
+    (
+        r#"Function[List[x, y], Plus[x, y]]"#,
+        r#"\{x,y\}\mapsto x+y"#,
+        r#"\{x,y\}\unicode{f4a1}x+y"#,
+    ),
+    (
+        r#"Function[x, Function[y, z]]"#,
+        r#"x\mapsto y\mapsto z"#,
+        r#"x\unicode{f4a1}y\unicode{f4a1}z"#,
+    ),
+    (
+        r#"Function[x, Function[y]]"#,
+        r#"x\mapsto y\&"#,
+        r#"x\unicode{f4a1}y\&"#,
+    ),
+    (
+        r#"Function[Function[y, z]]"#,
+        r#"(y\mapsto z)\&"#,
+        r#"(y\unicode{f4a1}z)\&"#,
+    ),
+    (
+        r#"Function[x, Set[a, b]]"#,
+        r#"x\mapsto a=b"#,
+        r#"x\unicode{f4a1}a=b"#,
+    ),
+    (
+        r#"Function[x, CompoundExpression[a, b]]"#,
+        r#"x\mapsto(a;b)"#,
+        r#"x\unicode{f4a1}(a;b)"#,
+    ),
+    (
+        r#"Set[a, Function[x, y]]"#,
+        r#"a=x\mapsto y"#,
+        r#"a=x\unicode{f4a1}y"#,
+    ),
+    (
+        r#"Rule[a, Function[x, y]]"#,
+        r#"a\to(x\mapsto y)"#,
+        r#"a\to (x\unicode{f4a1}y)"#,
+    ),
+    (
+        r#"Set[Function[x, Set[a, b]], c]"#,
+        r#"(x\mapsto a=b)=c"#,
+        r#"(x\unicode{f4a1}a=b)=c"#,
+    ),
+    (
+        r#"Set[Function[x, Function[y, SetDelayed[a, b]]], c]"#,
+        r#"(x\mapsto y\mapsto a\text{:=}b)=c"#,
+        r#"(x\unicode{f4a1}y\unicode{f4a1}a\text{:=}b)=c"#,
+    ),
+    (
+        r#"Plus[Function[x, Set[a, b]], 1]"#,
+        r#"(x\mapsto a=b)+1"#,
+        r#"(x\unicode{f4a1}a=b)+1"#,
+    ),
+    (
+        r#"Function[x, Put[a, "b"]]"#,
+        r#"x\mapsto(a>>\text{b})"#,
+        r#"x\unicode{f4a1}(a>>\text{b})"#,
+    ),
+    // Names and strings as in the rest of the text: Greek names as letters, a message tag as text.
+    (
+        r#"Plus[MessageName[f, "t"], 1]"#,
+        r#"f\text{::}\text{t}+1"#,
+        r#"f\text{::}t+1"#,
+    ),
+    (
+        r#"MessageName[f, "$a"]"#,
+        r#"f\text{::}\text{\$a}"#,
+        r#"f\text{::}\text{$\$$a}"#,
+    ),
+    (
+        r#"MessageName[f, "t"][x]"#,
+        r#"f\text{::}\text{t}(x)"#,
+        r#"f\text{::}t(x)"#,
+    ),
+    (
+        r#"Pattern[alpha, Blank[]]"#,
+        r#"\text{$\alpha\_$}"#,
+        r#"\text{alpha$\_$}"#,
+    ),
+    (
+        r#"Pattern[alpha, Blank[mu]]"#,
+        r#"\text{$\alpha\_\mu$}"#,
+        r#"\text{alpha$\_$mu}"#,
+    ),
+    (
+        r#"Optional[Pattern[mu, Blank[]]]"#,
+        r#"\text{$\mu\_$.}"#,
+        r#"\text{mu$\_$.}"#,
+    ),
+    // A pure function in parentheses wherever an operator binds more tightly (Mathematica leaves some out).
+    (r#"Plus[Function[a], 1]"#, r#"(a\&)+1"#, r#"a\&+1"#),
+    (
+        r#"Repeated[Function[a]]"#,
+        r#"(a\&)\text{..}"#,
+        r#"a\&\text{..}"#,
+    ),
+    (r#"Times[Function[a], b]"#, r#"(a\&) b"#, r#"a\& b"#),
+    (r#"Dot[Function[a], b]"#, r#"(a\&).b"#, r#"a\&.b"#),
+    (r#"Factorial[Function[a]]"#, r#"(a\&)!"#, r#"a\&!"#),
+    (r#"Alternatives[Function[a], b]"#, r#"(a\&)|b"#, r#"a\&|b"#),
+    (
+        r#"Increment[Function[a]]"#,
+        r#"(a\&)\text{++}"#,
+        r#"a\&\text{++}"#,
+    ),
+    // Clearer than Mathematica's text.
+    (
+        r#"Times[-1, Rational[-1, 3]]"#,
+        r#"-\left(-\frac{1}{3}\right)"#,
+        r#"-\frac{-1}{3}"#,
+    ),
+    (
+        r#"Times[a, Rational[-1, 3]]"#,
+        r#"-\frac{a}{3}"#,
+        r#"\frac{1}{3} a (-1)"#,
+    ),
+    (
+        r#"Times[Rational[-2, 3], Plus[a, b]]"#,
+        r#"-\frac{2 (a+b)}{3}"#,
+        r#"-\frac{2}{3} (a+b)"#,
+    ),
+    (
+        r#"Times[Rational[-1, 3], Plus[a, b]]"#,
+        r#"-\frac{a+b}{3}"#,
+        r#"-\frac{1}{3} (a+b)"#,
+    ),
+    (
+        r#"Power[Pattern[x, Blank[]], 2]"#,
+        r#"\text{x$\_$}^2"#,
+        r#"\text{x$\_$}{}^2"#,
+    ),
+    (r#"Power[Blank[], 2]"#, r#"\_^2"#, r#"\_{}^2"#),
+    (r#"Repeated[1.]"#, r#"(1.)\text{..}"#, r#"1.\text{..}"#),
+];
+
+/// `src` with each `Rational[n, d]` of integers read as the number, as
+/// Mathematica reads it.
+fn numbers(e: &Expr) -> Expr {
+    let ExprKind::Normal { head, args } = e.kind() else {
+        return e.clone();
+    };
+    if head.is_symbol(system::Rational)
+        && let [n, d] = args
+        && let (Some(n), Some(d)) = (
+            n.as_number().and_then(Number::as_integer),
+            d.as_number().and_then(Number::as_integer),
+        )
+        && let Ok(q) = Rational::new(n.clone(), d.clone())
+    {
+        return Expr::number(q);
+    }
+    Expr::normal(numbers(head), args.iter().map(numbers))
+}
+
+fn tex_with_numbers(src: &str) -> String {
+    let ctx = Contexts::default();
+    let e = parse(src, &ctx).unwrap_or_else(|e| panic!("{src}: {e}"));
+    tex_form(&numbers(&e), &ctx).to_string()
+}
+
+#[test]
+fn operators_typeset_as_in_mathematica() {
+    for &(src, expected, mathematica) in OPERATORS {
+        assert_eq!(tex_with_numbers(src), expected, "{src}");
+        assert_eq!(tokens(expected), tokens(mathematica), "{src}");
+    }
+}
+
+#[test]
+fn operator_deviations() {
+    for &(src, expected, mathematica) in OPERATOR_DEVIATIONS {
+        assert_eq!(tex_with_numbers(src), expected, "{src}");
+        assert_ne!(tokens(expected), tokens(mathematica), "{src}");
+    }
+}
+
 #[test]
 fn names() {
     let symbol = |name| Expr::symbol(SymbolId::intern(name).unwrap());
@@ -752,8 +2415,17 @@ fn rational_numbers() {
     assert_eq!(tex_of(&power(q(1, 3))), r"\sqrt[3]{x}");
     assert_eq!(tex_of(&power(q(-1, 2))), r"\frac{1}{\sqrt{x}}");
     assert_eq!(tex_of(&power(q(2, 3))), "x^{2/3}");
+    // A negative exponent goes in the denominator, as Mathematica puts it.
     let product = Expr::normal(system::Times, [x(), power(q(-2, 3))]);
-    assert_eq!(tex_of(&product), "x x^{-2/3}");
+    assert_eq!(tex_of(&product), r"\frac{x}{x^{2/3}}");
+    let product = Expr::normal(
+        system::Times,
+        [Expr::number(Number::from(3)), power(q(-1, 2))],
+    );
+    assert_eq!(tex_of(&product), r"\frac{3}{\sqrt{x}}");
+    // So does the sign of a negative number in the numerator.
+    let product = Expr::normal(system::Times, [x(), q(-1, 3)]);
+    assert_eq!(tex_of(&product), r"-\frac{x}{3}");
     let product = Expr::normal(system::Times, [q(-2, 3), x()]);
     assert_eq!(tex_of(&product), r"-\frac{2 x}{3}");
     let minus = Expr::normal(system::Times, [Expr::number(Number::MINUS_ONE), q(-2, 3)]);
@@ -841,12 +2513,30 @@ fn deep_expressions_print() {
     let printed = tex_of(&e);
     assert!(balanced(&printed));
     assert!(printed.ends_with("+x) x+x) x"));
+    // Operators: `x\mapsto x\mapsto\dots`; `\neg(\neg(\dots))`, as
+    // Mathematica writes it, and rules grouped the wrong way, each in
+    // parentheses.
+    let mut functions = x.clone();
+    let mut nots = x.clone();
+    let mut rules = x.clone();
+    for _ in 0..depth {
+        functions = Expr::normal(system::Function, [x.clone(), functions]);
+        nots = Expr::normal(system::Not, [nots]);
+        rules = Expr::normal(system::Rule, [rules, x.clone()]);
+    }
+    let printed = tex_of(&functions);
+    assert_eq!(printed.len(), depth * r"x\mapsto ".len() + 1);
+    // `\neg x` innermost, with a space in place of the last parentheses.
+    assert_eq!(tex_of(&nots).len(), depth * r"\neg()".len());
+    let printed = tex_of(&rules);
+    assert!(balanced(&printed));
+    assert!(printed.starts_with("((("));
 }
 
 // --- Random expressions ----------------------------------------------------------
 
 fn leaf() -> impl Strategy<Value = Expr> {
-    const NAMES: [&str; 13] = [
+    const NAMES: [&str; 17] = [
         "Global`x",
         "Global`y",
         "Global`xy",
@@ -859,6 +2549,10 @@ fn leaf() -> impl Strategy<Value = Expr> {
         "System`E",
         "System`I",
         "System`Degree",
+        "System`Null",
+        "System`All",
+        "System`Less",
+        "System`LessEqual",
         "TexTest`z",
     ];
     let symbol = proptest::sample::select(&NAMES[..])
@@ -878,7 +2572,7 @@ fn leaf() -> impl Strategy<Value = Expr> {
         };
         Expr::number(n)
     });
-    let string = proptest::sample::select(&["t", "a b", "_$%#&{}~^\\\"", "α\n", ""][..])
+    let string = proptest::sample::select(&["t", "a b", "_$%#&{}~^\\\"", "α\n", "", "a.m"][..])
         .prop_map(Expr::string);
     prop_oneof![4 => symbol, 3 => number, 1 => string]
 }
@@ -894,18 +2588,81 @@ fn head() -> impl Strategy<Value = Expr> {
         "Global`f",
         "Global`g",
     ];
-    let named = proptest::sample::select(&HEADS[..])
-        .prop_map(|s| Expr::symbol(SymbolId::intern(s).unwrap()));
-    prop_oneof![5 => named, 1 => leaf()]
+    const OPERATORS: [&str; 54] = [
+        "System`Rule",
+        "System`RuleDelayed",
+        "System`TwoWayRule",
+        "System`Set",
+        "System`SetDelayed",
+        "System`UpSet",
+        "System`TagSet",
+        "System`TagUnset",
+        "System`AddTo",
+        "System`Equal",
+        "System`Less",
+        "System`SameQ",
+        "System`Inequality",
+        "System`Element",
+        "System`And",
+        "System`Or",
+        "System`Not",
+        "System`Dot",
+        "System`NonCommutativeMultiply",
+        "System`StringJoin",
+        "System`StringExpression",
+        "System`Alternatives",
+        "System`Factorial",
+        "System`Factorial2",
+        "System`Increment",
+        "System`PreIncrement",
+        "System`Decrement",
+        "System`Unset",
+        "System`Repeated",
+        "System`RepeatedNull",
+        "System`Part",
+        "System`Span",
+        "System`CompoundExpression",
+        "System`MessageName",
+        "System`Blank",
+        "System`BlankSequence",
+        "System`Pattern",
+        "System`Optional",
+        "System`PatternTest",
+        "System`Condition",
+        "System`Slot",
+        "System`SlotSequence",
+        "System`Out",
+        "System`Function",
+        "System`Map",
+        "System`Apply",
+        "System`MapApply",
+        "System`Composition",
+        "System`RightComposition",
+        "System`ReplaceAll",
+        "System`ReplaceRepeated",
+        "System`Get",
+        "System`Put",
+        "System`PutAppend",
+    ];
+    let symbol = |s: &&str| Expr::symbol(SymbolId::intern(s).unwrap());
+    let named = proptest::sample::select(&HEADS[..]).prop_map(move |s| symbol(&s));
+    let operator = proptest::sample::select(&OPERATORS[..]).prop_map(move |s| symbol(&s));
+    prop_oneof![4 => named, 4 => operator, 1 => leaf()]
 }
 
 fn tree() -> impl Strategy<Value = Expr> {
     leaf().prop_recursive(5, 64, 4, |inner| {
+        let derivative = Expr::symbol(system::Derivative);
         prop_oneof![
-            5 => (head(), proptest::collection::vec(inner.clone(), 0..4))
+            8 => (head(), proptest::collection::vec(inner.clone(), 0..4))
                 .prop_map(|(h, args)| Expr::normal(h, args)),
-            1 => (inner.clone(), proptest::collection::vec(inner, 0..3))
+            2 => (inner.clone(), proptest::collection::vec(inner.clone(), 0..3))
                 .prop_map(|(h, args)| Expr::normal(h, args)),
+            // `Derivative[n][f]`.
+            1 => (proptest::collection::vec(inner.clone(), 1..3), inner)
+                .prop_map(move |(orders, f)| {
+                    Expr::normal(Expr::normal(derivative.clone(), orders), [f])
+                }),
         ]
     })
 }
@@ -942,6 +2699,8 @@ fn typesets() {
     let mut texts: Vec<String> = MATHEMATICA
         .iter()
         .chain(DEVIATIONS)
+        .chain(OPERATORS)
+        .chain(OPERATOR_DEVIATIONS)
         .map(|&(_, ours, _)| ours.to_owned())
         .collect();
     let mut runner = proptest::test_runner::TestRunner::deterministic();

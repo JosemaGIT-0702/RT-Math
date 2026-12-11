@@ -19,9 +19,14 @@
 //!   replaced: `2\ 3.5` where Mathematica writes `2 3.5` (which reads 23.5),
 //!   `1.5\times 10^{-20}` where it writes text, and
 //!   `\left(1.5\times 10^{20}\right)^2` where it writes a double superscript.
-//! - Function notations (`\sin(x)`, `J_n(x)`) come from the crates that
-//!   define the functions; so far only arithmetic, `Sqrt`, lists and the
-//!   constants have theirs.
+//! - Function notations (`\sin(x)`, `J_n(x)`, `\frac{\partial f}{\partial
+//!   x}`) come from the crates that define the functions; so far only
+//!   arithmetic, `Sqrt`, lists, the constants and the operators have theirs.
+//! - Operators take Mathematica's signs and parentheses (`a\to b`,
+//!   `\text{x$\_$}`, `(a=b)=c`), with `x\mapsto x^2` and
+//!   `a\leftrightarrow b` where Mathematica writes `\unicode{...}`, which
+//!   only MathJax reads, and parentheses where its text is unclear:
+//!   `(a\&) b`, `-\frac{a}{3}` for `a (-1/3)`.
 
 use core::fmt;
 
@@ -106,9 +111,23 @@ impl fmt::Display for TeXForm<'_> {
 
 /// Symbols, strings, non-negative numbers, lists, roots.
 const ATOM: u16 = u16::MAX;
-/// `f(x)`, `\mathrm{Hold}[x]`.
+const MESSAGE: u16 = 7500;
+/// `<<\text{file}`.
+const GET: u16 = 7200;
+/// `f(x)`, `\mathrm{Hold}[x]`, `a[[1]]`.
 const CALL: u16 = 7000;
+const PATTERN_TEST: u16 = 6800;
+const INCREMENT: u16 = 6600;
+const COMPOSITION: u16 = 6500;
+const RIGHT_COMPOSITION: u16 = 6480;
+const MAP: u16 = 6200;
+const STRING_JOIN: u16 = 6000;
+/// Also `f'`: superscripts.
 const POWER: u16 = 5900;
+/// `a!`: below `^`, as Mathematica writes `x^2!` and `(a!)^2`.
+const FACTORIAL: u16 = 5850;
+const NON_COMMUTATIVE: u16 = 5100;
+const DOT: u16 = 4900;
 /// `\frac{a}{b}`: a factor without parentheses, a base with them.
 const FRAC: u16 = 4700;
 /// `1.5\times 10^{20}` and `{}^{\circ}`: likewise.
@@ -118,6 +137,26 @@ const TIMES: u16 = 4000;
 /// negative factor in parentheses, `a (-b)`.
 const MINUS: u16 = 3500;
 const PLUS: u16 = 3100;
+const SPAN: u16 = 3050;
+const COMPARE: u16 = 2900;
+const ELEMENT: u16 = 2500;
+const NOT: u16 = 2300;
+/// `\land` and `\lor`, as if they bound equally tightly: `a\lor (b\land c)`.
+const AND_OR: u16 = 2150;
+const REPEATED: u16 = 1700;
+const ALTERNATIVES: u16 = 1600;
+const PATTERN: u16 = 1500;
+const OPTIONAL: u16 = 1400;
+const STRING_EXPRESSION: u16 = 1350;
+const CONDITION: u16 = 1300;
+const TWO_WAY_RULE: u16 = 1250;
+const RULE: u16 = 1200;
+const REPLACE: u16 = 1100;
+const ASSIGN_OP: u16 = 1000;
+const FUNCTION: u16 = 900;
+const SET: u16 = 400;
+const PUT: u16 = 300;
+const COMPOUND: u16 = 100;
 
 // --- Notations ----------------------------------------------------------------
 
@@ -384,10 +423,11 @@ fn layout(expr: &Expr, names: &mut ShortNames<'_>) -> Layout {
         }
         ExprKind::String(s) => Layout::atom(string(s)),
         ExprKind::Number(n) => number(n),
-        ExprKind::Normal { head, args } => head
-            .as_symbol()
-            .and_then(|id| notation(id, args, names))
-            .unwrap_or_else(|| call(head, args)),
+        ExprKind::Normal { head, args } => match head.as_symbol() {
+            Some(id) => notation(id, args, names),
+            None => derivative(head, args),
+        }
+        .unwrap_or_else(|| call(head, args)),
     }
 }
 
@@ -405,7 +445,50 @@ fn notation(head: SymbolId, args: &[Expr], names: &mut ShortNames<'_>) -> Option
             _ => None,
         },
         system::List => Some(list(args)),
-        _ => None,
+        system::Part => part(args),
+        system::CompoundExpression => compound(args),
+        system::Span if (2..=3).contains(&args.len()) => Some(run(args, "\\text{;;}", SPAN)),
+        system::MessageName => message_name(args),
+        system::Blank | system::BlankSequence | system::BlankNullSequence => {
+            blank_text(None, head, args, false, names).map(Layout::atom)
+        }
+        system::Pattern => pattern(args, names),
+        system::Optional => optional(args, names),
+        system::PatternTest => match args {
+            [p, test] => Some(Layout {
+                prec: PATTERN_TEST,
+                pieces: vec![
+                    Piece::Expr(p.clone(), PATTERN_TEST + 1),
+                    Piece::Str("?"),
+                    Piece::Expr(test.clone(), ATOM),
+                ],
+            }),
+            _ => None,
+        },
+        system::Slot | system::SlotSequence => slot(head, args),
+        system::Out => out(args),
+        system::TagSet | system::TagSetDelayed | system::TagUnset => tag_set(head, args),
+        system::Inequality => inequality(args),
+        system::Function => function(args),
+        system::Get => match args {
+            [file] => Some(Layout {
+                prec: GET,
+                pieces: vec![Piece::Str("<<"), Piece::Text(string(file.as_str()?))],
+            }),
+            _ => None,
+        },
+        system::Put | system::PutAppend => match args {
+            [e, file] => Some(Layout {
+                prec: PUT,
+                pieces: vec![
+                    Piece::Expr(e.clone(), PUT + 1),
+                    Piece::Str(if head == system::Put { ">>" } else { ">>>" }),
+                    Piece::Text(string(file.as_str()?)),
+                ],
+            }),
+            _ => None,
+        },
+        _ => styled(head, args),
     }
 }
 
@@ -414,9 +497,16 @@ fn notation(head: SymbolId, args: &[Expr], names: &mut ShortNames<'_>) -> Option
 fn call(head: &Expr, args: &[Expr]) -> Layout {
     let bracket = match head.as_symbol() {
         Some(id) if id.name().context() == "System`" => Bracket::Square,
+        // As Mathematica writes it: `a[[1]][x]`.
+        _ if head.has_head(system::Part) => Bracket::Square,
         _ => Bracket::Paren,
     };
-    let mut pieces = vec![Piece::Expr(head.clone(), CALL), Piece::Open(bracket)];
+    // A superscript needs no parentheses, as Mathematica writes `a^b(x)`
+    // and `f'(x)`; other operators do: `(a b)(x)`, `(f\text{/@}x)(y)`.
+    let superscript =
+        head.has_head(system::Power) || head.head().is_some_and(|h| h.has_head(system::Derivative));
+    let min = if superscript { POWER } else { PATTERN_TEST };
+    let mut pieces = vec![Piece::Expr(head.clone(), min), Piece::Open(bracket)];
     for (i, arg) in args.iter().enumerate() {
         if i > 0 {
             pieces.push(Piece::Str(","));
@@ -519,53 +609,78 @@ fn symbol(id: SymbolId, names: &mut ShortNames<'_>) -> String {
 /// with no text form are written in math, as Mathematica does
 /// (`$\sim$` for `~`, `$\backslash$`), and so are Greek letters.
 fn string(s: &str) -> String {
-    let mut out = String::from("\\text{");
-    let mut math = false;
-    let mut put = |out: &mut String, in_math: bool, text: &str| {
-        if in_math != math {
-            out.push('$');
-            math = in_math;
-        } else if in_math && ends_with_control_word(out) && text.starts_with(char::is_alphabetic) {
-            out.push(' ');
-        }
-        out.push_str(text);
-    };
-    for c in s.chars() {
-        match c {
-            '_' | '$' | '%' | '#' | '&' | '{' | '}' => {
-                let mut escaped = String::from('\\');
-                escaped.push(c);
-                put(&mut out, false, &escaped);
-            }
-            '"' => put(&mut out, false, "\\texttt{\"}"),
-            '~' => put(&mut out, true, "\\sim"),
-            '^' => put(&mut out, true, "{}^{\\wedge}"),
-            '\\' => put(&mut out, true, "\\backslash"),
-            // As the string's escape reads: `\n`, `\001`.
-            c if c.is_control() => {
-                put(&mut out, true, "\\backslash");
-                let escape = match c {
-                    '\n' => "n".to_owned(),
-                    '\t' => "t".to_owned(),
-                    '\r' => "r".to_owned(),
-                    '\u{8}' => "b".to_owned(),
-                    '\u{C}' => "f".to_owned(),
-                    c => format!("{:03o}", u32::from(c)),
-                };
-                put(&mut out, false, &escape);
-            }
-            c => match letter_command(c) {
-                Some(command) if command.starts_with('\\') => put(&mut out, true, command),
-                Some(letter) => put(&mut out, false, letter),
-                None => put(&mut out, false, c.encode_utf8(&mut [0; 4])),
-            },
+    let mut text = Text::new();
+    text.chars(s);
+    text.finish()
+}
+
+/// Text in `\text{...}`, with the characters that need it in `$...$`.
+struct Text {
+    out: String,
+    math: bool,
+}
+
+impl Text {
+    fn new() -> Text {
+        Text {
+            out: String::from("\\text{"),
+            math: false,
         }
     }
-    if math {
-        out.push('$');
+
+    /// Appends `s`, in math or not.
+    fn put(&mut self, math: bool, s: &str) {
+        if math != self.math {
+            self.out.push('$');
+            self.math = math;
+        } else if math && ends_with_control_word(&self.out) && s.starts_with(char::is_alphabetic) {
+            self.out.push(' ');
+        }
+        self.out.push_str(s);
     }
-    out.push('}');
-    out
+
+    /// Appends the characters of `s`, escaped.
+    fn chars(&mut self, s: &str) {
+        for c in s.chars() {
+            match c {
+                '_' | '$' | '%' | '#' | '&' | '{' | '}' => {
+                    let escaped = format!("\\{c}");
+                    self.put(false, &escaped);
+                }
+                '"' => self.put(false, "\\texttt{\"}"),
+                '~' => self.put(true, "\\sim"),
+                '^' => self.put(true, "{}^{\\wedge}"),
+                '\\' => self.put(true, "\\backslash"),
+                '`' => self.put(true, "\\grave{}"),
+                // As the string's escape reads: `\n`, `\001`.
+                c if c.is_control() => {
+                    self.put(true, "\\backslash");
+                    let escape = match c {
+                        '\n' => "n".to_owned(),
+                        '\t' => "t".to_owned(),
+                        '\r' => "r".to_owned(),
+                        '\u{8}' => "b".to_owned(),
+                        '\u{C}' => "f".to_owned(),
+                        c => format!("{:03o}", u32::from(c)),
+                    };
+                    self.put(false, &escape);
+                }
+                c => match letter_command(c) {
+                    Some(command) if command.starts_with('\\') => self.put(true, command),
+                    Some(letter) => self.put(false, letter),
+                    None => self.put(false, c.encode_utf8(&mut [0; 4])),
+                },
+            }
+        }
+    }
+
+    fn finish(mut self) -> String {
+        if self.math {
+            self.out.push('$');
+        }
+        self.out.push('}');
+        self.out
+    }
 }
 
 /// `7`, `-7`, `\frac{1}{3}`, `1.5`, `1.5\times 10^{20}`.
@@ -645,6 +760,13 @@ fn braced(text: &str) -> String {
 /// `a+b-c`: a term after the first with a negative coefficient is written
 /// after `-`, negated.
 fn plus(args: &[Expr]) -> Option<Layout> {
+    if let [single] = args {
+        // `+a`, as Mathematica writes `Plus[a]`.
+        return Some(Layout {
+            prec: MINUS,
+            pieces: vec![Piece::Str("+"), Piece::Expr(single.clone(), MINUS + 1)],
+        });
+    }
     let terms = flatten(system::Plus, args);
     let (first, rest) = terms.split_first()?;
     if rest.is_empty() {
@@ -769,7 +891,7 @@ fn split_fraction(factors: &[Expr]) -> (Vec<Expr>, Vec<Expr>) {
 }
 
 /// What `f` puts in a denominator: `x` for `x^-1`, `x^2` for `x^-2`,
-/// `x^{1.5}` for `x^-1.5`.
+/// `x^{1.5}` for `x^-1.5`, `\sqrt{x}` for `x^{-1/2}`.
 fn denominator(f: &Expr) -> Option<Expr> {
     if !f.has_head(system::Power) {
         return None;
@@ -777,9 +899,7 @@ fn denominator(f: &Expr) -> Option<Expr> {
     let [base, exponent] = f.args() else {
         return None;
     };
-    let n = exponent
-        .as_number()
-        .filter(|n| n.is_negative() && n.as_rational().is_none())?;
+    let n = exponent.as_number().filter(|n| n.is_negative())?;
     Some(if n == &Number::MINUS_ONE {
         base.clone()
     } else {
@@ -789,9 +909,23 @@ fn denominator(f: &Expr) -> Option<Expr> {
 
 /// `\frac{num}{den}`, with `1` for an empty numerator. A sign in the
 /// denominator goes in front, as Mathematica puts it: `a/-b` is
-/// `-\frac{a}{b}`.
+/// `-\frac{a}{b}`; so does the sign of a negative number in the
+/// numerator: `-\frac{a}{3}` for `a (-1/3)`.
 fn fraction(num: &[Expr], den: &[Expr]) -> Layout {
     let mut negative = false;
+    let mut num: Vec<Expr> = num
+        .iter()
+        .map(|f| match f.as_number() {
+            Some(n) if n.is_negative() => {
+                negative = !negative;
+                Expr::number(-n)
+            }
+            _ => f.clone(),
+        })
+        .collect();
+    if num.len() > 1 {
+        num.retain(|f| f.as_number().is_none_or(|n| n != &Number::ONE));
+    }
     let den: Vec<Expr> = den
         .iter()
         .map(|d| match negated_term(d) {
@@ -807,7 +941,7 @@ fn fraction(num: &[Expr], den: &[Expr]) -> Layout {
         pieces.push(Piece::Str("-"));
     }
     pieces.push(Piece::Str("\\frac{"));
-    fraction_part(&mut pieces, num);
+    fraction_part(&mut pieces, &num);
     pieces.push(Piece::Str("}{"));
     fraction_part(&mut pieces, &den);
     pieces.push(Piece::Str("}"));
@@ -831,11 +965,28 @@ fn fraction_part(pieces: &mut Vec<Piece>, factors: &[Expr]) {
 /// more tightly than a product.
 fn factors_of(pieces: &mut Vec<Piece>, factors: &[Expr]) {
     for (i, f) in factors.iter().enumerate() {
+        let min = if i == 0 {
+            // A sign in front needs no parentheses: `+a b`.
+            MINUS
+        } else if prefixed(f) {
+            // `a (\text{--}b)`, as `a (-b)`.
+            ATOM
+        } else {
+            TIMES + 1
+        };
         if i > 0 {
             pieces.push(Piece::Space);
         }
-        pieces.push(Piece::Expr(f.clone(), TIMES + 1));
+        pieces.push(Piece::Expr(f.clone(), min));
     }
+}
+
+/// Whether `e` is written with a prefix operator that binds tightly:
+/// `\text{++}a`, `+a`.
+fn prefixed(e: &Expr) -> bool {
+    e.has_head(system::PreIncrement)
+        || e.has_head(system::PreDecrement)
+        || (e.has_head(system::Plus) && e.args().len() == 1)
 }
 
 /// `x^2`, `x^{a+b}`, `\sqrt{x}`, `\sqrt[3]{x}`, `\frac{1}{x^2}`.
@@ -979,4 +1130,535 @@ fn exact_value(e: &Expr) -> Option<Number> {
         return Some(product);
     }
     None
+}
+
+// --- Operators ----------------------------------------------------------------
+
+/// How a head with an ordinary operator form is written.
+#[derive(Debug, Clone, Copy)]
+enum Style {
+    /// `a.b.c`, with nested runs flattened (deviation 13).
+    Flat(&'static str, u16),
+    /// `a=b=c`, `a|b|c`: a run of operands, kept nested.
+    Run(&'static str, u16),
+    /// `a\text{/.}\,b`, grouped to the left.
+    Left(&'static str, u16),
+    /// `a\to b`, grouped to the right.
+    Right(&'static str, u16),
+    /// `\neg a`.
+    Prefix(&'static str, u16),
+    /// `a!`.
+    Postfix(&'static str, u16),
+}
+
+/// Heads with an ordinary operator form, written as Mathematica's `TeXForm`
+/// writes them. Operators with no mathematical sign are written as their
+/// text, `\text{/@}`.
+const STYLES: &[(SymbolId, Style)] = {
+    use Style::{Flat, Left, Postfix, Prefix, Right, Run};
+    &[
+        (system::Dot, Flat(".", DOT)),
+        (
+            system::NonCommutativeMultiply,
+            Flat("\\text{**}", NON_COMMUTATIVE),
+        ),
+        (system::And, Flat("\\land", AND_OR)),
+        (system::Or, Flat("\\lor", AND_OR)),
+        (system::Composition, Flat("\\text{@*}", COMPOSITION)),
+        (
+            system::RightComposition,
+            Flat("\\text{/*}", RIGHT_COMPOSITION),
+        ),
+        (
+            system::StringExpression,
+            Flat("\\sim\\sim", STRING_EXPRESSION),
+        ),
+        (system::StringJoin, Flat("<>", STRING_JOIN)),
+        (system::Alternatives, Run("|", ALTERNATIVES)),
+        (system::SameQ, Run("\\text{===}", COMPARE)),
+        (system::UnsameQ, Run("\\text{=!=}", COMPARE)),
+        (system::Equal, Run("=", COMPARE)),
+        (system::Unequal, Run("\\neq", COMPARE)),
+        (system::Less, Run("<", COMPARE)),
+        (system::LessEqual, Run("\\leq", COMPARE)),
+        (system::Greater, Run(">", COMPARE)),
+        (system::GreaterEqual, Run("\\geq", COMPARE)),
+        (system::Element, Run("\\in", ELEMENT)),
+        (system::ReplaceAll, Left("\\text{/.}\\,", REPLACE)),
+        (system::ReplaceRepeated, Left("\\text{//.}\\,", REPLACE)),
+        (system::Condition, Left("\\text{/;}", CONDITION)),
+        (system::Rule, Right("\\to", RULE)),
+        (system::RuleDelayed, Right(":\\to", RULE)),
+        // Mathematica: `\unicode{f120}`, which only MathJax reads.
+        (system::TwoWayRule, Right("\\leftrightarrow", TWO_WAY_RULE)),
+        (system::AddTo, Right("\\text{+=}", ASSIGN_OP)),
+        (system::SubtractFrom, Right("\\text{-=}", ASSIGN_OP)),
+        (system::TimesBy, Right("\\text{*=}", ASSIGN_OP)),
+        (system::DivideBy, Right("\\text{/=}", ASSIGN_OP)),
+        (system::ApplyTo, Right("\\text{//=}", ASSIGN_OP)),
+        (system::Set, Right("=", SET)),
+        (system::SetDelayed, Right("\\text{:=}", SET)),
+        (system::UpSet, Right("\\text{${}^{\\wedge}$=}", SET)),
+        (system::UpSetDelayed, Right("\\text{${}^{\\wedge}$:=}", SET)),
+        (system::Map, Right("\\text{/@}", MAP)),
+        (system::MapAll, Right("\\text{//@}", MAP)),
+        (system::Apply, Right("\\text{@@}", MAP)),
+        (system::MapApply, Right("\\text{@@@}", MAP)),
+        (system::Not, Prefix("\\neg", NOT)),
+        (system::PreIncrement, Prefix("\\text{++}", INCREMENT)),
+        (system::PreDecrement, Prefix("\\text{--}", INCREMENT)),
+        (system::Factorial, Postfix("!", FACTORIAL)),
+        (system::Factorial2, Postfix("\\text{!!}", FACTORIAL)),
+        (system::Increment, Postfix("\\text{++}", INCREMENT)),
+        (system::Decrement, Postfix("\\text{--}", INCREMENT)),
+        // Mathematica writes `a=.` as tightly as `a++`: `a\text{=.}+b`.
+        (system::Unset, Postfix("\\text{=.}", INCREMENT)),
+        (system::Repeated, Postfix("\\text{..}", REPEATED)),
+        (system::RepeatedNull, Postfix("\\text{...}", REPEATED)),
+    ]
+};
+
+/// The layout of a head in [`STYLES`].
+fn styled(head: SymbolId, args: &[Expr]) -> Option<Layout> {
+    let &(_, style) = STYLES.iter().find(|(h, _)| *h == head)?;
+    let (op, prec, pieces) = match (style, args) {
+        (Style::Flat(op, prec), _) => {
+            let operands = flatten(head, args);
+            if operands.len() < 2 {
+                return None;
+            }
+            let mut layout = run(&operands, op, prec);
+            if head == system::Dot && operands.iter().any(headless_blank) {
+                // `(\_).b`, as Mathematica writes it, not `\_.b`, which
+                // reads as an optional blank.
+                layout.pieces = Vec::with_capacity(4 * operands.len());
+                for (i, operand) in operands.iter().enumerate() {
+                    if i > 0 {
+                        layout.pieces.push(Piece::Str(op));
+                    }
+                    if headless_blank(operand) {
+                        layout.pieces.extend(parenthesized(operand));
+                    } else {
+                        layout.pieces.push(Piece::Expr(operand.clone(), prec + 1));
+                    }
+                }
+            }
+            return Some(layout);
+        }
+        (Style::Run(op, prec), _) => {
+            return (args.len() >= 2).then(|| run(args, op, prec));
+        }
+        (Style::Left(op, prec), [a, b]) => (
+            op,
+            prec,
+            vec![
+                Piece::Expr(a.clone(), prec),
+                Piece::Expr(b.clone(), prec + 1),
+            ],
+        ),
+        (Style::Right(op, prec), [a, b]) => (
+            op,
+            prec,
+            vec![
+                Piece::Expr(a.clone(), prec + 1),
+                Piece::Expr(b.clone(), prec),
+            ],
+        ),
+        (Style::Prefix(op, prec), [a]) => {
+            return Some(Layout {
+                prec,
+                pieces: vec![Piece::Str(op), Piece::Expr(a.clone(), prec + 1)],
+            });
+        }
+        (Style::Postfix(op, prec), [a]) => {
+            let mut pieces = match head {
+                // `a\text{++}\text{++}`, as Mathematica writes it; but
+                // `(a!)!`, not `a!!`, and `(a\text{..})\text{..}`.
+                system::Increment | system::Decrement => vec![Piece::Expr(a.clone(), prec)],
+                // `(1)\text{..}` and `(\_)\text{..}`, as Mathematica writes
+                // them: no dot beside a dot.
+                system::Repeated | system::RepeatedNull
+                    if a.as_number().is_some() || headless_blank(a) =>
+                {
+                    parenthesized(a)
+                }
+                _ => vec![Piece::Expr(a.clone(), prec + 1)],
+            };
+            pieces.push(Piece::Str(op));
+            return Some(Layout { prec, pieces });
+        }
+        _ => return None,
+    };
+    let mut pieces = pieces;
+    pieces.insert(1, Piece::Str(op));
+    Some(Layout { prec, pieces })
+}
+
+/// `a op b op c`, each operand that binds no more tightly than the
+/// operator in parentheses: `(a=b)=c`.
+fn run(operands: &[Expr], op: &'static str, prec: u16) -> Layout {
+    let mut pieces = Vec::with_capacity(2 * operands.len());
+    for (i, operand) in operands.iter().enumerate() {
+        if i > 0 {
+            pieces.push(Piece::Str(op));
+        }
+        pieces.push(Piece::Expr(operand.clone(), prec + 1));
+    }
+    Layout { prec, pieces }
+}
+
+/// `e[[i,j]]`.
+fn part(args: &[Expr]) -> Option<Layout> {
+    let (e, parts) = args.split_first()?;
+    if parts.is_empty() {
+        return None;
+    }
+    let mut pieces = vec![Piece::Expr(e.clone(), CALL), Piece::Str("[[")];
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 {
+            pieces.push(Piece::Str(","));
+        }
+        pieces.push(Piece::Expr(p.clone(), 0));
+    }
+    pieces.push(Piece::Str("]]"));
+    Some(Layout { prec: CALL, pieces })
+}
+
+/// `a;b`, and `a;` for `CompoundExpression[a, Null]`.
+fn compound(args: &[Expr]) -> Option<Layout> {
+    if args.len() < 2 {
+        return None;
+    }
+    let mut pieces = Vec::with_capacity(2 * args.len());
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            pieces.push(Piece::Str(";"));
+        }
+        if i + 1 < args.len() || !arg.is_symbol(system::Null) {
+            pieces.push(Piece::Expr(arg.clone(), COMPOUND + 1));
+        }
+    }
+    Some(Layout {
+        prec: COMPOUND,
+        pieces,
+    })
+}
+
+/// `f\text{::}\text{tag}`, with one or two tags.
+fn message_name(args: &[Expr]) -> Option<Layout> {
+    let (f, tags) = args.split_first()?;
+    f.as_symbol()?;
+    if !(1..=2).contains(&tags.len()) {
+        return None;
+    }
+    let mut pieces = vec![Piece::Expr(f.clone(), ATOM)];
+    for tag in tags {
+        pieces.push(Piece::Str("\\text{::}"));
+        pieces.push(Piece::Text(string(tag.as_str()?)));
+    }
+    Some(Layout {
+        prec: MESSAGE,
+        pieces,
+    })
+}
+
+/// A blank as Mathematica writes it: `\_` and `\_\_` alone, otherwise as
+/// text with its pattern name and head, `\text{x$\_$h}`, and a dot for an
+/// optional one, `\text{x$\_$.}`. `None` for a blank whose head is not a
+/// symbol.
+fn blank_text(
+    name: Option<SymbolId>,
+    blank: SymbolId,
+    args: &[Expr],
+    optional: bool,
+    names: &mut ShortNames<'_>,
+) -> Option<String> {
+    let underscores = match blank {
+        system::Blank => "\\_",
+        system::BlankSequence => "\\_\\_",
+        system::BlankNullSequence => "\\_\\_\\_",
+        _ => return None,
+    };
+    let head = match args {
+        [] => None,
+        [h] => Some(h.as_symbol()?),
+        _ => return None,
+    };
+    if name.is_none() && head.is_none() && !optional {
+        return Some(underscores.to_owned());
+    }
+    let mut text = Text::new();
+    // Each name as its symbol reads: `\text{$\alpha\_$}` for `alpha_`.
+    let mut name_of = |text: &mut Text, id: SymbolId| {
+        let name = id.name();
+        if !names.prints_short(id) {
+            text.chars(name.as_str());
+        } else if name.context() != "System`" && GREEK_NAMES.contains(&name.short()) {
+            match name.short() {
+                "omicron" => text.put(false, "o"),
+                greek => text.put(true, &format!("\\{greek}")),
+            }
+        } else {
+            text.chars(name.short());
+        }
+    };
+    if let Some(name) = name {
+        name_of(&mut text, name);
+    }
+    text.put(true, underscores);
+    if let Some(head) = head {
+        name_of(&mut text, head);
+    }
+    if optional {
+        text.put(false, ".");
+    }
+    Some(text.finish())
+}
+
+/// The blank `e` is, as its head and arguments.
+fn as_blank(e: &Expr) -> Option<(SymbolId, &[Expr])> {
+    let head = e.head()?.as_symbol()?;
+    matches!(
+        head,
+        system::Blank | system::BlankSequence | system::BlankNullSequence
+    )
+    .then(|| (head, e.args()))
+}
+
+/// `(e)`, whatever `e` is.
+fn parenthesized(e: &Expr) -> Vec<Piece> {
+    vec![
+        Piece::Open(Bracket::Paren),
+        Piece::Expr(e.clone(), 0),
+        Piece::Close(Bracket::Paren),
+    ]
+}
+
+/// Whether `e` is `_`, `__` or `___`.
+fn headless_blank(e: &Expr) -> bool {
+    as_blank(e).is_some_and(|(_, args)| args.is_empty())
+}
+
+/// `\text{x$\_$h}`, or `x:p`.
+fn pattern(args: &[Expr], names: &mut ShortNames<'_>) -> Option<Layout> {
+    let [name, p] = args else {
+        return None;
+    };
+    let id = name.as_symbol()?;
+    if let Some((blank, blank_args)) = as_blank(p)
+        && let Some(text) = blank_text(Some(id), blank, blank_args, false, names)
+    {
+        return Some(Layout::atom(text));
+    }
+    Some(Layout {
+        prec: PATTERN,
+        pieces: vec![
+            Piece::Expr(name.clone(), ATOM),
+            Piece::Str(":"),
+            Piece::Expr(p.clone(), PATTERN + 1),
+        ],
+    })
+}
+
+/// `\text{x$\_$.}`, `\text{$\_$.}`; `p:d`.
+fn optional(args: &[Expr], names: &mut ShortNames<'_>) -> Option<Layout> {
+    match args {
+        [p] => {
+            // Only a single blank without a head has the form `_.`.
+            let bare = |e: &Expr| e.has_head(system::Blank) && e.args().is_empty();
+            let text = if bare(p) {
+                blank_text(None, system::Blank, &[], true, names)?
+            } else if p.has_head(system::Pattern)
+                && let [name, b] = p.args()
+                && bare(b)
+            {
+                blank_text(Some(name.as_symbol()?), system::Blank, &[], true, names)?
+            } else {
+                return None;
+            };
+            Some(Layout::atom(text))
+        }
+        [p, default] => {
+            let named = p.has_head(system::Pattern)
+                && p.args().len() == 2
+                && p.args()[0].as_symbol().is_some();
+            if !named && as_blank(p).is_none() {
+                return None;
+            }
+            Some(Layout {
+                prec: OPTIONAL,
+                pieces: vec![
+                    Piece::Expr(p.clone(), OPTIONAL + 1),
+                    Piece::Str(":"),
+                    Piece::Expr(default.clone(), OPTIONAL),
+                ],
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `\text{$\#$1}`, `\text{$\#$name}`, `\text{$\#\#$2}`.
+fn slot(head: SymbolId, args: &[Expr]) -> Option<Layout> {
+    let [arg] = args else {
+        return None;
+    };
+    let mut text = Text::new();
+    text.put(
+        true,
+        if head == system::Slot {
+            "\\#"
+        } else {
+            "\\#\\#"
+        },
+    );
+    if let Some(n) = arg.as_number().and_then(Number::as_integer) {
+        if n.is_negative() {
+            return None;
+        }
+        text.put(false, &n.to_string());
+    } else {
+        // Mathematica writes `SlotSequence["a"]` as a call.
+        text.chars(arg.as_str().filter(|_| head == system::Slot)?);
+    }
+    Some(Layout::atom(text.finish()))
+}
+
+/// `\%`, `\%\%` for `Out[]`, `Out[-2]`; `\text{$\%$3}` for `Out[3]`.
+fn out(args: &[Expr]) -> Option<Layout> {
+    let n = match args {
+        [] => -1,
+        [n] => n.as_number()?.as_integer()?.to_i64()?,
+        _ => return None,
+    };
+    if n > 0 {
+        let mut text = Text::new();
+        text.put(true, "\\%");
+        text.put(false, &n.to_string());
+        return Some(Layout::atom(text.finish()));
+    }
+    let count = usize::try_from(n.checked_neg()?).ok().filter(|&k| k >= 1)?;
+    Some(Layout::atom("\\%".repeat(count)))
+}
+
+/// `f\text{/:}g=b`, `f\text{/:}g\text{:=}b`, `f\text{/:}g\text{=.}`.
+fn tag_set(head: SymbolId, args: &[Expr]) -> Option<Layout> {
+    let (op, operands) = match (head, args) {
+        (system::TagSet, [_, _, _]) => ("=", args),
+        (system::TagSetDelayed, [_, _, _]) => ("\\text{:=}", args),
+        (system::TagUnset, [_, _]) => ("\\text{=.}", args),
+        _ => return None,
+    };
+    let mut pieces = vec![
+        Piece::Expr(operands[0].clone(), SET + 1),
+        Piece::Str("\\text{/:}"),
+        Piece::Expr(operands[1].clone(), SET + 1),
+        Piece::Str(op),
+    ];
+    if let Some(value) = operands.get(2) {
+        pieces.push(Piece::Expr(value.clone(), SET + 1));
+    }
+    Some(Layout { prec: SET, pieces })
+}
+
+/// `a<b\leq c`: comparisons only, as Mathematica writes them.
+fn inequality(args: &[Expr]) -> Option<Layout> {
+    if args.len() < 3 || args.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut pieces = Vec::with_capacity(args.len());
+    for (i, arg) in args.iter().enumerate() {
+        if i % 2 == 0 {
+            pieces.push(Piece::Expr(arg.clone(), COMPARE + 1));
+            continue;
+        }
+        let op = match arg.as_symbol()? {
+            system::Equal => "=",
+            system::Unequal => "\\neq",
+            system::Less => "<",
+            system::LessEqual => "\\leq",
+            system::Greater => ">",
+            system::GreaterEqual => "\\geq",
+            _ => return None,
+        };
+        pieces.push(Piece::Str(op));
+    }
+    Some(Layout {
+        prec: COMPARE,
+        pieces,
+    })
+}
+
+/// `body\&`, and `x\mapsto body` where Mathematica writes
+/// `x\unicode{f4a1}body`, which only MathJax reads.
+fn function(args: &[Expr]) -> Option<Layout> {
+    match args {
+        [body] => Some(Layout {
+            prec: FUNCTION,
+            pieces: vec![Piece::Expr(body.clone(), FUNCTION + 1), Piece::Str("\\&")],
+        }),
+        [params, body] => {
+            // The body of `|->` takes in an assignment, `x\mapsto a=b`, as
+            // Mathematica reads `x |-> a = b`; the function then binds as
+            // loosely as the assignment: `(x\mapsto a=b)=c`. So may one
+            // with a body `y\mapsto ...`, without looking further down.
+            let nested = body.has_head(system::Function) && body.args().len() == 2;
+            let prec = if nested || assignment(body) {
+                SET
+            } else {
+                FUNCTION
+            };
+            Some(Layout {
+                prec,
+                pieces: vec![
+                    Piece::Expr(params.clone(), ATOM),
+                    Piece::Str("\\mapsto"),
+                    Piece::Expr(body.clone(), prec),
+                ],
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether `e` is written as an assignment, `a=b` or `f\text{/:}g=b`.
+fn assignment(e: &Expr) -> bool {
+    match e.head().and_then(Expr::as_symbol) {
+        Some(system::Set | system::SetDelayed | system::UpSet | system::UpSetDelayed) => {
+            e.args().len() == 2
+        }
+        Some(system::TagSet | system::TagSetDelayed) => e.args().len() == 3,
+        Some(system::TagUnset) => e.args().len() == 2,
+        _ => false,
+    }
+}
+
+/// `f'`, `f''`, `f^{(3)}`, `f^{(1,0)}`: `Derivative[n][f]`.
+fn derivative(head: &Expr, args: &[Expr]) -> Option<Layout> {
+    let ([f], orders) = (args, head.args()) else {
+        return None;
+    };
+    if !head.has_head(system::Derivative) || orders.is_empty() {
+        return None;
+    }
+    let mut pieces = vec![Piece::Expr(f.clone(), POWER + 1), Piece::Tall];
+    let order = |n: i64| orders[0].as_number() == Some(&Number::from(n));
+    if orders.len() == 1 && order(1) {
+        pieces.push(Piece::Str("'"));
+    } else if orders.len() == 1 && order(2) {
+        pieces.push(Piece::Str("''"));
+    } else {
+        pieces.push(Piece::Str("^{("));
+        for (i, n) in orders.iter().enumerate() {
+            if i > 0 {
+                pieces.push(Piece::Str(","));
+            }
+            pieces.push(Piece::Expr(n.clone(), 0));
+        }
+        pieces.push(Piece::Str(")}"));
+    }
+    Some(Layout {
+        prec: POWER,
+        pieces,
+    })
 }

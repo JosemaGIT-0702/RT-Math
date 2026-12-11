@@ -384,7 +384,9 @@ generators. *Decided 2026-12-09:*
     print as well as built-in ones. `rtm-lang` knows only the notation of
     what `rtm-core` defines: arithmetic, `Sqrt`, lists, the constants and
     the operators. Until the evaluator defines `Sin`, `Sin[x]` reads as
-    ``Global`Sin`` and prints as `\mathit{Sin}(x)`.
+    ``Global`Sin`` and prints as `\mathit{Sin}(x)`, and `D[f, x]`, which
+    has no operator, prints as `\mathrm{D}[f,x]`. `f'` is an operator:
+    `f'`, `f''(x)`, `f^{(3)}`, `f^{(1,0)}`, as in Mathematica.
   - **Deviation 13** holds as in `InputForm`: `(a + b) + c` is `a+b+c`.
   - **Reals keep every digit:** `3.141592653589793`, where Mathematica
     rounds machine reals to six (`3.14159`), so that a pasted result never
@@ -397,7 +399,9 @@ generators. *Decided 2026-12-09:*
     two of its escape.
   - **Text that LaTeX cannot typeset, or typesets as something else,** is
     replaced: `x |-> x^2` and `Function[x, x^2]` are `x\mapsto x^2`
-    (Mathematica: `x\unicode{f4a1}x^2`, which only MathJax reads); `2*3.5`
+    (Mathematica: `x\unicode{f4a1}x^2`, which only MathJax reads), and
+    `a <-> b` is `a\leftrightarrow b` (Mathematica: `\unicode{f120}`);
+    `2*3.5`
     is `2\ 3.5` (Mathematica: `2 3.5`, which typesets as 23.5);
     `1.5*^-20` is `1.5\times 10^{-20}` (Mathematica: a `\text{...}` of
     its input form); a superscript as a base gets parentheses,
@@ -406,6 +410,21 @@ generators. *Decided 2026-12-09:*
     LaTeX command, such as koppa, are written as themselves, which needs
     XeLaTeX or LuaLaTeX (Mathematica: `\mathsym{\koppa}`, which is not
     LaTeX).
+  - **Operators** are written with Mathematica's signs (`\to`, `\land`,
+    `\neq`, `\text{/@}`, `\text{x$\_$h}`, `a[[1]]`, `\%`, `\text{$\#$1}`)
+    and its parentheses (`(a=b)=c`, `\neg (\neg a)`, `(f\text{/@}x)(y)`,
+    `(1)\text{..}`), and `x\mapsto a=b` reads as `x |-> a = b` does.
+    Where Mathematica's are unclear, the text is clearer: a pure function
+    `a\&` is in parentheses wherever an operator binds more tightly,
+    `(a\&) b` (Mathematica: `a\& b` but `(a\&)\to b`); the sign of a
+    negative number goes in front of a fraction, `-\frac{a}{3}` for
+    `a*(-1/3)` (Mathematica: `\frac{1}{3} a (-1)`), and `-2/3 (a+b)` is
+    `-\frac{2 (a+b)}{3}` as `1/3 (a+b)` is `\frac{a+b}{3}` (Mathematica:
+    `-\frac{2}{3} (a+b)`); a pattern as a base has no empty group, `\_^2`
+    (Mathematica: `\_{}^2`); `(1.)\text{..}` as `(1)\text{..}`. A pattern
+    name prints as its symbol, `\text{$\alpha\_$}` for `alpha_`, and a
+    message tag is always text, `f\text{::}\text{t}` (Mathematica:
+    `f\text{::}t` for one letter).
 
   The text needs `amsmath`, and `amssymb` for a few letters (`\digamma`,
   `\varkappa`). Each output in the tests was checked against Mathematica's,
@@ -529,3 +548,7 @@ Amended on 2026-12-11 (`TeXForm` printer): reals keep every digit; string
 escapes; Mathematica's `TeXForm` text that does not typeset (`2 3.5`,
 `\text{1.5$\grave{ }$*...}`, double superscripts, `\mathsym`) is replaced;
 only lowercase Greek names become letters.
+
+Amended on 2026-12-11 (`TeXForm` operators): the operators in Mathematica's
+signs and parentheses, `\leftrightarrow` for `TwoWayRule`, `D` left to the
+crate that defines it, and clearer text where Mathematica's is unclear.
