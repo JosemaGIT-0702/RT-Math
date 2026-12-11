@@ -212,3 +212,19 @@ proptest! {
         prop_assert_eq!(x.cmp_by_name(y) == Ordering::Equal, x == y);
     }
 }
+
+#[test]
+fn all_lists_every_symbol_in_creation_order() {
+    let before: Vec<_> = SymbolId::all().collect();
+    assert_eq!(before[..system::NAMES.len()], {
+        let fixed: Vec<_> = (0..system::NAMES.len())
+            .map(|i| sym(system::NAMES[i]))
+            .collect();
+        fixed
+    });
+    let fresh = sym("AllTest`fresh");
+    let after: Vec<_> = SymbolId::all().collect();
+    assert!(after.contains(&fresh));
+    // Ids are dense: the list is 0, 1, 2, ...
+    assert!(after.iter().enumerate().all(|(i, id)| id.index() == i));
+}

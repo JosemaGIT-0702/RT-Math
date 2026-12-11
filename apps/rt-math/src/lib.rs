@@ -16,11 +16,15 @@
 //! | [`diagnostic`] | errors and warnings, with the source line and a caret |
 //! | [`repl`] | the interactive REPL, in a terminal |
 //! | [`render`] | the lines the REPL prints below an input |
+//! | [`highlight`] | colors the input as it is typed, matches brackets |
+//! | [`complete`] | Tab completion of symbol names |
 //! | [`plain`] | plain mode, for a file or piped input |
 //! | [`cli`] | the command line |
 
 pub mod cli;
+pub mod complete;
 pub mod diagnostic;
+pub mod highlight;
 pub mod plain;
 pub mod render;
 pub mod repl;

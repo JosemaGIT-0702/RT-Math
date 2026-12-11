@@ -586,6 +586,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "nu-ansi-term",
+ "proptest",
  "reedline",
  "rtm-core",
  "rtm-lang",

@@ -117,6 +117,23 @@ impl SymbolId {
         TABLE.lookup(full_name)
     }
 
+    /// Every symbol in the table, in the order they were created.
+    ///
+    /// The list is the table as it was when called: symbols created while
+    /// it is being walked are left out. For tools that list names, such as
+    /// a REPL completing what is typed; temporary symbols are included
+    /// (filter with [`SymbolId::is_temporary`]).
+    pub fn all() -> impl ExactSizeIterator<Item = SymbolId> {
+        let len = TABLE
+            .ids
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        // Ids are dense and an entry is filled before its id is published,
+        // so every id below the length has its entry.
+        (0..len as u32).map(SymbolId)
+    }
+
     /// The symbol's full name.
     pub fn name(self) -> SymbolName {
         let entry = TABLE.entry(self);

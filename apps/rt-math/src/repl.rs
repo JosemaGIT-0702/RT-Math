@@ -10,8 +10,11 @@
 //! while it is not (an open bracket, string or comment, or an operator at
 //! the end). History is kept in the user data directory, and the most
 //! recent entry starting with what is typed is suggested in grey (→
-//! takes it). Ctrl-C clears the input; Ctrl-D on an empty line, `Quit` or
-//! `Exit` ends the session.
+//! takes it). The input is colored as it is typed, and the bracket at the
+//! cursor shows its partner ([`highlight`](crate::highlight)). Tab
+//! completes symbol names in a menu ([`complete`](crate::complete));
+//! Tab and Shift-Tab move through it. Ctrl-C clears the input; Ctrl-D on
+//! an empty line, `Quit` or `Exit` ends the session.
 
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -19,13 +22,19 @@ use std::path::PathBuf;
 
 use nu_ansi_term::{Color, Style};
 use reedline::{
-    DefaultHinter, FileBackedHistory, Prompt, PromptEditMode, PromptHistorySearch,
-    PromptHistorySearchStatus, Reedline, Signal, ValidationResult, Validator,
+    ColumnarMenu, DefaultHinter, Emacs, FileBackedHistory, KeyCode, KeyModifiers, MenuBuilder,
+    Prompt, PromptEditMode, PromptHistorySearch, PromptHistorySearchStatus, Reedline,
+    ReedlineEvent, ReedlineMenu, Signal, ValidationResult, Validator, default_emacs_keybindings,
 };
 use rtm_lang::Contexts;
 
+use crate::complete::NameCompleter;
+use crate::highlight::InputHighlighter;
 use crate::render::{self, INPUT, Look, QUIET};
 use crate::session::{self, Event, Session};
+
+/// The name of the completion menu, as key bindings refer to it.
+const COMPLETION_MENU: &str = "completion_menu";
 
 /// How many inputs the history file keeps.
 const HISTORY_SIZE: usize = 10_000;
@@ -36,10 +45,40 @@ const HISTORY_SIZE: usize = 10_000;
 ///
 /// When the terminal cannot be read or written.
 pub fn run(session: &mut Session, colors: bool) -> io::Result<u8> {
+    let mut keys = default_emacs_keybindings();
+    keys.add_binding(
+        KeyModifiers::NONE,
+        KeyCode::Tab,
+        ReedlineEvent::UntilFound(vec![
+            ReedlineEvent::Menu(COMPLETION_MENU.to_owned()),
+            ReedlineEvent::MenuNext,
+        ]),
+    );
+    keys.add_binding(
+        KeyModifiers::SHIFT,
+        KeyCode::BackTab,
+        ReedlineEvent::MenuPrevious,
+    );
+    let contexts = session.contexts();
     let mut editor = Reedline::create()
+        .with_edit_mode(Box::new(Emacs::new(keys)))
         .with_validator(Box::new(InputValidator {
-            contexts: session.contexts().clone(),
+            contexts: contexts.clone(),
         }))
+        .with_highlighter(Box::new(InputHighlighter {
+            contexts: contexts.clone(),
+        }))
+        .with_completer(Box::new(NameCompleter {
+            contexts: contexts.clone(),
+        }))
+        .with_menu(ReedlineMenu::EngineCompleter(Box::new(
+            // No marker: the prompt stays `<- ` while the menu is open.
+            ColumnarMenu::default()
+                .with_name(COMPLETION_MENU)
+                .with_marker(""),
+        )))
+        .with_quick_completions(true)
+        .with_partial_completions(true)
         .with_history(history())
         .with_hinter(Box::new(
             DefaultHinter::default().with_style(Style::new().fg(QUIET)),
