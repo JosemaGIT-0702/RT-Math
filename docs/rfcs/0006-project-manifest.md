@@ -37,8 +37,8 @@ the lockfile to record the engine build, which it did not.
 | | **Package** | **Plugin** | **Built-in extension** |
 |---|---|---|---|
 | Written in | RT-Math | Rust, compiled to a WASM component | Rust |
-| Comes from | a registry, the project, the user directory or the engine (`stdlib/`) | a registry, the project or the user directory | the RT-Math binary itself |
-| Per project | registry versions required in `rtm.toml` and pinned in `rtm.lock`; local and bundled ones need no entry | the same | cannot be pinned; checked against the lockfile |
+| Comes from | a registry, the project or the user directory | a registry, the project or the user directory | the RT-Math binary itself |
+| Per project | registry versions required in `rtm.toml` and pinned in `rtm.lock`; local ones need no entry | the same | cannot be pinned; checked against the lockfile |
 | Runs | in the evaluator, with capabilities | in the WASM sandbox | natively, fully trusted |
 | Can define artifact types | no (RFC 0005) | yes | yes |
 | Artifact type | `Package` | `Plugin` | none; recorded in the lockfile's `[engine]` table |
@@ -143,7 +143,7 @@ token = { env = "EXAMPLE_LAB_RTM_TOKEN" }      # sent as a Bearer token
 packages/tensor-tools/
 ├─ package.toml     manifest (required)
 ├─ TensorTools.rtm  the package code (BeginPackage["TensorTools`"] …)
-├─ methods/         methods the package ships (optional, RFC 0003; not in stdlib/)
+├─ methods/         methods the package ships (optional, RFC 0003)
 ├─ README.md        what it provides (required)
 └─ tests.rtm        tests, marked quick or slow (required)
 ```
@@ -166,8 +166,8 @@ version = "^1"
 ```
 
 - ``Needs["TensorTools`"]`` looks for the package that declares that
-  `context` among the project's locked, local and bundled (`stdlib/`)
-  packages. Two packages that
+  `context` among the project's locked and local packages; RT-Math
+  bundles no packages *(decided 2026-12-11, RFC 0007)*. Two packages that
   declare the same context are an error.
 - **Contexts** (resolved Q3): a package owns exactly **one top-level
   context** and may define subcontexts under it (``TensorTools`Private` ``,
@@ -186,9 +186,7 @@ version = "^1"
   methods come with it, resolve at the package's own level (RFC 0003,
   "Resolution order": project, user directory or installed) and are
   locked with an `in+Package/<Name>@<version>` source (RFC 0003, "Methods
-  shipped inside other artifacts"). Packages in `stdlib/` ship no
-  `methods/` directory: their methods live in the bundled `methods/`
-  directory and are ordinary bundled methods *(decided 2026-12-04)*.
+  shipped inside other artifacts").
 
 ### Plugins (core type `Plugin`)
 
@@ -454,6 +452,10 @@ The proposed `$Extensions` was replaced by `$EngineModules` (Q7).
     and the core registry count as one source; package rules are listed as
     RFC 0002 deviation 11; project start reads the manifests of pinned and
     local plugins.
+15. **Phase 2 design:** Resolved (2026-12-11, [RFC 0007](0007-evaluator.md)):
+    RT-Math bundles no packages; everything it ships is native Rust, and the
+    `stdlib/` directory is dropped. Items 12 and 13 above describe `stdlib/`
+    as it was planned then.
 
 ## Open questions
 

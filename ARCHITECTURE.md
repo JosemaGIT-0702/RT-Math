@@ -7,9 +7,9 @@ actually uses them, so this diagram is the **intended** layering.
 
 ```
 rt-math         → rtm-lang, rtm-core, rtm-eval
-rtm-eval        → rtm-core, rtm-pattern, rtm-artifacts, rtm-plugin-api
+rtm-eval        → rtm-core, rtm-num, rtm-lang, rtm-pattern, rtm-artifacts, rtm-plugin-api
 rtm-lang        → rtm-core
-rtm-pattern     → rtm-core
+rtm-pattern     → rtm-core, rtm-num
 rtm-artifacts   → rtm-core, rtm-lang, rtm-plugin-api
 rtm-core        → rtm-num
 rtm-num         → (nothing from this workspace)
@@ -27,7 +27,7 @@ rtm-numeric     → rtm-core, rtm-num, rtm-artifacts, rtm-plugin-api
 | `rtm-core` | Expressions, symbols, canonical order | 1 |
 | `rtm-lang` | Parser, `FullForm`/`InputForm`/`TeXForm` (LaTeX) printers | 1 |
 | `rtm-pattern` | Pattern matching (incl. associative-commutative), rules | 2 |
-| `rtm-eval` | Evaluator, attribute handling, definitions | 2 |
+| `rtm-eval` | Evaluator, attribute handling, definitions, scoping, messages, built-in functions (arithmetic, `Expand`, …; [RFC 0007](docs/rfcs/0007-evaluator.md)) | 2 |
 | `rtm-artifacts` | Artifacts of every type: manifests, resolution, local artifacts and patches, lockfiles | 3 |
 | `rtm-numeric` | `NIntegrate`, `NSolve`, ODEs, linear algebra | 3 |
 | `rtm-poly` | Multivariate polynomials, GCD, factorization, rational functions | 4 |
@@ -37,7 +37,8 @@ rtm-numeric     → rtm-core, rtm-num, rtm-artifacts, rtm-plugin-api
 Planned later crates: `rtm-registry` (remote registry client and publishing
 tools; registries are static, phase 6),
 `rtm-calculus` (`D`, `Integrate`, `Series`, `Limit`; phase 7, replacing
-the Phase 2 package `D`, which only proves the evaluator), `rtm-hep` (Dirac
+the Phase 2 example package `D`, which only proves that users can extend
+RT-Math in its own language), `rtm-hep` (Dirac
 and color algebra, tensors, IBP; phase 7), `apps/rtm-jupyter` (phase 8), and a
 FORM-style streaming mode for huge expressions (after phase 8; see RFC 0001, Q5).
 
@@ -55,7 +56,8 @@ FORM-style streaming mode for huge expressions (after phase 8; see RFC 0001, Q5)
    ([RFC 0004](docs/rfcs/0004-results.md)).
 3. **Three kinds of extension** ([RFC 0006](docs/rfcs/0006-project-manifest.md)).
    *Packages* are RT-Math code run at runtime, and can declare their own
-   method interfaces. *Plugins* are Rust compiled to WASM components, loaded
+   method interfaces. They are how users extend RT-Math in its own
+   language: everything RT-Math itself ships is native Rust (RFC 0007). *Plugins* are Rust compiled to WASM components, loaded
    at runtime, sandboxed and pinned per project. Native code from remote
    registries is accepted only as WASM (plugins and `wasm` methods). *Built-in extensions* are Rust crates
    compiled into the binary (fastest, needs a rebuild); they are never
@@ -74,7 +76,7 @@ FORM-style streaming mode for huge expressions (after phase 8; see RFC 0001, Q5)
 |---|---|---|
 | 0 | Repo, licensing, design RFCs | RFCs 0001–0006 accepted |
 | 1 | `rtm-core` + `rtm-num` + parser/printer + REPL | Input parses, builds and prints back (`FullForm`, `InputForm`) unchanged; core benchmarks |
-| 2 | Pattern matcher + evaluator + local packages (`./packages/`, `stdlib/`; not yet locked) | `Expand[(a+b)^20]`, correct and fast; `D` (differentiation) written *as a package* |
+| 2 | Pattern matcher + evaluator ([RFC 0007](docs/rfcs/0007-evaluator.md)) + local packages (`./packages/`; not yet locked) | `Expand[(a+b)^20]`, correct and fast; `D` (differentiation) written *as a user package* (`docs/examples/packages/SimpleCalculus/`) |
 | 3 | `rtm.toml` + lockfile (packages and methods), local method registry, compiled interfaces in `rtm-plugin-api`, `rtm-numeric`, ball arithmetic in `rtm-num` (changes results, RFC 0001) | `NIntegrate` with 3 swappable, inspectable methods |
 | 4 | Polynomials / rational functions | `Together`, `Factor`, `Apart`, `Simplify` v1 |
 | 5 | Plugin API (WASM) | A third-party plugin adds a function |

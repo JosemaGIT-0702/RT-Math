@@ -1,0 +1,469 @@
+# RFC 0007: Evaluator and pattern matching
+
+- **Status:** Accepted (2026-12-11)
+- **Created:** 2026-12-11
+- **Affects:** `rtm-eval`, `rtm-pattern`, `rtm-core`, `rtm-num`, `rtm-lang`,
+  `apps/rt-math`
+
+## Summary
+
+Phase 2 makes RT-Math compute. This RFC fixes how expressions are
+evaluated (the evaluation sequence, attributes, holding, limits), how
+definitions are stored and ordered, how patterns match (including `Flat`
+and `Orderless` heads), how scoping, contexts, messages and failures work,
+which crate holds what, and what Phase 2 builds in which order. The rule
+throughout is RT-Math's usual one: **behave like Mathematica** unless a
+deviation listed in [RFC 0002](0002-language-syntax.md) says otherwise. This
+RFC adds one deviation there (15: errors return a `Failure`).
+
+## Motivation
+
+RFCs 0001–0006 fix the expression type, the language, and how artifacts are
+found and locked, but say little about evaluation beyond where attributes and
+definitions live (per session, RFC 0001) and what undefined results give
+(`Failure`, RFC 0002 deviation 4). The evaluator is the heart of the engine:
+every later phase (numerics, polynomials, plugins, physics) registers
+functions with it and relies on its semantics. Its design must be settled
+before code is written (CONTRIBUTING: implementation does not get ahead of an
+accepted RFC for core semantics).
+
+The Phase 2 milestone (ARCHITECTURE.md) is `Expand[(a+b)^20]`, correct and
+fast, and `D` written as a package.
+
+## Design
+
+### Crates and layering
+
+*(Decided 2026-12-11.)*
+
+```
+rtm-eval    → rtm-core, rtm-num, rtm-lang, rtm-pattern
+rtm-pattern → rtm-core, rtm-num
+```
+
+- **`rtm-pattern`** matches patterns against expressions. It knows nothing
+  about sessions; where matching must evaluate something (`Condition`,
+  `PatternTest`, `Optional` defaults), it calls back through a small trait
+  that `rtm-eval` implements.
+- **`rtm-eval`** holds sessions, the evaluation loop, definitions, scoping,
+  messages and the **built-in functions**. It depends on `rtm-lang`, which
+  depends only on `rtm-core`, so there is no cycle: the evaluator parses
+  files (`Get`, `ToExpression`) and prints message arguments itself.
+  (`rtm-artifacts` already depends on `rtm-lang` the same way.) The
+  dependencies on `rtm-artifacts` and `rtm-plugin-api` arrive in Phase 3.
+- **Everything RT-Math bundles is native Rust** *(decided 2026-12-11)*.
+  There are no bundled packages written in the RT-Math language: the former
+  `stdlib/` directory is dropped (RFCs 0003 and 0006 amended). Packages are
+  how **users** extend RT-Math in its own language. The openness goal is
+  served by the bundled `methods/` directory (RFC 0003), not by packages.
+- **Built-in functions register through a table**, not through code paths
+  hard-wired into the evaluator. A registration gives the symbol, its
+  attributes, its messages (with severities, see "Messages") and a Rust
+  function. `rtm-eval`'s own built-ins (`Plus`, `Part`, `Expand`, …)
+  register in it directly, with the engine's own types. In Phase 3,
+  `rtm-plugin-api` gets its own registration interface with its own types,
+  because it may not depend on the MPL engine crates (LICENSING.md, rule 1).
+  The engine translates what plugins, built-in extensions and the
+  higher-level crates (`rtm-numeric`, `rtm-poly`, …) register through that
+  interface into this same table, so every function, whoever wrote it, ends
+  up in one place and is called the same way (ARCHITECTURE Principle 1).
+- **`Expand` is built into `rtm-eval`** *(decided 2026-12-11)*. Expanding
+  products and integer powers of sums is arithmetic on expressions, like
+  `Plus`, `Times` and `Power` themselves. `rtm-poly` (Phase 4) may later
+  provide a faster method through the method registry; the result does not
+  change.
+
+### Sessions
+
+A **session** holds everything a running RT-Math program changes:
+
+- attributes and definitions of every symbol (RFC 0001: per session, never
+  in the global symbol table);
+- `$Context` and `$ContextPath` (an `rtm-lang` `Contexts`);
+- the message log (`$MessageList` as in Mathematica, and `$MessageFailures`,
+  the failures logged for the last input), `Off`/`On` state and message
+  texts;
+- settings: `$RecursionLimit` (1024), `$IterationLimit` (4096),
+  `$MaxResultSize` (see "Resource limits");
+- the input history: `$Line`, `In`, `Out`, `%`.
+
+Two sessions in one process share expressions and symbol ids but nothing
+else.
+
+**Evaluation runs on its own thread** *(decided 2026-12-11)*. The evaluator
+is plainly recursive (builtins that evaluate sub-expressions, such as `If`,
+`Table` or a pattern condition, are ordinary Rust calls), and always runs on
+a thread that `rtm-eval` starts with a large stack (256 MiB reserved;
+untouched pages cost no memory). Callers hand inputs to that thread. An
+**abort flag** shared with the caller is checked at every evaluation step,
+so Ctrl-C in the REPL stops a running evaluation, which then gives
+`$Aborted` as in Mathematica.
+
+### The evaluation sequence
+
+RT-Math follows Mathematica's standard evaluation sequence:
+
+1. **Atoms.** A number or string is itself. A symbol is replaced by its own
+   value (`OwnValues`) if it has one; otherwise it is itself.
+2. **Already evaluated?** A normal expression whose evaluation stamp is the
+   session's current stamp is returned unchanged (RFC 0001: the session
+   takes a fresh stamp whenever any definition, attribute or value
+   changes, including inside `Block`).
+3. **Head**, then **arguments**, each evaluated unless the head's attributes
+   hold it (`HoldFirst`, `HoldRest`, `HoldAll`, `HoldAllComplete`).
+   `Evaluate[x]` forces evaluation of a held argument (not under
+   `HoldAllComplete`); `Unevaluated[x]` passes `x` on unevaluated.
+4. **`Sequence`** arguments are spliced in, unless the head has
+   `SequenceHold` or `HoldAllComplete`.
+5. **Attributes** reshape the call: `Flat` flattens nested calls of the same
+   head, `Listable` threads over lists (lists of different lengths are an
+   error, deviation 15), `Orderless` sorts the arguments into the canonical
+   order (RFC 0001).
+6. **Failures.** A head with the `NumericFunction` attribute returns a
+   `Failure` argument unchanged; several failures combine into one that
+   lists them (RFC 0002, deviation 4).
+7. **Rules**, in Mathematica's order: up-values of the arguments' symbols,
+   then the head symbol's down-values (user definitions, also on built-in
+   symbols after `Unprotect`), then the built-in function; sub-values for
+   `f[a][b]`.
+8. If a rule applied, the result is **evaluated again** from step 1. If not,
+   the expression is stamped and returned.
+
+**Limits.** Evaluating the result of a rule again counts towards
+`$IterationLimit` for that expression; evaluations nested inside other
+evaluations count towards `$RecursionLimit`. What exactly counts is
+Mathematica's: it evaluates a 10⁴-deep tree of a head without definitions
+without reaching a recursion limit of 1024, so plain descent into arguments
+does not count (pinned down against Mathematica in the evaluator step).
+Reaching either limit ends the whole evaluation with a **`Failure`**
+*(decided 2026-12-11; Mathematica 15 gives
+`TerminatedEvaluation["RecursionLimit"]`)*. A separate **depth guard**,
+derived from the evaluation thread's stack size and the measured stack use
+per level (as for the parser's nesting limit), turns an expression too deep
+to evaluate into a `Failure` instead of a stack overflow.
+
+### Definitions
+
+`Set`, `SetDelayed`, `UpSet`, `UpSetDelayed`, `TagSet`, `TagSetDelayed`,
+`Unset`, `Clear`, `ClearAll`, `Protect`, `Unprotect`, `SetAttributes`,
+`ClearAttributes` and `Attributes` work as in Mathematica, and a definition
+attaches where Mathematica attaches it (own-values for `x = …`, down-values
+for `f[…] = …`, sub-values for `f[…][…] = …`, up-values with `^=` and
+`/:`). `Protected` and `Locked` behave as in Mathematica; built-in symbols are
+`Protected`.
+
+**Order of definitions** *(decided 2026-12-11)*. A symbol's definitions are
+tried in a **documented specificity order**:
+
+1. Definitions whose left side contains no pattern (`f[1] = 5`) live in a
+   hash table and are tried first, by exact lookup.
+2. Pattern definitions follow, **more specific first**, by this relation
+   (`p` before `q`):
+   - a literal expression is more specific than a pattern that matches it;
+   - `_h` is more specific than `_`; pattern names do not matter (`x_` is
+     `_`);
+   - `_` is more specific than `__`, which is more specific than `___`;
+   - `p /; c` and `p ? t` are more specific than `p`;
+   - two calls with the same head and argument count compare argument by
+     argument: `p` is more specific if each argument is at least as
+     specific and one is more specific (`f[0, y_]` before `f[x_, y_]`);
+   - anything else (`Alternatives`, `Repeated`, `Optional`, different
+     lengths, …) is not comparable.
+3. A new definition goes before the first existing one that is less specific
+   than it, else at the end; definitions that are not comparable keep the
+   order in which they were entered. A definition whose left side is the
+   same as an existing one replaces it (whether `f[x_]` and `f[y_]` count as
+   the same left side follows Mathematica, checked in the definitions step).
+
+This gives Mathematica's order in the common cases (`f[x_Integer]` before
+`f[x_]` whatever the input order), with a written rule instead of an
+undocumented heuristic. The rule is part of the user documentation.
+
+### Pattern matching (`rtm-pattern`)
+
+**Constructs in Phase 2:** `Blank`, `BlankSequence`, `BlankNullSequence`
+(with heads), `Pattern`, `Optional` and `Default`, `Alternatives`,
+`Condition`, `PatternTest`, `Repeated`, `RepeatedNull`, `Except`,
+`HoldPattern`, `Verbatim`, `PatternSequence`, `Longest`, `Shortest`.
+`OrderlessPatternSequence` and `KeyValuePattern` come later.
+
+**Semantics are Mathematica's**: a name used twice must bind the same value,
+sequences try the shortest assignment first, `Flat` heads match a
+sub-sequence of arguments wrapped in the head (`f[a, b, c]` matches
+`f[x_, y_]` with `x` bound to `f[a, b]` when `f` is `Flat`), `OneIdentity`
+and defaults combine with `Flat` as in Mathematica, and `Orderless` heads
+match their arguments in any order.
+
+**Algorithm.** A backtracking matcher. Each definition's left side is
+analyzed once, when the definition is made: argument count range, literal
+positions, required heads. Literal parts are compared with `==` (the
+"contains a pattern" node flag of RFC 0001 tells which subtrees are
+literal), and literal and head-constrained arguments are matched before free
+ones. For `Orderless` heads the candidates are tried in canonical order.
+Indexing definitions by their first argument, or automaton-based matching,
+is added only if benchmarks call for it.
+
+**Consequence of deviation 9.** When a pattern can match an `Orderless`
+expression in several ways, the **first** match found follows RT-Math's
+canonical order and may differ from Mathematica's. The **set** of matches
+(`ReplaceList`, `Cases`) is the same.
+
+Rules and the functions using them are built-ins: `Rule`, `RuleDelayed`,
+`Replace`, `ReplaceAll`, `ReplaceRepeated`, `ReplaceList`, `MatchQ`,
+`Cases`, `Position`, `Count`, `FreeQ`, `MemberQ`, `DeleteCases`.
+
+### Scoping and contexts
+
+- **`Module`** renames its local symbols to new temporary symbols
+  (`x$123`, numbered by `$ModuleNumber`), which carry the `Temporary`
+  creation flag (RFC 0001). **`Block`** saves and restores values and
+  definitions. **`With`** substitutes into its held body. Nested scoping
+  constructs (`Function` with named parameters, `Module`, `With`) rename
+  their variables where Mathematica does.
+- **Temporary symbols are collected** (RFC 0001). The symbol table keeps a
+  count of the expression nodes of each temporary symbol (ordinary symbols
+  are not counted). After each top-level evaluation, a temporary symbol
+  that no expression refers to, except its own definitions, loses its
+  definitions and its id is reused.
+- **Contexts.** `Begin`, `End`, `BeginPackage`, `EndPackage`, `$Context`
+  and `$ContextPath` work as in Mathematica and live in the session. Each
+  statement is parsed with the session's current contexts, so ``Begin["a`"]``
+  changes how the next statement reads. The REPL's highlighter, completer
+  and input validator read the session's contexts instead of their own copy.
+
+### Messages and failures
+
+- `f::tag` names a message; `Message[f::tag, args…]` issues it with
+  `` `1` `` slots filled from the arguments; texts live per symbol, with
+  `General::tag` as the fallback, as in Mathematica. `Off`, `On`, `Quiet`
+  and `Check` work as in Mathematica. Parse warnings (`Syntax::newl`,
+  `Syntax::com`) become ordinary messages that `Off` silences.
+- Every message is printed **and recorded** as a `Failure` in the session's
+  message log, with its location (RFC 0002, deviation 4).
+- **Severity.** Every built-in message is declared as an **error** or a
+  **warning**. When a built-in reports an **error**, the call evaluates to
+  that `Failure` instead of staying unevaluated: `Sin[1, 2]` gives a
+  `Failure` where Mathematica returns `Sin[1, 2]` **(RFC 0002, deviation
+  15; decided 2026-12-11)**. A **warning** leaves the return value as in
+  Mathematica. A message issued by user code with `Message[…]` only prints
+  and is logged; the function returns whatever it returns.
+- **The `Failure` value** follows Mathematica's layout:
+  `Failure[tag, <|"MessageTemplate" :> f::tag, "MessageParameters" -> {…}, …|>]`,
+  plus RT-Math's `"Location"` (where the problem occurred) and
+  `"Expression"` (the call that failed). Several failures combined (step 6
+  of the evaluation sequence) give one
+  `Failure["Multiple", <|"Failures" -> {…}|>]` listing them all.
+- **Locations.** The parser records spans for single nodes in a side table
+  (RFC 0002, "Parser implementation"); a `Failure` points to the nearest
+  enclosing node that came from parsed text (file, line and column), else to
+  the top-level statement.
+
+### Associations
+
+*(Decided 2026-12-11.)* `Failure`, messages and much modern Wolfram code use
+associations, so they arrive in Phase 2:
+
+- `Association` is an **atom** as in Mathematica (`AtomQ[<|a -> 1|>]` is
+  `True`): a new kind of `rtm-core` node holding the rules in insertion
+  order with a hash index on the keys.
+- Its hash and canonical order are those of the normal expression
+  `Association[rule, …]` with the rules in insertion order (RFC 0001
+  amended), so the order and the byte-comparable encoding stay structural.
+- The parser reads `<|…|>`; the printers write it as Mathematica does.
+- Phase 2 functions: `Association`, `AssociationQ`, `Keys`, `Values`,
+  `Lookup`, `KeyExistsQ`, `KeyDrop`, `KeyTake`, `Normal`, `assoc[key]`,
+  `Part` and `Map` over values; others follow with demand.
+
+### Numbers and arithmetic
+
+- **Complex numbers** become a `Number` variant in `rtm-num` first (RFC
+  0001). Mixing exact and inexact parts follows Mathematica (an inexact part
+  makes both parts inexact); their canonical and user order are fixed in
+  that step.
+- **`Plus`, `Times`, `Power`** combine numbers, collect like terms
+  (`x + 2 x` → `3 x`, `x x^2` → `x^3`) and apply Mathematica's automatic
+  power rules (`(x^a)^b` only for integer `b`, `(x y)^n` for integer `n`).
+- **Exact roots** extract what Mathematica extracts: divide out small primes,
+  then test whether the cofactor is a perfect power. This reproduces
+  Mathematica on `Sqrt[8]` (`2 Sqrt[2]`), `Sqrt[(2^61 - 1)^2 3]`
+  (`2305843009213693951 Sqrt[3]`) and `Sqrt[(2^89 - 1)^2 (2^61 - 1)]` (left
+  alone).
+- **Undefined results** give a `Failure` (RFC 0002, deviation 4); directed
+  infinities stay values (`Infinity + 1` is `Infinity`).
+- **Elementary functions** (`Sin`, `Exp`, `Log`, …) get their exact special
+  values and machine-precision `N` in Phase 2, as far as tests and the `D`
+  example need them; guaranteed digits with balls come in Phase 3.
+
+### Resource limits
+
+*(Decided 2026-12-11.)* The evaluator checks the size of a result **before**
+allocating it (rtm-num stays unbounded, and Rust aborts the process on an
+out-of-memory error). One session setting, **`$MaxResultSize`** (in bytes),
+bounds the estimated size of a single result (a number's digits, or `Expand`'s
+predicted number of terms times their size). Its default is a **fixed** 2 GiB,
+the same on every machine, so the same input fails the same way everywhere;
+users raise or lower it. Exceeding it gives a `Failure`.
+
+### Built-in names
+
+*(Decided 2026-12-11.)* RT-Math ships the list of Mathematica's ``System` ``
+names (names only, generated once from Mathematica), apart from those it
+deliberately frees (`C`, `K`; RFC 0002, deviation 7). All of them are
+``System` `` symbols from the start:
+
+- implemented ones behave as documented;
+- **unimplemented ones are `Protected`**, and calling one gives a `Failure`
+  with the message ``General::unavail``: "`` `1` `` is not available in
+  RT-Math yet." Used as a bare symbol (an
+  option name, say), such a name stays itself.
+
+Scripts that use a missing function therefore fail clearly instead of
+running silently with a `Global` symbol, user code cannot take a name the
+engine will later define, and the typo warnings (deviation 5) use the same
+list. `D` and `∂_x f` read as ``System`D``, which is not available until
+`rtm-calculus` (Phase 7).
+
+**Display order.** *(Decided 2026-12-11.)* Sums and products are stored in
+the canonical order but **printed in the user order** (the order `Sort`
+uses, close to Mathematica's): `InputForm` and `TeXForm` sort the arguments
+of `Plus` and `Times` while printing, so an evaluated
+`1 + x + y + x^2 + c + a b` prints as Mathematica prints it,
+`1 + a*b + c + x + x^2 + y + y^2`. `FullForm` shows the stored order. The
+user order's exact rules are written in the evaluator step and checked
+against Mathematica on generated sums.
+
+### The REPL
+
+The REPL evaluates. The Phase 1 handling of `FullForm`/`InputForm`/
+`TeXForm` wrappers moves into the evaluator (they are built-in display
+wrappers, as in Mathematica); `%`, `%%`, `Out[n]` and `In[n]` work; a
+trailing `;` suppresses the output; messages print in the warning slot above
+the result; Ctrl-C aborts the running evaluation. The `In`/`Out` numbering
+moves into the session (`$Line`).
+
+### Packages in Phase 2
+
+Local packages, not yet locked (lockfiles are Phase 3):
+
+- `Get["file.rtm"]` and `<< file.rtm` run a file.
+- ``Needs["Ctx`"]`` finds the package that declares that `context` in its
+  `package.toml` (RFC 0006 format) among `./packages/` and the user
+  directory's packages, and loads its entry file.
+- RFC 0002 deviation 11's context rule is enforced: a package defines
+  symbols only in its own context and its subcontexts. Capabilities are not
+  checked yet: local packages are trusted (RFC 0006), and Phase 2 has no
+  I/O functions besides `Get` and printing.
+
+**The milestone package.** `D` is written as an example package,
+`docs/examples/packages/SimpleCalculus/` (MIT-0, like every code example in
+`docs/`), defining ``SimpleCalculus`D`` with rules (linearity, product rule,
+chain rule for a few elementary functions, powers). After
+``Needs["SimpleCalculus`"]``, `D[x^2, x]` reads as ``SimpleCalculus`D``
+(its context comes first on `$ContextPath`, with Mathematica's
+`General::shdw` warning about the shadowed ``System`D``). A test loads it
+through `Needs` from a temporary project. It proves that users can extend
+RT-Math in its own language; `rtm-calculus` replaces it in Phase 7.
+
+Typo warnings (deviation 5), `Set` hints (deviation 8) and the `Sin (x)`
+warning (`Syntax::bktwrn`) arrive with packages, once the evaluator knows
+which symbols have definitions.
+
+### Performance
+
+The milestone's `Expand` is measured against Mathematica 15.0.1 on the same
+machine (Apple Silicon, 2026-12-11):
+
+| Input | Terms | Mathematica |
+|---|---|---|
+| `Expand[(a+b)^20]` | 21 | 14 µs |
+| `Expand[(a+b+c+d)^20]` | 1771 | 1.75 ms |
+| `Expand[(a+b+c+d+e)^20]` | 10626 | 11.5 ms |
+
+**Target** *(decided 2026-12-11)*: as fast as we can make it. Mathematica's
+times are the reference to measure against, not a threshold that ends the
+work: each benchmark is profiled, and the costs it finds are fixed while
+fixing them is worth it (as for the parser in Phase 1).
+
+The evaluator's own overhead is measured too (a recursive definition, a
+`Do` loop of simple arithmetic, pattern dispatch over many definitions),
+against Mathematica with the same inputs. Representation choices RFC 0001
+left to Phase 2 (symbols and small integers inside `Expr`, a cached node per
+symbol) are decided by these benchmarks.
+
+### Phase 2 steps
+
+Each step is designed, implemented and reviewed on its own, like the Phase 1
+crates:
+
+1. This RFC.
+2. `Complex` in `rtm-num`.
+3. `rtm-core`: the ``System` `` name list, `Association` nodes, counted
+   temporary symbols; `rtm-lang`: `<|…|>`, per-node spans.
+4. `rtm-pattern`: matching without attributes.
+5. `rtm-eval`: sessions, the evaluation thread, the evaluation sequence,
+   attributes, holding, `Sequence`, the built-in registration table,
+   `Failure` and basic messages.
+6. Definitions and their order; rules and replacement functions.
+7. `Flat`, `Orderless` and `OneIdentity` matching.
+8. Arithmetic: canonical sums and products, powers and roots, the user
+   order and display order, `Expand`, elementary functions, `N`, resource
+   limits.
+9. Scoping, temporary-symbol collection and contexts.
+10. Messages in full (`Off`, `Quiet`, `Check`, locations), associations'
+    functions, unavailable names.
+11. The REPL evaluates.
+12. Packages: `Get`, `Needs`, `./packages/`, the `SimpleCalculus` example;
+    typo warnings and `Set` hints.
+13. Benchmarks against Mathematica and crate docs.
+
+## Alternatives considered
+
+- **`Expand` in its own crate or as a package.** A crate (`rtm-algebra`)
+  would keep `rtm-eval` free of algebra at the cost of one more crate before
+  the registration API is proven; a package would be far slower than
+  Mathematica, failing the milestone.
+- **An evaluator that does not use `rtm-lang`**, with parsing and printing
+  injected through a trait: parser-agnostic, but every embedder and test
+  must wire it up, for no present need.
+- **Growing the stack with `stacker`**, or an **explicit-stack evaluator**:
+  the first adds platform-specific unsafe code, the second makes every
+  builtin that evaluates sub-expressions much harder to write, including for
+  plugin authors.
+- **Printing the stored order** (fast, but `c + a*b`, `x + y + x^2 + y^2`)
+  or reordering only in `TeXForm`.
+- **Definitions in insertion order only** (simplest, but `f[x_] := 0;
+  f[x_Integer] := 1` would never use the second rule), or a warning on every
+  ambiguous overlap.
+- **Mathematica's return values for errors**, with the `Failure` only in the
+  log: rejected for deviation 15, so that errors are never carried along
+  silently as unevaluated calls.
+- **`TerminatedEvaluation`** for the iteration and recursion limits: a second
+  error value next to `Failure`.
+- **A memory limit from the machine's RAM** (results would depend on the
+  machine), or **no limit** (the REPL can die without a message).
+- **A bundled `stdlib/` of RT-Math packages**: two languages for built-in
+  functions, slower functions, and an exception to deviation 11 so that
+  packages could define ``System` `` symbols. Dropped.
+- **Only implemented names in ``System` ``**: missing functions would stay
+  silently unevaluated as ``Global` `` symbols, and user definitions of them
+  would clash later.
+- **`Failure` with a list of rules until associations exist**: a smaller
+  Phase 2, but the printed form and saved data would change later.
+
+## Resolved questions
+
+1. **Speed target:** Resolved (2026-12-11): as fast as we can make it, with
+   Mathematica's times as the reference. See "Performance".
+
+2. **Names:** Resolved (2026-12-11): `$MaxResultSize` (bytes) for the size
+   limit; `$MessageFailures` for the failures logged for the last input,
+   next to Mathematica's `$MessageList`; ``General::unavail`` for a name
+   RT-Math does not have yet; `"Multiple"` as the tag of a combined
+   `Failure`.
+
+## Open questions
+
+None. To check against Mathematica in the implementation steps (not blocking):
+what counts towards `$RecursionLimit`; whether `f[x_]` and `f[y_]` are the
+same left side; whether `<|a -> 1, b -> 2|> === <|b -> 2, a -> 1|>`; which
+`General::` messages Phase 2 needs.

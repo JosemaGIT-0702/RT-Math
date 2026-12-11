@@ -8,7 +8,7 @@ header, and the full license texts live in [`LICENSES/`](LICENSES/).
 |---|---|---|
 | Engine crates (`crates/*`, `apps/*`), except `rtm-plugin-api` | [MPL-2.0](LICENSES/MPL-2.0.txt) | Improvements to the engine stay open; anyone may still build on it. |
 | `crates/rtm-plugin-api` | [MIT](LICENSES/MIT.txt) OR [Apache-2.0](LICENSES/Apache-2.0.txt) | Plugins can be released under any license, including closed ones. |
-| Bundled packages (`stdlib/`) and methods (`methods/`), including their `README.md` files | [MPL-2.0](LICENSES/MPL-2.0.txt) | A modified built-in method stays open when redistributed. |
+| Bundled methods (`methods/`), including their `README.md` files | [MPL-2.0](LICENSES/MPL-2.0.txt) | A modified built-in method stays open when redistributed. |
 | Documentation prose (`docs/`) | [CC-BY-4.0](LICENSES/CC-BY-4.0.txt) | Reusable in lectures, theses and translations with attribution. |
 | Code examples inside `docs/` | [MIT-0](LICENSES/MIT-0.txt) | Copy-paste into your own work with no conditions at all. |
 

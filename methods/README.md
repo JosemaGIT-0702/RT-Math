@@ -2,9 +2,8 @@
 
 # Bundled methods
 
-This directory holds the methods that ship with RT-Math, including those of
-the [`stdlib/`](../stdlib/) packages: one directory per method, each
-containing a manifest (`method.toml`), a human-readable implementation,
+This directory holds the methods that ship with RT-Math: one directory per
+method, each containing a manifest (`method.toml`), a human-readable implementation,
 Markdown documentation and tests. The format is specified in
 [RFC 0003](../docs/rfcs/0003-method-registry.md).
 

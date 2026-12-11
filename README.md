@@ -56,7 +56,6 @@ evaluator arrives in Phase 2.
 ```
 crates/     engine crates (see ARCHITECTURE.md)
 apps/       end-user programs (the `rtm` CLI)
-stdlib/     bundled packages written in the RT-Math language
 methods/    bundled, inspectable methods
 docs/       documentation and RFCs
 LICENSES/   full license texts

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-03)
 - **Created:** 2026-12-02
-- **Affects:** `rtm-lang`, `stdlib/`, everything user-facing
+- **Affects:** `rtm-lang`, `rtm-eval`, everything user-facing
 
 ## Summary
 
@@ -113,9 +113,10 @@ the project's name or branding.
    `BeginPackage`/`Begin`/`End`/`EndPackage` are kept for compatibility, but
    ``Needs["Name`"]`` resolves through a manifest (`rtm.toml`) and a lockfile
    rather than Wolfram's `$Path` search path, so the exact package versions
-   used are recorded ([RFC 0006](0006-project-manifest.md)). Local and
-   bundled packages are found in fixed places (RFC 0003, "Resolution order")
-   and locked when used.
+   used are recorded ([RFC 0006](0006-project-manifest.md)). Local
+   packages are found in fixed places (RFC 0003, "Resolution order") and
+   locked when used. RT-Math bundles no packages: everything it ships is
+   native Rust *(decided 2026-12-11, RFC 0007)*.
    *Reason: reproducibility.*
 2. **`Method` options go through the method registry.**
    `Method -> "GaussKronrod"` looks the name up in the method registry
@@ -132,7 +133,8 @@ the project's name or branding.
 4. **Errors are structured values.** Messages (`f::tag`) exist as in Wolfram,
    but each message is also recorded as an inspectable `Failure[...]` object
    carrying source location and context, not only printed. For warnings the
-   return value is the same as in Mathematica.
+   return value is the same as in Mathematica; for errors it is a `Failure`
+   (deviation 15).
    **Undefined results are failures** *(decided 2026-12-04)*. Where
    Mathematica returns `ComplexInfinity` (`1/0`) or `Indeterminate` (`0/0`,
    `0^0`, `Infinity - Infinity`), RT-Math returns a `Failure[...]`, because the
@@ -189,7 +191,10 @@ The following deviations come from the expression and number design of
    arguments are stored is RT-Math's own, and output follows it unless a
    printer reorders terms for display (RFC 0001). `Sort`, `Order`,
    `OrderedQ` and `Union` use a separate documented user order that is close
-   to, but not guaranteed identical with, Wolfram's.
+   to, but not guaranteed identical with, Wolfram's. Complex numbers sort by
+   real part, then imaginary part (`-I`, `0`, `I`), where Wolfram compares
+   the size of the imaginary part first (`0`, `-I`, `I`) *(decided
+   2026-12-11, RFC 0001 "Complex numbers")*.
    *Reason: speed and byte-comparable terms for out-of-core work; a readable
    user order where people see it.*
 10. **Ball arithmetic.** Arbitrary-precision reals are balls, not
@@ -273,6 +278,23 @@ the same result as in Mathematica.
     printed output stays readable by Mathematica *(decided 2026-12-09)*.
     *Reason: the notation physicists write, without 2D input.*
 
+The following deviation comes from the evaluator design of
+[RFC 0007](0007-evaluator.md) *(listed 2026-12-11)*.
+
+15. **Errors return a `Failure`.** When a built-in function reports an
+    error message, the call evaluates to a `Failure` carrying that message
+    instead of staying unevaluated: `Sin[1, 2]` prints `Sin::argx` and
+    gives a `Failure`, where Mathematica gives `Sin[1, 2]`. The failure then
+    propagates like an undefined result (deviation 4), and lists of
+    different lengths given to a `Listable` function fail the same way.
+    Every built-in message is declared as an error or a warning; warnings
+    leave the return value as in Mathematica, and a message issued by user
+    code with `Message[…]` changes nothing. Reaching `$RecursionLimit` or
+    `$IterationLimit` also gives a `Failure`, where Mathematica 15 gives
+    `TerminatedEvaluation[…]` *(decided 2026-12-11)*.
+    *Reason: an error is never carried along silently as an unevaluated
+    call.*
+
 ### Parser implementation
 
 `rtm-lang` uses a hand-written lexer and a Pratt (precedence-climbing) parser
@@ -303,7 +325,8 @@ generators. *Decided 2026-12-09:*
   Mathematica.
 - **Operators:** every plain-text operator of the Wolfram operator table,
   plus the Unicode forms of the named characters above (`→`, `∈`, `∂`, …).
-  Not yet: `<|…|>` (`Association`) and box syntax `\(…\)` (deviation 3).
+  Not yet: `<|…|>` (`Association`, Phase 2, RFC 0007) and box syntax
+  `\(…\)` (deviation 3).
   The table's binding powers are Mathematica's `Precedence` values times
   ten, adjusted where Mathematica groups operators of equal `Precedence`
   differently (`===` below `==`, `||` below `&&`); `|->`, which has no
@@ -552,3 +575,11 @@ only lowercase Greek names become letters.
 Amended on 2026-12-11 (`TeXForm` operators): the operators in Mathematica's
 signs and parentheses, `\leftrightarrow` for `TwoWayRule`, `D` left to the
 crate that defines it, and clearer text where Mathematica's is unclear.
+
+Amended on 2026-12-11 (evaluator design, [RFC 0007](0007-evaluator.md)):
+deviation 15 (errors return a `Failure`, also at the recursion and
+iteration limits); RT-Math bundles no packages (deviation 1); `<|…|>`
+arrives in Phase 2.
+
+Amended on 2026-12-11 (complex numbers): deviation 9 notes the order of
+complex numbers.

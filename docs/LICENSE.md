@@ -9,6 +9,6 @@ appropriate credit to "The RT-Math Contributors" and link to the license.
 licensed under [MIT-0](../LICENSES/MIT-0.txt): copy them into your own work
 with no conditions, not even attribution.
 
-Markdown files that ship *inside* `methods/` or `stdlib/` are not covered by
-this file. They follow the license declared by their method or package
-(MPL-2.0 for bundled ones). See [LICENSING.md](../LICENSING.md).
+Markdown files that ship *inside* `methods/` are not covered by this file.
+They follow the license declared by their method (MPL-2.0 for bundled
+ones). See [LICENSING.md](../LICENSING.md).

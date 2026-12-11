@@ -78,6 +78,12 @@ struct Meta {
   flag is "contains a pattern construct" (`_`, `x_`, `a | b`, …); a flag
   like "numeric" depends on per-session attributes, so it cannot be a node
   flag.
+- **Associations** are atoms, as in Mathematica (`AtomQ[<|a -> 1|>]` is
+  `True`): a new kind of node holds the rules in insertion order with a
+  hash index on the keys. An association hashes and orders exactly like the
+  normal expression `Association[rule, …]` with its rules in insertion
+  order, so hashing and the canonical order stay structural *(decided
+  2026-12-11, [RFC 0007](0007-evaluator.md))*.
 - The `Node` layout stays private. All access goes through methods on `Expr`,
   so the storage can change later (see Alternatives) without breaking
   dependents.
@@ -115,7 +121,11 @@ struct Meta {
   session decides for another *(decided 2026-12-04)*. *Phasing (decided
   2026-12-08):* Phase 1 stores the creation flag; reference counting and id
   reuse arrive in Phase 2 with `Module`, the first construct that creates
-  temporary symbols.
+  temporary symbols. *Mechanism (decided 2026-12-11, RFC 0007):* the table
+  counts the expression nodes of each temporary symbol (ordinary symbols
+  are not counted); after each top-level evaluation, a temporary symbol
+  that nothing but its own definitions refers to loses its definitions and
+  its id is reused.
 
 ### Canonical order
 
@@ -157,8 +167,11 @@ The canonical order is only how `Orderless` arguments are stored
 ([RFC 0002](0002-language-syntax.md), deviation 9).
 
 The canonical order (used internally) is kept separate from the **display
-order**. Printers may reorder terms for readability (e.g. polynomial terms by
-descending degree) without changing the stored expression.
+order**. Printers may reorder terms for readability without changing the
+stored expression. *Decided 2026-12-11 (RFC 0007):* `InputForm` and
+`TeXForm` print the arguments of `Plus` and `Times` in the user order, so
+an evaluated sum prints as Mathematica prints it
+(`1 + a*b + c + x + x^2 + y + y^2`); `FullForm` shows the stored order.
 
 ### Number tower (`rtm-num`)
 
@@ -169,6 +182,43 @@ descending degree) without changing the stored expression.
 | `Real` | either a machine `f64` or an arbitrary-precision **ball** (see below) |
 | `Complex` | a number with real and imaginary parts from the types above, an atom as in Mathematica (`AtomQ[1 + I]` is `True`); implemented in `rtm-num` early in Phase 2 *(decided 2026-12-09, replacing a `Complex[re, im]` normal expression)* |
 | Finite fields | `Zp` elements for modular algorithms (polynomial GCD, rational reconstruction) |
+
+**Complex numbers** *(decided 2026-12-11, Phase 2 step 2; the rules are
+Mathematica's unless marked)*:
+
+- **Storage.** Machine complex numbers hold two `f64` parts inline, so
+  `Number` stays 32 bytes and they never allocate; exact and big-real
+  complex numbers keep their two parts behind one pointer.
+- **Normal form.** A machine part makes both parts machine reals
+  (`1.5 + I/3` is `1.5 + 0.3333333333333333 I`). Otherwise each part keeps
+  its own type: `1 + 2.`30 I` keeps the exact 1, and `2.`20 + 3.`30 I`
+  keeps both precisions. An **exact** zero imaginary part makes the number
+  real (`(1 + 2 I) + (1 - 2 I)` is the integer 2); an inexact one keeps it
+  complex (`1. + 0. I`).
+- **Arithmetic** works part by part with the rules of the real types:
+  `(1 + 2 I) + 1.`30` is `2.`30 + 2 I`, its imaginary part still exact.
+  Big-real parts are **correctly rounded** (each part is the exact value
+  rounded once), like every big-real operation; machine parts use the
+  standard formulas, with fused multiply-add and a division that cannot
+  overflow. Undefined results are errors (`1/(0. + 0. I)`; `0^z` when
+  `Re[z] <= 0`, while `0^(1 + I)` is 0).
+- **Exact roots.** A power `z^(p/2)` of a negative or complex exact number
+  is exact when the principal square root is a Gaussian rational:
+  `(-4)^(1/2)` is `2 I`, `(3 + 4 I)^(1/2)` is `2 + I`, `(-4)^(3/2)` is
+  `-8 I`. Higher roots (`(2 + 11 I)^(1/3)`, which Mathematica gives as
+  `2 + I`) stay symbolic until Gaussian factorization arrives with the
+  other deferred factorization work. `Sqrt[x]` is not a separate function:
+  it evaluates to `Power[x, 1/2]`, as in Mathematica, and printers write it
+  back as `Sqrt[x]`.
+- **`Floor`, `Ceiling`, `Round`** apply to each part (`Floor[1.5 + 2.5 I]`
+  is `1 + 2 I`), so they return a `Number`, not an `Integer`.
+- **Order** *(deviation from Mathematica's `Sort`)*: by real part, then by
+  imaginary part, each compared with `Number`'s own order (value, then exact
+  before machine before big); a real number counts as having an exact zero
+  imaginary part. So `-I < 0 < I` and `1 - 2 I < 1 - I < 1 + I`, where
+  Mathematica's `Sort` compares the size of the imaginary part first
+  (`0, -I, I`). The same order serves the canonical order and `Sort`
+  (RFC 0002, deviation 9).
 
 **Arbitrary-precision reals use ball arithmetic** (resolved Q3). A real number
 is a midpoint `m` plus a rigorous error radius `r`, meaning the true value lies
@@ -328,3 +378,9 @@ evaluation is not designed here, but nothing in this RFC may rule it out.
     arithmetic stays inside `rtm-num`. It is implemented early in Phase 2,
     when evaluator arithmetic needs it; the mixing rules for its parts and its
     place in the canonical order are fixed then. See "Number tower".
+    *Fixed 2026-12-11:* see "Complex numbers" under "Number tower".
+15. **Phase 2 design:** Resolved (2026-12-11, [RFC 0007](0007-evaluator.md)):
+    associations are atoms that hash and order like `Association[rule, …]`;
+    the symbol table counts the nodes of temporary symbols; `InputForm` and
+    `TeXForm` print sums and products in the user order. See "The expression
+    type", "Symbols" and "Canonical order".

@@ -187,9 +187,8 @@ When a method is requested by name, these places are searched:
    platform-appropriate), and methods of packages and plugins there
 3. Installed methods (from remote registries, or shipped inside installed
    packages and plugins)
-4. Bundled methods: `methods/` shipped with the engine (which also holds
-   the methods of the bundled `stdlib/` packages), and `native` methods of
-   engine modules
+4. Bundled methods: `methods/` shipped with the engine, and `native`
+   methods of engine modules
    (official or extension)
 
 Qualified names (`registry:namespace/Name@version`, see "Names and
@@ -242,11 +241,8 @@ records the copy used, and its content hash must match either way *(decided
   (`core:numeric/GaussKronrod`), ready for the future snapshot ("Core
   registry"). `native` methods of engine modules are named
   `engine:<module>/<Name>` (`engine:lattice/HMC`). `core` and `engine` are
-  reserved aliases that no `[registries]` entry may redefine. The
-  methods of the bundled `stdlib/` packages also live in `methods/`, not
-  inside the packages, so they are ordinary bundled methods named
-  `core:<namespace>/<Name>` and locked with `source = "bundled"`. As in the
-  core registry, a name is unique within its namespace *(decided
+  reserved aliases that no `[registries]` entry may redefine. Bundled
+  methods are locked with `source = "bundled"`. As in the core registry, a name is unique within its namespace *(decided
   2026-12-04)*.
 - **Methods inside installed packages and plugins** *(decided 2026-12-04)*
   are named by the container's qualified name plus the method name:
@@ -652,3 +648,7 @@ sha256   = "…"
     it; a `core:` artifact that is both bundled and in the core registry has
     one identity, and the bundled copy is used when it has the locked
     version.
+16. **Phase 2 design:** Resolved (2026-12-11, [RFC 0007](0007-evaluator.md)):
+    RT-Math bundles no packages; the `stdlib/` directory is dropped, so the
+    bundled `methods/` directory holds only the engine's own methods. Items
+    13 and 14 above describe `stdlib/` as it was planned then.
