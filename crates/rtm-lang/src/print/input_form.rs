@@ -410,7 +410,7 @@ fn sequence(pieces: &mut Vec<Piece>, operands: &[Expr], sep: &'static str, min: 
 
 /// The arguments of `head[args]` with arguments of the same head spliced
 /// in, at any depth: deviation 13.
-fn flatten(head: SymbolId, args: &[Expr]) -> Vec<Expr> {
+pub(super) fn flatten(head: SymbolId, args: &[Expr]) -> Vec<Expr> {
     let mut out = Vec::with_capacity(args.len());
     let mut todo: Vec<&Expr> = args.iter().rev().collect();
     while let Some(e) = todo.pop() {
@@ -464,7 +464,7 @@ fn negated_term(term: &Expr) -> Option<Expr> {
 
 /// The product of `factors` negated, if there are at least two and the
 /// first is a negative number: a coefficient of -1 is dropped.
-fn negate_product(factors: &[Expr]) -> Option<Expr> {
+pub(super) fn negate_product(factors: &[Expr]) -> Option<Expr> {
     let (first, rest) = factors.split_first()?;
     let n = first.as_number().filter(|n| n.signum() < 0)?;
     if rest.is_empty() {

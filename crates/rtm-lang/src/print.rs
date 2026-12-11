@@ -21,8 +21,10 @@ use crate::context::Contexts;
 mod input_form;
 #[cfg(test)]
 mod tests;
+mod tex_form;
 
 pub use input_form::{InputForm, input_form};
+pub use tex_form::{TeXForm, tex_form};
 
 /// An expression in `FullForm`: every normal expression written as
 /// `head[args]`, with no operators. Reading the text back gives the same

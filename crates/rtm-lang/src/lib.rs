@@ -197,6 +197,6 @@ mod warning;
 pub use context::{Contexts, InvalidContext};
 pub use error::{ErrorKind, ParseError, Unclosed};
 pub use parser::{MAX_DEPTH, Parsed, Parser, parse};
-pub use print::{FullForm, InputForm, full_form, input_form};
+pub use print::{FullForm, InputForm, TeXForm, full_form, input_form, tex_form};
 pub use span::Span;
 pub use warning::{Warning, WarningKind};

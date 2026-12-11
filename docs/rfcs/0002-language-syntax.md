@@ -371,8 +371,8 @@ generators. *Decided 2026-12-09:*
   - **Multi-letter names in `\mathit`.** `xy` and `mu12` are `\mathit{xy}`
     and `\mathit{mu12}`, italic like one-letter names and spaced as one
     word, where Mathematica writes `\text{xy}`, which turns italic or bold
-    with the text around it. Names spelling a Greek letter are the letter,
-    as in Mathematica: `mu` is `\mu`, `Omega` is `\Omega`.
+    with the text around it. Lowercase names spelling a Greek letter are
+    the letter, as in Mathematica: `mu` is `\mu` (`Omega` stays a name).
     ``System` `` names, which name functions and constants rather than
     variables, are upright: `\mathrm{Length}[x]`, `\mathrm{True}`, where
     Mathematica writes `\text{Length}[x]`.
@@ -386,13 +386,32 @@ generators. *Decided 2026-12-09:*
     the operators. Until the evaluator defines `Sin`, `Sin[x]` reads as
     ``Global`Sin`` and prints as `\mathit{Sin}(x)`.
   - **Deviation 13** holds as in `InputForm`: `(a + b) + c` is `a+b+c`.
-  - **Text that LaTeX cannot typeset** is replaced: `x |-> x^2` and
-    `Function[x, x^2]` are `x\mapsto x^2`, where Mathematica writes
-    `x\unicode{f4a1}x^2`, which only MathJax reads.
+  - **Reals keep every digit:** `3.141592653589793`, where Mathematica
+    rounds machine reals to six (`3.14159`), so that a pasted result never
+    loses digits silently. Arbitrary-precision reals are padded to their
+    precision, as in Mathematica: ``1.5`5`` is `1.5000` *(decided
+    2026-12-11)*.
+  - **Strings** use text-mode escapes where LaTeX has them (`\text{a\_b}`,
+    where Mathematica writes `\text{a$\_$b}`) and write each character
+    once: a backslash is one `\backslash`, where Mathematica writes the
+    two of its escape.
+  - **Text that LaTeX cannot typeset, or typesets as something else,** is
+    replaced: `x |-> x^2` and `Function[x, x^2]` are `x\mapsto x^2`
+    (Mathematica: `x\unicode{f4a1}x^2`, which only MathJax reads); `2*3.5`
+    is `2\ 3.5` (Mathematica: `2 3.5`, which typesets as 23.5);
+    `1.5*^-20` is `1.5\times 10^{-20}` (Mathematica: a `\text{...}` of
+    its input form); a superscript as a base gets parentheses,
+    `\left(1.5\times 10^{20}\right)^2` and `\left({}^{\circ}\right)^2`
+    (Mathematica: a double superscript, a LaTeX error). Characters with no
+    LaTeX command, such as koppa, are written as themselves, which needs
+    XeLaTeX or LuaLaTeX (Mathematica: `\mathsym{\koppa}`, which is not
+    LaTeX).
 
-  Each output in the tests was checked against Mathematica's, comparing
-  the TeX tokens without the spaces TeX ignores (differences listed as
-  such), and typesets with `pdflatex`.
+  The text needs `amsmath`, and `amssymb` for a few letters (`\digamma`,
+  `\varkappa`). Each output in the tests was checked against Mathematica's,
+  comparing the TeX tokens without the spaces TeX ignores (differences
+  listed as such), and every one, with thousands of random expressions,
+  typesets with `pdflatex` (or `lualatex` for characters beyond ASCII).
 - **Performance** *(measured 2026-12-10, Apple Silicon,
   `cargo bench -p rtm-lang`)*: a 20,000-term sum shaped like an amplitude
   (0.99 MB in `InputForm`, 2.2 MB in `FullForm`) reads in 43 ms and 66 ms
@@ -505,3 +524,8 @@ Amended on 2026-12-11 (`TeXForm`): Mathematica's notation with tidy text,
 `\mathit` for multi-letter names and `\mathrm` for ``System` `` ones,
 function notations registered by the crates that define the functions,
 deviation 13, and `\mapsto` for `Function`.
+
+Amended on 2026-12-11 (`TeXForm` printer): reals keep every digit; string
+escapes; Mathematica's `TeXForm` text that does not typeset (`2 3.5`,
+`\text{1.5$\grave{ }$*...}`, double superscripts, `\mathsym`) is replaced;
+only lowercase Greek names become letters.
