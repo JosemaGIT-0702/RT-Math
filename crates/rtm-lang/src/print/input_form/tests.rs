@@ -16,16 +16,26 @@ use crate::parser::parse;
 use crate::print::full_form;
 
 /// The expression a `FullForm` text stands for, with `Rational[n, d]` of
-/// integers and `Complex[re, im]` of numbers made numbers, as Mathematica's
-/// evaluator would.
+/// integers and `Complex[re, im]` of numbers made numbers, and
+/// `Association[rule, ...]` made an association outside `Hold`, as
+/// Mathematica's evaluator would.
 fn expr(src: &str) -> Expr {
     numbers(&parse(src, &Contexts::default()).unwrap_or_else(|e| panic!("{src}: {e}")))
 }
 
 fn numbers(e: &Expr) -> Expr {
+    numbers_in(e, false)
+}
+
+/// [`numbers`], inside a `Hold` if `held`.
+fn numbers_in(e: &Expr, held: bool) -> Expr {
     let ExprKind::Normal { head, args } = e.kind() else {
         return e.clone();
     };
+    let held = held
+        || [system::Hold, system::HoldForm, system::HoldComplete]
+            .iter()
+            .any(|&h| head.is_symbol(h));
     if head.is_symbol(system::Rational)
         && let [n, d] = args
         && let (Some(n), Some(d)) = (n.as_number(), d.as_number())
@@ -34,14 +44,20 @@ fn numbers(e: &Expr) -> Expr {
     {
         return Expr::number(q);
     }
-    let args: Vec<Expr> = args.iter().map(numbers).collect();
+    let args: Vec<Expr> = args.iter().map(|arg| numbers_in(arg, held)).collect();
     if head.is_symbol(system::Complex)
         && let [re, im] = args.as_slice()
         && let (Some(re), Some(im)) = (re.as_number(), im.as_number())
     {
         return Expr::number(Number::complex(re.clone(), im.clone()).unwrap());
     }
-    Expr::normal(numbers(head), args)
+    if head.is_symbol(system::Association)
+        && !held
+        && let Ok(association) = Expr::association(args.iter().cloned())
+    {
+        return association;
+    }
+    Expr::normal(numbers_in(head, held), args)
 }
 
 fn text(e: &Expr) -> String {
@@ -55,6 +71,44 @@ fn ff(e: &Expr) -> String {
 /// Mathematica's `InputForm` of each expression (checked 2026-12-09), as
 /// RT-Math writes it too. The expression is given in `FullForm`.
 const MATHEMATICA: &[(&str, &str)] = &[
+    // Associations (checked 2026-12-14): like lists, never in parentheses.
+    // A held `Association[...]` is not evaluated, and stays a call.
+    (
+        "Association[Rule[a, 1], RuleDelayed[b, 2]]",
+        "<|a -> 1, b :> 2|>",
+    ),
+    ("Association[]", "<||>"),
+    (
+        "Association[Rule[a, Association[Rule[b, 1]]]]",
+        "<|a -> <|b -> 1|>|>",
+    ),
+    (
+        "Association[RuleDelayed[a, CompoundExpression[x, y]]]",
+        "<|a :> (x; y)|>",
+    ),
+    ("Association[Rule[a, Rule[b, c]]]", "<|a -> b -> c|>"),
+    ("Association[Rule[Rule[a, b], c]]", "<|(a -> b) -> c|>"),
+    (
+        "Association[Rule[a, Plus[1, y]], Rule[b, -1], Rule[c, List[1, 2]]]",
+        "<|a -> 1 + y, b -> -1, c -> {1, 2}|>",
+    ),
+    (
+        r#"Association[Rule["s", 1.5], Rule[Rational[1, 2], Complex[0, 2]]]"#,
+        r#"<|"s" -> 1.5, 1/2 -> 2*I|>"#,
+    ),
+    (
+        "Hold[Association[Rule[a, 1], Rule[b, 2]]]",
+        "Hold[Association[a -> 1, b -> 2]]",
+    ),
+    ("f[Association[Rule[a, 1]]]", "f[<|a -> 1|>]"),
+    ("Association[Rule[a, 1]][a]", "<|a -> 1|>[a]"),
+    ("Part[Association[Rule[a, 1]], 1]", "<|a -> 1|>[[1]]"),
+    ("Power[Association[Rule[a, 1]], 2]", "<|a -> 1|>^2"),
+    ("Times[-1, Association[Rule[a, 1]]]", "-<|a -> 1|>"),
+    (
+        "List[Association[Rule[a, 1]], Association[Rule[a, 1]]]",
+        "{<|a -> 1|>, <|a -> 1|>}",
+    ),
     // Atoms.
     ("x", "x"),
     ("a`b", "a`b"),
@@ -1062,6 +1116,9 @@ fn norm(e: &Expr) -> Expr {
             ]),
             None => e.clone(),
         },
+        // `<|a -> 1|>` reads back as `Association[a -> 1]`, which
+        // evaluating makes the association again.
+        ExprKind::Association(a) => norm(&a.to_normal()),
         // Flattened before its terms are added, as the text reads back:
         // inexact sums depend on the grouping.
         ExprKind::Normal { head, args } if head.is_symbol(system::Plus) => {
@@ -1416,11 +1473,21 @@ fn head() -> impl Strategy<Value = Expr> {
 
 fn tree() -> impl Strategy<Value = Expr> {
     leaf().prop_recursive(4, 48, 4, |inner| {
+        let rule = (inner.clone(), inner.clone(), any::<bool>()).prop_map(|(k, v, delayed)| {
+            let head = if delayed {
+                system::RuleDelayed
+            } else {
+                system::Rule
+            };
+            Expr::normal(head, [k, v])
+        });
         prop_oneof![
             5 => (head(), proptest::collection::vec(inner.clone(), 0..4))
                 .prop_map(|(h, args)| numbers(&Expr::normal(h, args))),
             1 => (inner.clone(), proptest::collection::vec(inner, 0..3))
                 .prop_map(|(h, args)| Expr::normal(h, args)),
+            1 => proptest::collection::vec(rule, 0..3)
+                .prop_map(|rules| Expr::association(rules).unwrap()),
         ]
     })
 }

@@ -325,8 +325,9 @@ generators. *Decided 2026-12-09:*
   Mathematica.
 - **Operators:** every plain-text operator of the Wolfram operator table,
   plus the Unicode forms of the named characters above (`→`, `∈`, `∂`, …).
-  Not yet: `<|…|>` (`Association`, Phase 2, RFC 0007) and box syntax
-  `\(…\)` (deviation 3).
+  `<|…|>` reads as the normal expression `Association[…]`, which the
+  evaluator makes an association (RFC 0007), as in Mathematica. Not yet:
+  box syntax `\(…\)` (deviation 3).
   The table's binding powers are Mathematica's `Precedence` values times
   ten, adjusted where Mathematica groups operators of equal `Precedence`
   differently (`===` below `==`, `||` below `&&`); `|->`, which has no
@@ -406,9 +407,9 @@ generators. *Decided 2026-12-09:*
     its definition (principle 1 of ARCHITECTURE.md), so a plugin's functions
     print as well as built-in ones. `rtm-lang` knows only the notation of
     what `rtm-core` defines: arithmetic, `Sqrt`, lists, the constants and
-    the operators. Until the evaluator defines `Sin`, `Sin[x]` reads as
-    ``Global`Sin`` and prints as `\mathit{Sin}(x)`, and `D[f, x]`, which
-    has no operator, prints as `\mathrm{D}[f,x]`. `f'` is an operator:
+    the operators. Until a crate registers the notation of `Sin`, `Sin[x]`
+    (a reserved ``System` `` name, RFC 0007) prints as `\mathrm{Sin}[x]`,
+    and `D[f, x]`, which has no operator, as `\mathrm{D}[f,x]`. `f'` is an operator:
     `f'`, `f''(x)`, `f^{(3)}`, `f^{(1,0)}`, as in Mathematica.
   - **Deviation 13** holds as in `InputForm`: `(a + b) + c` is `a+b+c`.
   - **Reals keep every digit:** `3.141592653589793`, where Mathematica
@@ -423,6 +424,11 @@ generators. *Decided 2026-12-09:*
     `1.5+x`, where Mathematica writes `1.\, +2. i` and `1.5\, +x`. Its
     slips are put right: `x (-2 i)` and `x^{i/2}` (Mathematica: `x (-2) i`,
     `x^{1 i/2}`) *(decided 2026-12-14)*.
+  - **Associations** are `\langle|a\to 1,b:\to x^2|\rangle`, growing
+    around tall contents as list braces do, where Mathematica writes the
+    private-use characters `\unicode{f113}` and `\unicode{f114}`, which no
+    TeX font has; `\langle a,b\rangle` stays `AngleBracket`'s *(decided
+    2026-12-14)*.
   - **Strings** use text-mode escapes where LaTeX has them (`\text{a\_b}`,
     where Mathematica writes `\text{a$\_$b}`) and write each character
     once: a backslash is one `\backslash`, where Mathematica writes the
@@ -594,3 +600,8 @@ complex numbers.
 Amended on 2026-12-14 (complex numbers printed): `FullForm`, `InputForm`
 and `TeXForm` of complex numbers, as Mathematica writes them; in `TeXForm`
 no thin space after a machine real in a sum, and two slips put right.
+
+Amended on 2026-12-14 (associations): `<|…|>` reads as `Association[…]`;
+`FullForm` and `InputForm` write associations as Mathematica does, and
+`TeXForm` as `\langle|…|\rangle`. Unimplemented ``System` `` names now
+print upright, as reserved names (RFC 0007).

@@ -261,22 +261,30 @@ enum Bracket {
     Brace,
     /// `[` `]`: arguments of ``System` `` functions without a notation.
     Square,
+    /// `\langle|` `|\rangle`: associations (a deviation: Mathematica writes
+    /// private-use characters).
+    Association,
 }
 
 impl Bracket {
+    /// The opening text; `\left` goes before all of it.
     fn open(self) -> &'static str {
         match self {
             Bracket::Paren => "(",
             Bracket::Brace => "\\{",
             Bracket::Square => "[",
+            Bracket::Association => "\\langle|",
         }
     }
 
-    fn close(self) -> &'static str {
+    /// The closing text: the part that keeps its size, then the delimiter
+    /// that `\right` goes before (`|\right\rangle`).
+    fn close(self) -> (&'static str, &'static str) {
         match self {
-            Bracket::Paren => ")",
-            Bracket::Brace => "\\}",
-            Bracket::Square => "]",
+            Bracket::Paren => ("", ")"),
+            Bracket::Brace => ("", "\\}"),
+            Bracket::Square => ("", "]"),
+            Bracket::Association => ("|", "\\rangle"),
         }
     }
 }
@@ -331,13 +339,15 @@ impl Writer {
         let Some((at, tall)) = self.open.pop() else {
             unreachable!("brackets come in pairs");
         };
+        let (fixed, delimiter) = bracket.close();
+        self.text(fixed);
         if tall {
             self.lefts.push(at);
             self.text("\\right");
-            self.out.push_str(bracket.close());
+            self.out.push_str(delimiter);
             self.tall();
         } else {
-            self.text(bracket.close());
+            self.text(delimiter);
         }
     }
 
@@ -424,8 +434,7 @@ fn layout(expr: &Expr, names: &mut ShortNames<'_>) -> Layout {
         ExprKind::String(s) => Layout::atom(string(s)),
         ExprKind::Number(n) if n.is_complex() => layout(&complex_expr(n), names),
         ExprKind::Number(n) => number(n),
-        // `\langle|a\to 1|\rangle` comes with the parser's `<|`, step 3c.
-        ExprKind::Association(a) => layout(&a.to_normal(), names),
+        ExprKind::Association(a) => association(a.rules()),
         ExprKind::Normal { head, args } => match head.as_symbol() {
             Some(id) => notation(id, args, names),
             None => derivative(head, args),
@@ -521,6 +530,22 @@ fn call(head: &Expr, args: &[Expr]) -> Layout {
 }
 
 /// `\{a,b\}`, or a matrix for a list of lists of the same length.
+/// `\langle|a\to 1,b:\to 2|\rangle`: an association, written like a list
+/// (a deviation: Mathematica writes private-use characters that no font
+/// has). A normal expression `Association[a -> 1]` (held, never evaluated)
+/// stays `\mathrm{Association}[a\to 1]`, as in Mathematica.
+fn association(rules: &[Expr]) -> Layout {
+    let mut pieces = vec![Piece::Open(Bracket::Association)];
+    for (i, rule) in rules.iter().enumerate() {
+        if i > 0 {
+            pieces.push(Piece::Str(","));
+        }
+        pieces.push(Piece::Expr(rule.clone(), 0));
+    }
+    pieces.push(Piece::Close(Bracket::Association));
+    Layout { prec: ATOM, pieces }
+}
+
 fn list(args: &[Expr]) -> Layout {
     let columns = args.first().map_or(0, |row| row.args().len());
     let matrix = columns > 0

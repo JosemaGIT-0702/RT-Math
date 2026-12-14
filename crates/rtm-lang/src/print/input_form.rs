@@ -260,8 +260,15 @@ fn layout(expr: &Expr) -> Layout {
         ExprKind::Symbol(id) => Layout::atom(Piece::Symbol(id)),
         ExprKind::String(s) => Layout::atom(Piece::Text(string_text(s))),
         ExprKind::Number(n) => number(n),
-        // `<|a -> 1|>` comes with the parser's `<|`, step 3c.
-        ExprKind::Association(a) => layout(&a.to_normal()),
+        // `<|a -> 1, b :> 2|>`, like a list. A normal expression
+        // `Association[a -> 1]` (held, never evaluated) stays a call, as in
+        // Mathematica.
+        ExprKind::Association(a) => {
+            let mut pieces = vec![Piece::Str("<|")];
+            sequence(&mut pieces, a.rules(), ", ", 0);
+            pieces.push(Piece::Str("|>"));
+            Layout { prec: ATOM, pieces }
+        }
         ExprKind::Normal { head, args } => head
             .as_symbol()
             .and_then(|id| operator(id, args))

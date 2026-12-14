@@ -344,6 +344,12 @@ impl<'s> Parser<'s> {
                 let args = self.args(ctx, Op::RBrace, Unclosed::Brace, open)?;
                 Term::new(normal(Expr::symbol(system::List), args))
             }
+            // `<|a -> 1|>` reads as the normal expression `Association[a ->
+            // 1]`, as in Mathematica; evaluating it makes the association.
+            Prefix::Association(open) => {
+                let args = self.args(ctx, Op::RAssoc, Unclosed::Association, open)?;
+                Term::new(normal(Expr::symbol(system::Association), args))
+            }
             Prefix::Sign(sign) => self.operand(ctx, ops::SIGN)?.signed(sign),
             Prefix::Not(times) => self.not(ctx, times)?,
             Prefix::Pattern(name) => self.pattern(ctx, name)?,
@@ -786,6 +792,7 @@ impl<'s> Parser<'s> {
         Ok(match op {
             Op::LParen => Prefix::Paren(token.span),
             Op::LBrace => Prefix::Brace(token.span),
+            Op::LAssoc => Prefix::Association(token.span),
             Op::Minus => Prefix::Sign(Sign::Minus),
             Op::Plus => Prefix::Sign(Sign::Plus),
             Op::Bang => Prefix::Not(1),
@@ -1038,10 +1045,10 @@ impl<'s> Parser<'s> {
             TokenKind::Op(Op::Comma) => Ok(true),
             TokenKind::Op(op) if op == close => Ok(false),
             _ => {
-                let expected = if close == Op::RBracket {
-                    "`,` or `]`"
-                } else {
-                    "`,` or `}`"
+                let expected = match close {
+                    Op::RBracket => "`,` or `]`",
+                    Op::RAssoc => "`,` or `|>`",
+                    _ => "`,` or `}`",
                 };
                 Err(self.unexpected(&token, expected))
             }
@@ -1116,6 +1123,8 @@ enum Prefix {
     Paren(Span),
     /// `{` at this span.
     Brace(Span),
+    /// `<|` at this span.
+    Association(Span),
     /// `-` or `+`.
     Sign(Sign),
     /// `!` (1) or `!!` (2).
@@ -1276,7 +1285,7 @@ fn starts_operand(kind: &TokenKind<'_>) -> bool {
             | TokenKind::Slot(_)
             | TokenKind::SlotSequence(_)
             | TokenKind::Out(_)
-            | TokenKind::Op(Op::LParen | Op::LBrace | Op::LessLess | Op::PartialD)
+            | TokenKind::Op(Op::LParen | Op::LBrace | Op::LAssoc | Op::LessLess | Op::PartialD)
     )
 }
 

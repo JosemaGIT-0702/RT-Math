@@ -99,14 +99,18 @@
 //! print.
 //!
 //! - **`FullForm`** writes every normal expression as `head[args]`. Reading
-//!   the text back gives the same expression, except that rationals and
-//!   complex numbers come back as the expressions `Rational[n, d]` and
-//!   `Complex[re, im]`, as in Mathematica.
+//!   the text back gives the same expression, except that rationals,
+//!   complex numbers and associations come back as the expressions
+//!   `Rational[n, d]`, `Complex[re, im]` and `Association[rule, ...]`, as
+//!   in Mathematica.
 //! - **`InputForm`** writes operators, as Mathematica does. Reading the
 //!   text back gives an expression that evaluates to the same one, but not
 //!   always the same tree: `1/3` reads back as `Times[1, Power[3, -1]]`,
-//!   `1 + 2*I` as `Plus[1, Times[2, I]]`, `Sqrt[x]` as itself rather than
-//!   `Power[x, 1/2]`, `%` as `Out[]`.
+//!   `1 + 2*I` as `Plus[1, Times[2, I]]`, `<|a -> 1|>` as `Association[a
+//!   -> 1]`, `Sqrt[x]` as itself rather than `Power[x, 1/2]`, `%` as
+//!   `Out[]`. Only an association prints as `<|...|>`: the normal
+//!   expression `Association[a -> 1]` (held, never evaluated) stays a call,
+//!   as in Mathematica.
 //! - **`TeXForm`** writes LaTeX math for pasting into a paper, in the
 //!   notation of Mathematica's `TeXForm`: `\frac{a+b}{c d}`, `\sqrt[3]{x}`,
 //!   `f(x)`, `\{a,b\}`, `\pi`, `a\to b`, `\text{x$\_$}`. The text is not
@@ -161,6 +165,10 @@
 //! - Reals keep every digit (Mathematica: six for machine reals), with no
 //!   thin space after a machine real in a sum: `1.5+x`, `1.+2. i`
 //!   (Mathematica: `1.5\, +x`, `1.\, +2. i`).
+//! - Associations are `\langle|a\to 1,b:\to x^2|\rangle`, growing around
+//!   tall contents as list braces do (Mathematica: the private-use
+//!   characters `\unicode{f113}` and `\unicode{f114}`, which no TeX font
+//!   has).
 //! - Text that does not typeset, or typesets as something else, is
 //!   replaced: `x\mapsto x^2` and `a\leftrightarrow b` (Mathematica:
 //!   `\unicode{...}`, which only MathJax reads), `2\ 3.5` (Mathematica:
@@ -192,13 +200,13 @@
 //!
 //! # Not yet
 //!
-//! - Associations (`<|a -> 1|>`) and box syntax (`\(...\)`).
+//! - Box syntax (`\(...\)`).
 //! - More Unicode operators (`≤`, `≥`, `≠`, …) and named characters.
 //! - Function notations in `TeXForm` (`\sin(x)`, `J_n(x)`,
 //!   `\frac{\partial f}{\partial x}`): each crate that defines a function
 //!   will register its notation with it, so a plugin's functions print as
-//!   well as built-in ones. Until then `Sin[x]` is `\mathit{Sin}(x)` and
-//!   `D[f, x]` is `\mathrm{D}[f,x]`.
+//!   well as built-in ones. Until then `Sin[x]` is `\mathrm{Sin}[x]` and
+//!   `D[f, x]` is `\mathrm{D}[f,x]`, like every ``System` `` function.
 //! - A warning for `Sin (x)`, which reads as `Sin*x`: with the evaluator's
 //!   typo warnings (deviation 5), since whether a symbol is a function is
 //!   the evaluator's to know.

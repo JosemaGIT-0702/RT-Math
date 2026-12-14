@@ -2732,11 +2732,21 @@ const COMPLEX_DEVIATIONS: &[(&str, &str, &str)] = &[
 ];
 
 /// `src` with each `Rational[n, d]` of integers and `Complex[re, im]` of
-/// numbers read as the number, as Mathematica reads it.
+/// numbers read as the number, and `Association[rule, ...]` outside `Hold`
+/// as the association, as Mathematica evaluates them.
 fn numbers(e: &Expr) -> Expr {
+    numbers_in(e, false)
+}
+
+/// [`numbers`], inside a `Hold` if `held`.
+fn numbers_in(e: &Expr, held: bool) -> Expr {
     let ExprKind::Normal { head, args } = e.kind() else {
         return e.clone();
     };
+    let held = held
+        || [system::Hold, system::HoldForm, system::HoldComplete]
+            .iter()
+            .any(|&h| head.is_symbol(h));
     if head.is_symbol(system::Rational)
         && let [n, d] = args
         && let (Some(n), Some(d)) = (
@@ -2747,14 +2757,80 @@ fn numbers(e: &Expr) -> Expr {
     {
         return Expr::number(q);
     }
-    let args: Vec<Expr> = args.iter().map(numbers).collect();
+    let args: Vec<Expr> = args.iter().map(|arg| numbers_in(arg, held)).collect();
     if head.is_symbol(system::Complex)
         && let [re, im] = args.as_slice()
         && let (Some(re), Some(im)) = (re.as_number(), im.as_number())
     {
         return Expr::number(Number::complex(re.clone(), im.clone()).unwrap());
     }
-    Expr::normal(numbers(head), args)
+    if head.is_symbol(system::Association)
+        && !held
+        && let Ok(association) = Expr::association(args.iter().cloned())
+    {
+        return association;
+    }
+    Expr::normal(numbers_in(head, held), args)
+}
+
+/// Associations, which Mathematica writes with the private-use characters
+/// U+F113 and U+F114 that no TeX font has (checked 2026-12-14): RT-Math
+/// writes `\langle|` and `|\rangle`, and grows them around tall contents as
+/// it grows list braces. A held `Association[...]` is a plain call.
+const ASSOCIATION_DEVIATIONS: &[(&str, &str, &str)] = &[
+    (
+        r#"Association[Rule[a, 1], RuleDelayed[b, Power[x, 2]]]"#,
+        r#"\left\langle|a\to1,b:\to x^2|\right\rangle"#,
+        r#"\unicode{f113}a\to 1,b:\to x^2\unicode{f114}"#,
+    ),
+    (
+        r#"Association[Rule["k", List[1, 2]]]"#,
+        r#"\langle|\text{k}\to\{1,2\}|\rangle"#,
+        r#"\unicode{f113}\text{k}\to \{1,2\}\unicode{f114}"#,
+    ),
+    (
+        r#"Association[]"#,
+        r#"\langle||\rangle"#,
+        r#"\unicode{f113}\unicode{f114}"#,
+    ),
+    (
+        r#"ff[Association[Rule[a, 1]]]"#,
+        r#"\mathit{ff}(\langle|a\to1|\rangle)"#,
+        r#"\text{ff}(\unicode{f113}a\to 1\unicode{f114})"#,
+    ),
+    (
+        r#"Association[Rule[a, Association[Rule[b, 1]]]]"#,
+        r#"\langle|a\to\langle|b\to1|\rangle|\rangle"#,
+        r#"\unicode{f113}a\to \unicode{f113}b\to 1\unicode{f114}\unicode{f114}"#,
+    ),
+    (
+        r#"List[Association[Rule[a, 1]]]"#,
+        r#"\{\langle|a\to1|\rangle\}"#,
+        r#"\{\unicode{f113}a\to 1\unicode{f114}\}"#,
+    ),
+    (
+        r#"Association[Rule[a, Sqrt[x]]]"#,
+        r#"\left\langle|a\to\sqrt{x}|\right\rangle"#,
+        r#"\unicode{f113}a\to \sqrt{x}\unicode{f114}"#,
+    ),
+    (
+        r#"Association[Rule[a, Times[x, Power[y, -1]]]]"#,
+        r#"\left\langle|a\to\frac{x}{y}|\right\rangle"#,
+        r#"\unicode{f113}a\to \frac{x}{y}\unicode{f114}"#,
+    ),
+    (
+        r#"Hold[Association[Rule[a, 1]]]"#,
+        r#"\mathrm{Hold}[\mathrm{Association}[a\to1]]"#,
+        r#"\text{Hold}[\text{Association}[a\to 1]]"#,
+    ),
+];
+
+#[test]
+fn association_deviations() {
+    for &(src, expected, mathematica) in ASSOCIATION_DEVIATIONS {
+        assert_eq!(tex_with_numbers(src), expected, "{src}");
+        assert_ne!(tokens(expected), tokens(mathematica), "{src}");
+    }
 }
 
 fn tex_with_numbers(src: &str) -> String {

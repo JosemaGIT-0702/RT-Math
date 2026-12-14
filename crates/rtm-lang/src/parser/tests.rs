@@ -76,6 +76,45 @@ fn forms_that_print_differently() {
 }
 
 #[test]
+fn associations() {
+    // Mathematica (checked 2026-12-14): `<|...|>` reads as the normal
+    // expression `Association[...]`, which evaluating makes an association;
+    // it is an operand like `{...}`, in products too.
+    for (src, full_form) in [
+        (
+            "<|a -> 1, b :> 2|>",
+            "Association[Rule[a, 1], RuleDelayed[b, 2]]",
+        ),
+        ("<||>", "Association[]"),
+        ("<| |>", "Association[]"),
+        ("<|a, b|>", "Association[a, b]"),
+        ("<|<|a -> 1|>|>", "Association[Association[Rule[a, 1]]]"),
+        ("<|a -> 1|>[a]", "Association[Rule[a, 1]][a]"),
+        ("x<|a->1|>", "Times[x, Association[Rule[a, 1]]]"),
+        ("2<|a->1|>", "Times[2, Association[Rule[a, 1]]]"),
+        (
+            "<|a->1|> <|b->2|>",
+            "Times[Association[Rule[a, 1]], Association[Rule[b, 2]]]",
+        ),
+        ("<|a->1|>2", "Times[Association[Rule[a, 1]], 2]"),
+        (
+            "<|a->1|>.<|b->2|>",
+            "Dot[Association[Rule[a, 1]], Association[Rule[b, 2]]]",
+        ),
+        ("f@<|a->1|>", "f[Association[Rule[a, 1]]]"),
+        ("<|a->1|>&", "Function[Association[Rule[a, 1]]]"),
+        ("<|a->b|c|>", "Association[Rule[a, Alternatives[b, c]]]"),
+        ("<|a->b||c|>", "Association[Rule[a, Or[b, c]]]"),
+    ] {
+        assert_eq!(ff(src), full_form, "{src}");
+    }
+    // Mathematica: an empty argument is `Null`, with a warning.
+    let (text, warnings) = warned("<|a -> 1, |>");
+    assert_eq!(text, "Association[Rule[a, 1], Null]");
+    assert_eq!(warnings.len(), 1);
+}
+
+#[test]
 fn rational_text_stays_an_expression() {
     // As in Mathematica: Rational[1, 3] read back is a normal expression;
     // evaluation turns it into the number.
@@ -203,6 +242,9 @@ fn incomplete_input() {
         ("<<", Unclosed::Operator, Span::new(0, 2)),
         ("f::", Unclosed::Operator, Span::new(1, 3)),
         ("∂_x", Unclosed::Operator, Span::new(3, 5)),
+        ("<|a -> 1", Unclosed::Association, Span::new(0, 8)),
+        ("<|a -> 1,", Unclosed::Association, Span::new(0, 9)),
+        ("x<|y", Unclosed::Association, Span::new(1, 4)),
     ] {
         let e = error(src);
         assert_eq!(
@@ -219,6 +261,19 @@ fn errors() {
     for (src, kind, span) in [
         ("f[a}", unexpected("`}`", "`,` or `]`"), Span::new(3, 4)),
         ("{a]", unexpected("`]`", "`,` or `}`"), Span::new(2, 3)),
+        ("<|a}", unexpected("`}`", "`,` or `|>`"), Span::new(3, 4)),
+        ("{a|>", unexpected("`|>`", "`,` or `}`"), Span::new(2, 4)),
+        // Mathematica: syntax errors too.
+        (
+            "<|a -> 1|>|>",
+            unexpected("`|>`", "the end of the statement"),
+            Span::new(10, 12),
+        ),
+        (
+            "{<|a -> 1|}",
+            unexpected("`}`", "an expression"),
+            Span::new(10, 11),
+        ),
         ("(a]", unexpected("`]`", "`)`"), Span::new(2, 3)),
         ("(a, b)", unexpected("`,`", "`)`"), Span::new(2, 3)),
         ("()", unexpected("`)`", "an expression"), Span::new(1, 2)),
