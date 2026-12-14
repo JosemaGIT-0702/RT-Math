@@ -308,10 +308,27 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
         ids: RwLock::new(HashMap::new()),
         chunks: [const { OnceLock::new() }; CHUNKS],
     };
+    // The constants first, so their ids match, then the other reserved
+    // names, all under one lock in a map with room for them. A test checks
+    // that every name is valid, so they skip validation here.
+    const SYSTEM: &str = "System`";
+    let mut ids = table.ids.write().unwrap_or_else(PoisonError::into_inner);
+    ids.reserve(1 << 13);
     for (index, name) in crate::system::NAMES.iter().enumerate() {
-        let id = table.intern(name, false).expect("invalid System` name");
+        debug_assert!(validate(name) == Ok(SYSTEM.len()), "{name}");
+        let id = table.insert(&mut ids, name, SYSTEM.len(), false);
         assert_eq!(id.index(), index, "duplicate System` name {name}");
     }
+    let mut full = String::from(SYSTEM);
+    for short in crate::system::reserved() {
+        full.truncate(SYSTEM.len());
+        full.push_str(short);
+        if !ids.contains_key(full.as_str()) {
+            debug_assert!(validate(&full) == Ok(SYSTEM.len()), "{full}");
+            table.insert(&mut ids, &full, SYSTEM.len(), false);
+        }
+    }
+    drop(ids);
     table
 });
 
@@ -333,17 +350,30 @@ impl Table {
         if let Some(id) = self.lookup(full_name) {
             return existing(id);
         }
-        let context_len = validate(full_name)?;
         // The lock only guards the map; every state it is held in is
         // consistent, so a poisoned lock is safe to use.
         let mut ids = self.ids.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(&id) = ids.get(full_name) {
             return existing(id);
         }
-        let index = ids.len();
-        if index >= MAX_SYMBOLS {
+        let context_len = validate(full_name)?;
+        if ids.len() >= MAX_SYMBOLS {
             return Err(SymbolError::TooManySymbols);
         }
+        Ok(self.insert(&mut ids, full_name, context_len, temporary))
+    }
+
+    /// Adds `full_name`, a valid name with a context of `context_len` bytes
+    /// that is not in `ids` yet, holding the map's write lock. There must
+    /// be room for another symbol.
+    fn insert(
+        &self,
+        ids: &mut HashMap<Arc<str>, SymbolId>,
+        full_name: &str,
+        context_len: usize,
+        temporary: bool,
+    ) -> SymbolId {
+        let index = ids.len();
         let id = SymbolId(index as u32);
         let name: Arc<str> = Arc::from(full_name);
         // Fill the slot before the id is published through the map, so
@@ -366,7 +396,7 @@ impl Table {
             "symbol slot written twice"
         );
         ids.insert(name, id);
-        Ok(id)
+        id
     }
 
     fn entry(&self, id: SymbolId) -> &Entry {

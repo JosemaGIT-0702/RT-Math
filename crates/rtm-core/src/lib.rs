@@ -20,7 +20,7 @@
 //! | [`ExprKind`] | a borrowed view of an expression, for `match` |
 //! | [`SymbolId`] | a symbol: a 4-byte id in the global symbol table |
 //! | [`SymbolName`] | a symbol's full name, split into context and short name |
-//! | [`system`] | ``System` `` symbols with fixed ids: `system::Plus`, `system::List`, … |
+//! | [`system`] | the reserved ``System` `` names, and constants with fixed ids: `system::Plus`, `system::List`, … |
 //! | [`Attribute`], [`Attributes`] | `Orderless`, `HoldAll`, …, and sets of them |
 //! | [`EvalStamp`] | the evaluator's "already evaluated under these definitions" mark |
 //!
@@ -74,6 +74,12 @@
 //! digits and `$`. The table never guesses a context: turning `x` into
 //! ``Global`x`` with `$Context` and `$ContextPath` is the parser's and
 //! evaluator's job.
+//!
+//! The table starts with every **reserved name** in it: all plain names of
+//! Mathematica's ``System` `` context but `C` and `K`, about 7800 (see
+//! [`system`]). So `Integrate` resolves to ``System`Integrate`` before
+//! RT-Math implements it, and user code cannot take the name. Starting the
+//! table takes about 2 ms.
 //!
 //! The table holds only names, ids and whether a symbol was created as
 //! temporary (for `Module`). Ids depend on the order in which symbols were

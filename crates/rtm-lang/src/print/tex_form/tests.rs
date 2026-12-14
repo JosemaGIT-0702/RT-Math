@@ -2119,7 +2119,7 @@ const OPERATOR_DEVIATIONS: &[(&str, &str, &str)] = &[
     ),
     (
         r#"PatternTest[Blank[], NumberQ]"#,
-        r#"\_?\mathit{NumberQ}"#,
+        r#"\_?\mathrm{NumberQ}"#,
         r#"\_?\text{NumberQ}"#,
     ),
     (

@@ -228,3 +228,27 @@ fn all_lists_every_symbol_in_creation_order() {
     // Ids are dense: the list is 0, 1, 2, ...
     assert!(after.iter().enumerate().all(|(i, id)| id.index() == i));
 }
+
+#[test]
+fn reserved_names_exist_from_the_start() {
+    let names: Vec<&str> = system::reserved().collect();
+    // Mathematica 15.0.1 has 7773 plain System` names; C and K are freed.
+    assert!(names.len() > 7000, "{}", names.len());
+    assert!(names.is_sorted_by(|a, b| a < b), "sorted and unique");
+    for short in &names {
+        let full = format!("System`{short}");
+        assert!(validate(&full).is_ok(), "{short}");
+        assert!(SymbolId::lookup(&full).is_some(), "{short}");
+    }
+    for freed in ["C", "K"] {
+        assert!(!names.contains(&freed));
+        assert_eq!(SymbolId::lookup(&format!("System`{freed}")), None);
+    }
+    // Every constant is a reserved name.
+    for full in system::NAMES {
+        let short = full.strip_prefix("System`").unwrap();
+        assert!(names.binary_search(&short).is_ok(), "{short}");
+    }
+    // Not implemented yet, but reserved.
+    assert!(SymbolId::lookup("System`Integrate").is_some());
+}

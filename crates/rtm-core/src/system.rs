@@ -4,18 +4,31 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! ``System` `` symbols with fixed ids, so code can compare against
-//! constants instead of looking names up: `head == system::Plus`.
+//! ``System` `` symbols: the reserved names, and constants with fixed ids
+//! so code can compare against them instead of looking names up: `head ==
+//! system::Plus`.
+//!
+//! # Reserved names
+//!
+//! RT-Math reserves every plain name of Mathematica's ``System` `` context
+//! (RFC 0007, "Built-in names"), apart from `C` and `K` (RFC 0002,
+//! deviation 7): about 7800 names, kept one per line in `system/names.txt`.
+//! The symbol table interns them all when it starts, so `Integrate` reads
+//! as ``System`Integrate`` even before RT-Math implements it, and user code
+//! cannot take a name that RT-Math defines later. What a name does is the
+//! evaluator's business: one not implemented yet is `Protected` and
+//! calling it gives a `Failure`.
+//!
+//! # Constants
 //!
 //! Each constant is named exactly like its symbol (`system::ReplaceAll` is
 //! ``System`ReplaceAll``), so there is no second spelling to keep in sync.
 //! Use them qualified, `system::Integer`, not through a glob import, since
 //! names such as `Integer` and `String` would clash with types.
 //!
-//! The list holds what the core, the parser and the printers need. Other
-//! ``System` `` symbols are interned like any other symbol when first
-//! used. Ids never reach disk, so the list can grow or be reordered freely
-//! between versions.
+//! The constants are what the core, the parser and the printers need; every
+//! one is also a reserved name. Ids never reach disk, so the list can grow
+//! or be reordered freely between versions.
 
 #![allow(non_upper_case_globals)]
 
@@ -35,6 +48,16 @@ macro_rules! system_symbols {
         /// Full names in id order; the symbol table interns them first.
         pub(crate) const NAMES: &[&str] = &[$(concat!("System`", stringify!($name))),*];
     };
+}
+
+/// The reserved names: short names, one per line, with `#` comment lines.
+const RESERVED: &str = include_str!("system/names.txt");
+
+/// The short names of the reserved ``System` `` symbols, in byte order.
+pub(crate) fn reserved() -> impl Iterator<Item = &'static str> {
+    RESERVED
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
 system_symbols! {

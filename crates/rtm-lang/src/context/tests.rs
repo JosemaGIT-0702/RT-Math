@@ -30,6 +30,19 @@ fn default_contexts() {
 }
 
 #[test]
+fn reserved_names_are_system_symbols() {
+    // Every plain System` name reads as System`, implemented or not; the
+    // freed C and K (deviation 7) read as Global`.
+    let ctx = Contexts::default();
+    for name in ["Integrate", "Sin", "Now", "$Version", "MainSolve"] {
+        let resolved = ctx.resolve(name).unwrap();
+        assert_eq!(resolved.name().context(), "System`", "{name}");
+    }
+    assert_eq!(ctx.resolve("C"), Ok(id("Global`C")));
+    assert_eq!(ctx.resolve("K"), Ok(id("Global`K")));
+}
+
+#[test]
 fn context_names() {
     for good in ["Global`", "a`b`", "$x1`", "α`"] {
         assert!(Contexts::new(good, [good]).is_ok(), "{good}");
