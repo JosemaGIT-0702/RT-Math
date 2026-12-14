@@ -199,6 +199,7 @@ proptest! {
                 ExprKind::Symbol(id) => Expr::symbol(id),
                 ExprKind::Number(n) => Expr::number(n.clone()),
                 ExprKind::String(s) => Expr::string(s),
+                ExprKind::Association(a) => Expr::association(a.rules().iter().map(rebuild)).unwrap(),
                 ExprKind::Normal { head, args } => Expr::normal(rebuild(head), args.iter().map(rebuild)),
             }
         }

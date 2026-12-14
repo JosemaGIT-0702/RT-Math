@@ -9,7 +9,7 @@
 use proptest::prelude::*;
 use rtm_num::{Number, Rational};
 
-use crate::{Expr, SymbolId};
+use crate::{Expr, SymbolId, system};
 
 /// The symbol ``ExprTest`short``.
 pub(crate) fn sym(short: &str) -> Expr {
@@ -30,8 +30,10 @@ pub(crate) fn f(head: &Expr, args: &[Expr]) -> Expr {
 }
 
 /// Random expressions over a small set of leaves, so that equal
-/// subexpressions built separately come up often. Every leaf prints
-/// differently in `Debug`, so the `FullForm` text identifies the structure.
+/// subexpressions built separately come up often, with associations among
+/// them. Every leaf prints differently in `Debug`, so the `FullForm` text
+/// identifies the structure: no leaf is the symbol `Association`, so an
+/// association never prints like a normal expression.
 pub(crate) fn any_expr() -> impl Strategy<Value = Expr> {
     let leaf = prop_oneof![
         prop::sample::select(vec!["x", "y", "f", "g"]).prop_map(sym),
@@ -40,7 +42,17 @@ pub(crate) fn any_expr() -> impl Strategy<Value = Expr> {
         prop::sample::select(vec!["", "x", "a b"]).prop_map(Expr::string),
     ];
     leaf.prop_recursive(5, 64, 4, |inner| {
-        (inner.clone(), prop::collection::vec(inner, 0..4))
-            .prop_map(|(head, args)| Expr::normal(head, args))
+        prop_oneof![
+            4 => (inner.clone(), prop::collection::vec(inner.clone(), 0..4))
+                .prop_map(|(head, args)| Expr::normal(head, args)),
+            1 => prop::collection::vec((inner.clone(), inner, any::<bool>()), 0..12)
+                .prop_map(|rules| {
+                    let rules = rules.into_iter().map(|(key, value, delayed)| {
+                        let head = if delayed { system::RuleDelayed } else { system::Rule };
+                        Expr::normal(head, [key, value])
+                    });
+                    Expr::association(rules).unwrap()
+                }),
+        ]
     })
 }

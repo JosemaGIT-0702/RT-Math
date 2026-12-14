@@ -17,8 +17,17 @@ fn reference(a: &Expr, b: &Expr) -> Ordering {
         ExprKind::Number(_) => 0,
         ExprKind::String(_) => 1,
         ExprKind::Symbol(_) => 2,
-        ExprKind::Normal { .. } => 3,
+        ExprKind::Normal { .. } | ExprKind::Association(_) => 3,
     };
+    // An association orders as `Association[rule, ...]`, after it.
+    let normal = |e: &Expr| e.as_association().map(|a| a.to_normal());
+    if normal(a).is_some() || normal(b).is_some() {
+        let (x, y) = (
+            normal(a).unwrap_or(a.clone()),
+            normal(b).unwrap_or(b.clone()),
+        );
+        return reference(&x, &y).then(normal(a).is_some().cmp(&normal(b).is_some()));
+    }
     match (a.kind(), b.kind()) {
         (ExprKind::Number(x), ExprKind::Number(y)) => x.cmp(y),
         (ExprKind::String(x), ExprKind::String(y)) => x.as_bytes().cmp(y.as_bytes()),

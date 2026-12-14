@@ -66,7 +66,7 @@ system_symbols! {
 
     // Structure and evaluation control.
     List, Sequence, Null, CompoundExpression, Hold, HoldForm, HoldComplete,
-    HoldPattern, Unevaluated, Evaluate, Failure,
+    HoldPattern, Unevaluated, Evaluate, Failure, Association,
 
     // Arithmetic.
     Plus, Times, Power, Dot, NonCommutativeMultiply, Factorial, Factorial2,

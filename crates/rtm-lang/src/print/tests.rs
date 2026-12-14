@@ -46,6 +46,25 @@ fn numbers() {
     assert_eq!(ff(&Expr::number(third)), "Rational[-1, 3]");
 }
 
+#[test]
+fn associations() {
+    // Mathematica's FullForm (checked 2026-12-14):
+    // FullForm[<|a -> 1, b :> 2|>] is Association[Rule[a, 1], RuleDelayed[b, 2]].
+    let (a, b) = (sym("Global`a"), sym("Global`b"));
+    let rules = [
+        Expr::normal(system::Rule, [a.clone(), Expr::from(1)]),
+        Expr::normal(system::RuleDelayed, [b, Expr::from(2)]),
+    ];
+    let e = Expr::association(rules).unwrap();
+    assert_eq!(ff(&e), "Association[Rule[a, 1], RuleDelayed[b, 2]]");
+    assert_eq!(ff(&Expr::association([]).unwrap()), "Association[]");
+    let inside = Expr::normal(system::List, [e.clone(), a]);
+    assert_eq!(
+        ff(&inside),
+        "List[Association[Rule[a, 1], RuleDelayed[b, 2]], a]"
+    );
+}
+
 /// The complex number `re + im I`.
 fn complex(re: &str, im: &str) -> Expr {
     let part = |s: &str| match s.split_once('/') {

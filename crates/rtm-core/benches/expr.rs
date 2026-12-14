@@ -4,8 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Benchmarks of `rtm-core`: the symbol table, building expressions, and
-//! the operations a huge sum needs (compare, hash, sort, drop).
+//! Benchmarks of `rtm-core`: the symbol table, building expressions,
+//! associations, and the operations a huge sum needs (compare, hash, sort,
+//! drop).
 //!
 //! Some groups time a prototype next to the real code, to settle questions
 //! RFC 0001 left to benchmarks: whether small argument lists should live
@@ -83,6 +84,41 @@ mod construct {
     fn args_array_alone(b: Bencher) {
         let (f, x, y) = (sym("f"), sym("x"), sym("y"));
         b.bench_local(|| vec![f.clone(), x.clone(), y.clone()].into_boxed_slice());
+    }
+}
+
+/// Associations: building them from rules, and looking keys up (a scan
+/// below 9 rules, the hash index from there on).
+mod association {
+    use super::*;
+
+    /// `"k0" -> 0, "k1" -> 1, ...`: string keys, as in `Failure` and most
+    /// data.
+    fn rules(n: usize) -> Vec<Expr> {
+        (0..n)
+            .map(|i| {
+                let key = Expr::string(format!("k{i}"));
+                Expr::normal(system::Rule, [key, Expr::from(i as i64)])
+            })
+            .collect()
+    }
+
+    #[divan::bench(args = [4, 16, 1000, 100_000])]
+    fn build(b: Bencher, n: usize) {
+        let rules = rules(n);
+        b.bench_local(|| Expr::association(rules.iter().cloned()).unwrap());
+    }
+
+    /// Looking up every key once, from separately built key expressions.
+    #[divan::bench(args = [4, 16, 1000, 100_000])]
+    fn lookup_each(b: Bencher, n: usize) {
+        let e = Expr::association(rules(n)).unwrap();
+        let keys: Vec<Expr> = (0..n).map(|i| Expr::string(format!("k{i}"))).collect();
+        b.counter(divan::counter::ItemsCount::new(n))
+            .bench_local(|| {
+                let a = black_box(&e).as_association().unwrap();
+                keys.iter().filter(|k| a.position(k).is_some()).count()
+            });
     }
 }
 

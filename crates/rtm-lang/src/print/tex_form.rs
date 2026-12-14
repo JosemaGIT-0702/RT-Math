@@ -424,6 +424,8 @@ fn layout(expr: &Expr, names: &mut ShortNames<'_>) -> Layout {
         ExprKind::String(s) => Layout::atom(string(s)),
         ExprKind::Number(n) if n.is_complex() => layout(&complex_expr(n), names),
         ExprKind::Number(n) => number(n),
+        // `\langle|a\to 1|\rangle` comes with the parser's `<|`, step 3c.
+        ExprKind::Association(a) => layout(&a.to_normal(), names),
         ExprKind::Normal { head, args } => match head.as_symbol() {
             Some(id) => notation(id, args, names),
             None => derivative(head, args),

@@ -12,7 +12,7 @@
 use core::fmt::{self, Write};
 use std::collections::HashMap;
 
-use rtm_core::{Expr, ExprKind, SymbolId};
+use rtm_core::{Expr, ExprKind, SymbolId, system};
 use rtm_num::Number;
 
 use crate::chars;
@@ -95,6 +95,16 @@ impl fmt::Display for FullForm<'_> {
                                 continue;
                             }
                         }
+                    }
+                    // An association as Mathematica's `FullForm` shows it:
+                    // `Association[Rule[a, 1]]`.
+                    ExprKind::Association(a) => {
+                        stack.push(Frame {
+                            args: a.rules(),
+                            next: 0,
+                            opened: false,
+                        });
+                        write_symbol(f, &mut names, system::Association)?;
                     }
                     ExprKind::Symbol(id) => write_symbol(f, &mut names, id)?,
                     ExprKind::Number(n) => write_number(f, n)?,

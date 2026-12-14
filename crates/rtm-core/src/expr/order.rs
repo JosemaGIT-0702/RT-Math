@@ -9,7 +9,7 @@
 use core::cmp::Ordering;
 use core::slice;
 
-use super::{Expr, Node, RECURSION_LIMIT};
+use super::{Expr, Node, RECURSION_LIMIT, Symbol, compounds};
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +26,9 @@ mod tests;
 /// 5. Normal expressions by head, then by arguments left to right; when one
 ///    argument list is a prefix of the other, the shorter comes first:
 ///    `f[a] < f[a, b] < f[b] < g[a]`.
+/// 6. Associations as the normal expressions `Association[rule, ...]` with
+///    the same rules; for the same rules the normal expression comes
+///    first.
 ///
 /// So `3 + "s" + a + f[a] + f[a, b] + f[b] + g[a]` is in canonical order.
 ///
@@ -51,37 +54,42 @@ fn cmp_at(a: &Expr, b: &Expr, depth: usize) -> Ordering {
     if Expr::ptr_eq(a, b) {
         return Ordering::Equal;
     }
-    match (&*a.0, &*b.0) {
-        (Node::Normal(x), Node::Normal(y)) => {
-            if depth == RECURSION_LIMIT {
-                return cmp_loop(a, b);
-            }
-            for (p, q) in x.items.iter().zip(y.items.iter()) {
-                match cmp_at(p, q, depth + 1) {
-                    Ordering::Equal => {}
-                    unequal => return unequal,
-                }
-            }
-            // One list is a prefix of the other: the shorter comes first.
-            x.items.len().cmp(&y.items.len())
-        }
-        (x, y) => cmp_atoms(x, y),
+    // The commonest pairs first, then associations and other atoms.
+    let (x, y, tie) = match (&*a.0, &*b.0) {
+        (Node::Normal(x), Node::Normal(y)) => (x, y, Ordering::Equal),
+        (Node::Symbol(x), Node::Symbol(y)) => return cmp_symbols(x, y),
+        (p, q) => match compounds(p, q) {
+            Some(items) => items,
+            None => return cmp_atoms(p, q),
+        },
+    };
+    if depth == RECURSION_LIMIT {
+        return cmp_loop(a, b);
     }
+    for (p, q) in x.items.iter().zip(y.items.iter()) {
+        match cmp_at(p, q, depth + 1) {
+            Ordering::Equal => {}
+            unequal => return unequal,
+        }
+    }
+    // One list is a prefix of the other: the shorter comes first; for
+    // equal items, the normal expression.
+    x.items.len().cmp(&y.items.len()).then(tie)
 }
 
 /// The order with a work list instead of recursion, for any depth.
 fn cmp_loop(a: &Expr, b: &Expr) -> Ordering {
-    // For each pair of normal expressions being walked, the items (head,
-    // then arguments) of both still to compare.
-    let mut pending: Vec<(slice::Iter<'_, Expr>, slice::Iter<'_, Expr>)> = Vec::new();
+    // For each pair of normal expressions or associations being walked,
+    // the items (head, then arguments) of both still to compare, and the
+    // order should all of them be equal (normal expression first).
+    type Walk<'a> = (slice::Iter<'a, Expr>, slice::Iter<'a, Expr>, Ordering);
+    let mut pending: Vec<Walk<'_>> = Vec::new();
     let (mut a, mut b) = (a, b);
     loop {
         if !Expr::ptr_eq(a, b) {
-            match (&*a.0, &*b.0) {
-                (Node::Normal(x), Node::Normal(y)) => {
-                    pending.push((x.items.iter(), y.items.iter()));
-                }
-                (x, y) => match cmp_atoms(x, y) {
+            match compounds(&a.0, &b.0) {
+                Some((x, y, tie)) => pending.push((x.items.iter(), y.items.iter(), tie)),
+                None => match cmp_atoms(&a.0, &b.0) {
                     Ordering::Equal => {}
                     unequal => return unequal,
                 },
@@ -89,7 +97,7 @@ fn cmp_loop(a: &Expr, b: &Expr) -> Ordering {
         }
         // The next pair to compare, finishing walks that are done.
         loop {
-            let Some((xs, ys)) = pending.last_mut() else {
+            let Some((xs, ys, tie)) = pending.last_mut() else {
                 return Ordering::Equal;
             };
             match (xs.next(), ys.next()) {
@@ -99,9 +107,12 @@ fn cmp_loop(a: &Expr, b: &Expr) -> Ordering {
                 }
                 (None, Some(_)) => return Ordering::Less,
                 (Some(_), None) => return Ordering::Greater,
-                (None, None) => {
-                    pending.pop();
-                }
+                (None, None) => match *tie {
+                    Ordering::Equal => {
+                        pending.pop();
+                    }
+                    unequal => return unequal,
+                },
             }
         }
     }
@@ -113,26 +124,30 @@ impl PartialOrd for Expr {
     }
 }
 
-/// Rank of each kind of node.
+/// Rank of each kind of node. Associations order as normal expressions.
 fn kind(node: &Node) -> u8 {
     match node {
         Node::Number(_) => 0,
         Node::String(_) => 1,
         Node::Symbol(_) => 2,
-        Node::Normal(_) => 3,
+        Node::Normal(_) | Node::Association(_) => 3,
     }
 }
 
-/// Compares two nodes that are not both normal expressions.
+/// Compares two nodes that are not both normal expressions or
+/// associations.
 fn cmp_atoms(a: &Node, b: &Node) -> Ordering {
     match (a, b) {
         (Node::Number(x), Node::Number(y)) => x.cmp(y),
         (Node::String(x), Node::String(y)) => x.cmp(y),
-        // Most symbols differ in the first 8 bytes of their short names; the
-        // table is read only when those agree.
-        (Node::Symbol(x), Node::Symbol(y)) => {
-            x.key.cmp(&y.key).then_with(|| x.id.cmp_by_name(y.id))
-        }
+        (Node::Symbol(x), Node::Symbol(y)) => cmp_symbols(x, y),
         _ => kind(a).cmp(&kind(b)),
     }
+}
+
+/// Most symbols differ in the first 8 bytes of their short names; the
+/// table is read only when those agree.
+#[inline(always)]
+fn cmp_symbols(x: &Symbol, y: &Symbol) -> Ordering {
+    x.key.cmp(&y.key).then_with(|| x.id.cmp_by_name(y.id))
 }

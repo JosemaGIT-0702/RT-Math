@@ -6,6 +6,7 @@
 
 //! The expression type (RFC 0001, "The expression type").
 
+use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::num::NonZeroU64;
@@ -18,12 +19,16 @@ use crate::hash::{StableHasher, Tag};
 use crate::symbol::SymbolId;
 use crate::system;
 
+mod association;
 mod order;
 #[cfg(test)]
 mod tests;
 
-/// An expression: an atom (symbol, number or string) or a normal expression
-/// `head[arg1, arg2, ...]`, whose head is itself an expression.
+pub use association::{Association, NotARule};
+
+/// An expression: an atom (symbol, number, string or association) or a
+/// normal expression `head[arg1, arg2, ...]`, whose head is itself an
+/// expression.
 ///
 /// `Expr` is immutable and cheap to clone (one atomic increment): clones
 /// and transformed expressions share unchanged subtrees. It is `Send` and
@@ -48,6 +53,7 @@ enum Node {
     Number(Number),
     String(Box<str>),
     Normal(Normal),
+    Association(Box<Association>),
 }
 
 /// A symbol node keeps copies of its table data, so comparing and hashing
@@ -139,6 +145,8 @@ pub enum ExprKind<'a> {
     Number(&'a Number),
     /// A string.
     String(&'a str),
+    /// An association `<|key -> value, ...|>`: an atom holding its rules.
+    Association(&'a Association),
     /// A normal expression `head[args...]`.
     Normal {
         /// The head.
@@ -175,23 +183,9 @@ impl Expr {
         let mut items = Vec::with_capacity(1 + args.size_hint().0);
         items.push(head.into());
         items.extend(args);
-        let items = items.into_boxed_slice();
-        let mut h = StableHasher::new(Tag::Normal);
-        let mut flags = 0;
-        for item in &items {
-            h.add(item.structural_hash());
-            flags |= item.flags();
-        }
-        if is_pattern_head(&items[0]) {
-            flags |= CONTAINS_PATTERN;
-        }
-        h.add(items.len() as u64);
-        let hash = (h.finish() & HASH_MASK) | flags;
-        Expr(Arc::new(Node::Normal(Normal {
-            items,
-            hash,
-            stamp: AtomicU64::new(0),
-        })))
+        Expr(Arc::new(Node::Normal(Normal::new(
+            items.into_boxed_slice(),
+        ))))
     }
 
     /// The expression's kind, with borrowed contents.
@@ -200,6 +194,7 @@ impl Expr {
             Node::Symbol(s) => ExprKind::Symbol(s.id),
             Node::Number(n) => ExprKind::Number(n),
             Node::String(s) => ExprKind::String(s),
+            Node::Association(a) => ExprKind::Association(a),
             Node::Normal(n) => ExprKind::Normal {
                 head: &n.items[0],
                 args: &n.items[1..],
@@ -231,7 +226,16 @@ impl Expr {
         }
     }
 
-    /// Whether the expression is an atom: a symbol, number or string.
+    /// The association, if the expression is one.
+    pub fn as_association(&self) -> Option<&Association> {
+        match &*self.0 {
+            Node::Association(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Whether the expression is an atom: a symbol, number, string or
+    /// association.
     pub fn is_atom(&self) -> bool {
         !matches!(&*self.0, Node::Normal(_))
     }
@@ -274,6 +278,7 @@ impl Expr {
             Node::Number(n) => StableHasher::of(Tag::Number, n),
             Node::String(s) => StableHasher::of(Tag::String, s),
             Node::Normal(n) => n.hash,
+            Node::Association(a) => a.normal.hash,
         }
     }
 
@@ -287,16 +292,19 @@ impl Expr {
         self.flags() & CONTAINS_PATTERN != 0
     }
 
-    /// Flag bits of the node (none for atoms).
+    /// Flag bits of the node (none for atoms other than associations).
     fn flags(&self) -> u64 {
         match &*self.0 {
             Node::Normal(n) => n.hash & !HASH_MASK,
+            Node::Association(a) => a.normal.hash & !HASH_MASK,
             _ => 0,
         }
     }
 
     /// Marks the expression as fully evaluated under `stamp`. Does nothing
-    /// for atoms, which carry no stamp: evaluating one is a single lookup.
+    /// for atoms, which carry no stamp: evaluating one is a single lookup,
+    /// and an association is not evaluated again once built, as in
+    /// Mathematica.
     ///
     /// Takes `&self`: the stamp is the one part of a node that changes after
     /// construction. Clones share the node and so the stamp.
@@ -322,25 +330,68 @@ impl Expr {
     }
 }
 
+impl Normal {
+    /// The node for `items` (head, then arguments), with its hash and flags.
+    /// An association's rules are kept in one too, so it hashes exactly
+    /// like the normal expression `Association[rule, ...]`.
+    fn new(items: Box<[Expr]>) -> Normal {
+        let mut h = StableHasher::new(Tag::Normal);
+        let mut flags = 0;
+        for item in &items {
+            h.add(item.structural_hash());
+            flags |= item.flags();
+        }
+        if is_pattern_head(&items[0]) {
+            flags |= CONTAINS_PATTERN;
+        }
+        h.add(items.len() as u64);
+        Normal {
+            items,
+            hash: (h.finish() & HASH_MASK) | flags,
+            stamp: AtomicU64::new(0),
+        }
+    }
+}
+
+/// The items of two nodes that both have them (normal expressions or
+/// associations), and their order should all items be equal: a normal
+/// expression before an association. `None` if either is another atom.
+///
+/// One match on both kinds, so comparing two atoms or two normal
+/// expressions costs what it did before associations existed.
+#[inline(always)]
+fn compounds<'a>(a: &'a Node, b: &'a Node) -> Option<(&'a Normal, &'a Normal, Ordering)> {
+    match (a, b) {
+        (Node::Normal(x), Node::Normal(y)) => Some((x, y, Ordering::Equal)),
+        (Node::Association(x), Node::Association(y)) => {
+            Some((&x.normal, &y.normal, Ordering::Equal))
+        }
+        (Node::Normal(x), Node::Association(y)) => Some((x, &y.normal, Ordering::Less)),
+        (Node::Association(x), Node::Normal(y)) => Some((&x.normal, y, Ordering::Greater)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 impl Expr {
-    /// A copy where every normal node has hash 0, so that comparisons
-    /// cannot use hashes and have to look at structure.
+    /// A copy where every normal node and association has hash 0, so that
+    /// comparisons cannot use hashes and have to look at structure.
     pub(crate) fn without_hashes(&self) -> Expr {
-        match self.kind() {
-            ExprKind::Normal { head, args } => {
-                let items = std::iter::once(head)
-                    .chain(args)
-                    .map(Expr::without_hashes)
-                    .collect();
-                Expr(Arc::new(Node::Normal(Normal {
-                    items,
-                    hash: 0,
-                    stamp: AtomicU64::new(0),
-                })))
-            }
-            _ => self.clone(),
-        }
+        let (n, is_association) = match &*self.0 {
+            Node::Normal(n) => (n, false),
+            Node::Association(a) => (&a.normal, true),
+            _ => return self.clone(),
+        };
+        let normal = Normal {
+            items: n.items.iter().map(Expr::without_hashes).collect(),
+            hash: 0,
+            stamp: AtomicU64::new(0),
+        };
+        Expr(Arc::new(if is_association {
+            Node::Association(Box::new(Association::unindexed(normal)))
+        } else {
+            Node::Normal(normal)
+        }))
     }
 }
 
@@ -355,9 +406,9 @@ fn eq_at(a: &Expr, b: &Expr, depth: usize) -> bool {
     if Expr::ptr_eq(a, b) {
         return true;
     }
-    match (&*a.0, &*b.0) {
-        (Node::Normal(x), Node::Normal(y)) => {
-            if x.hash != y.hash || x.items.len() != y.items.len() {
+    match compounds(&a.0, &b.0) {
+        Some((x, y, tie)) => {
+            if x.hash != y.hash || x.items.len() != y.items.len() || tie.is_ne() {
                 return false;
             }
             if depth == RECURSION_LIMIT {
@@ -368,11 +419,12 @@ fn eq_at(a: &Expr, b: &Expr, depth: usize) -> bool {
                 .zip(y.items.iter())
                 .all(|(p, q)| eq_at(p, q, depth + 1))
         }
-        (x, y) => eq_atoms(x, y),
+        None => eq_atoms(&a.0, &b.0),
     }
 }
 
-/// Whether two nodes, not both normal expressions, are equal.
+/// Whether two nodes, not both normal expressions or associations, are
+/// equal.
 fn eq_atoms(a: &Node, b: &Node) -> bool {
     match (a, b) {
         (Node::Symbol(x), Node::Symbol(y)) => x.id == y.id,
@@ -388,16 +440,16 @@ fn eq_loop(a: &Expr, b: &Expr) -> bool {
     let (mut a, mut b) = (a, b);
     loop {
         if !Expr::ptr_eq(a, b) {
-            match (&*a.0, &*b.0) {
-                (Node::Normal(x), Node::Normal(y)) => {
-                    if x.hash != y.hash || x.items.len() != y.items.len() {
+            match compounds(&a.0, &b.0) {
+                Some((x, y, tie)) => {
+                    if x.hash != y.hash || x.items.len() != y.items.len() || tie.is_ne() {
                         return false;
                     }
                     // Reversed, so heads are compared first.
                     pending.extend(x.items.iter().zip(y.items.iter()).rev());
                 }
-                (x, y) => {
-                    if !eq_atoms(x, y) {
+                None => {
+                    if !eq_atoms(&a.0, &b.0) {
                         return false;
                     }
                 }
@@ -425,8 +477,12 @@ impl Drop for Normal {
     fn drop(&mut self) {
         let mut pending = core::mem::take(&mut self.items).into_vec();
         while let Some(expr) = pending.pop() {
-            if let Some(Node::Normal(mut n)) = Arc::into_inner(expr.0) {
-                pending.extend(core::mem::take(&mut n.items));
+            match Arc::into_inner(expr.0) {
+                Some(Node::Normal(mut n)) => pending.extend(core::mem::take(&mut n.items)),
+                Some(Node::Association(mut a)) => {
+                    pending.extend(core::mem::take(&mut a.normal.items));
+                }
+                _ => {}
             }
         }
     }
@@ -450,6 +506,16 @@ impl fmt::Debug for Expr {
                     ExprKind::Symbol(id) => f.write_str(id.name().short())?,
                     ExprKind::Number(n) => write!(f, "{n}")?,
                     ExprKind::String(s) => write!(f, "{s:?}")?,
+                    ExprKind::Association(a) => {
+                        pending.push(Item::Text("]"));
+                        for (i, rule) in a.rules().iter().enumerate().rev() {
+                            pending.push(Item::Expr(rule));
+                            if i > 0 {
+                                pending.push(Item::Text(", "));
+                            }
+                        }
+                        pending.push(Item::Text("Association["));
+                    }
                     ExprKind::Normal { head, args } => {
                         pending.push(Item::Text("]"));
                         for (i, arg) in args.iter().enumerate().rev() {

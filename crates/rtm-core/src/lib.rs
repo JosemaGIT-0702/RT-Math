@@ -7,7 +7,8 @@
 //! Expressions, symbols, attributes and the canonical order.
 //!
 //! This is the data layer of RT-Math. Every value is an expression: an atom
-//! (symbol, number or string) or a normal expression `head[arg1, ...]`.
+//! (symbol, number, string or association) or a normal expression
+//! `head[arg1, ...]`.
 //! This crate builds, reads, compares, hashes and orders them; it does not
 //! evaluate, parse or print them. The design is RFC 0001 ("Expression
 //! representation"); numbers come from `rtm-num`.
@@ -18,6 +19,7 @@
 //! |---|---|
 //! | [`Expr`] | an expression: immutable, 8 bytes, cheap to clone, shared between threads |
 //! | [`ExprKind`] | a borrowed view of an expression, for `match` |
+//! | [`Association`] | an association's rules, with lookups by key |
 //! | [`SymbolId`] | a symbol: a 4-byte id in the global symbol table |
 //! | [`SymbolName`] | a symbol's full name, split into context and short name |
 //! | [`system`] | the reserved ``System` `` names, and constants with fixed ids: `system::Plus`, `system::List`, … |
@@ -121,7 +123,9 @@
 //! 3. strings byte by byte;
 //! 4. symbols by short name, then context, byte by byte;
 //! 5. normal expressions by head, then arguments left to right, with a
-//!    prefix first: `f[a] < f[a, b] < f[b] < g[a]`.
+//!    prefix first: `f[a] < f[a, b] < f[b] < g[a]`;
+//! 6. an association as the normal expression `Association[rule, ...]` with
+//!    the same rules, which comes just before it.
 //!
 //! It is total, agrees with `==`, never looks at hashes, ids or addresses,
 //! and is the same on every run and platform. It changes only in a major
@@ -186,5 +190,5 @@ pub mod system;
 mod test_util;
 
 pub use attributes::{Attribute, Attributes};
-pub use expr::{EvalStamp, Expr, ExprKind};
+pub use expr::{Association, EvalStamp, Expr, ExprKind, NotARule};
 pub use symbol::{SymbolError, SymbolId, SymbolName};
