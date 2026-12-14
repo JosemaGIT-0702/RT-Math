@@ -67,6 +67,19 @@ mod symbols {
         };
         b.bench_local(|| Expr::symbol(black_box(x)));
     }
+
+    /// What `Module` will pay for a local variable, without the evaluator:
+    /// a new temporary symbol, a node of it, dropping the node and releasing
+    /// the symbol, whose id the next round takes again. Releasing forgets
+    /// the name, so every round can use the same one.
+    #[divan::bench]
+    fn temporary_cycle(b: Bencher) {
+        b.bench_local(|| {
+            let t = SymbolId::intern_temporary(black_box("Bench`cycle$1")).unwrap();
+            drop(Expr::symbol(t));
+            t.release().unwrap();
+        });
+    }
 }
 
 /// Building expressions, and the prototypes for RFC 0001's open questions.

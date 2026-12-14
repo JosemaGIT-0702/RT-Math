@@ -177,10 +177,21 @@
 //!
 //! `cargo bench -p rtm-core` measures the symbol table, building, and a
 //! 100 000-term sum `c x^k y_j` (Apple Silicon, release build): building it
-//! takes 6.6 ms and 408 bytes per term; `==` on two equal copies 3.0 ms and
-//! on two different ones 1.3 ns; a hash set of the terms 2.6 ms; sorting the
-//! terms 29 ms without allocating. `Arc` costs nothing measurable over `Rc`;
+//! takes 6.8 ms and 408 bytes per term; `==` on two equal copies 2.9 ms and
+//! on two different ones 2 ns; a hash set of the terms 2.7 ms; sorting the
+//! terms 27 ms without allocating. `Arc` costs nothing measurable over `Rc`;
 //! a normal expression node is 40 bytes.
+//!
+//! An association of 100 000 string keys is built in 5.2 ms, and looking up
+//! every key takes 1.9 ms; Mathematica 15 takes 14.8 ms and 7.1 ms (one
+//! `Lookup` of all the keys), with its evaluator around the same work.
+//! Associations of up to 8 rules, which look keys up by scanning, are built
+//! in 70 ns for 4 rules (Mathematica: 470 ns).
+//!
+//! A node of a temporary symbol costs 6.4 ns to make, against 5.8 ns for an
+//! ordinary one, since the table counts it. Creating a temporary symbol,
+//! making and dropping a node of it and releasing it, which `Module` will do
+//! for each local variable, takes 135 ns.
 
 #![warn(missing_docs)]
 
