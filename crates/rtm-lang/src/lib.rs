@@ -99,12 +99,14 @@
 //! print.
 //!
 //! - **`FullForm`** writes every normal expression as `head[args]`. Reading
-//!   the text back gives the same expression, except that rationals come
-//!   back as the expression `Rational[n, d]`, as in Mathematica.
+//!   the text back gives the same expression, except that rationals and
+//!   complex numbers come back as the expressions `Rational[n, d]` and
+//!   `Complex[re, im]`, as in Mathematica.
 //! - **`InputForm`** writes operators, as Mathematica does. Reading the
 //!   text back gives an expression that evaluates to the same one, but not
 //!   always the same tree: `1/3` reads back as `Times[1, Power[3, -1]]`,
-//!   `Sqrt[x]` as itself rather than `Power[x, 1/2]`, `%` as `Out[]`.
+//!   `1 + 2*I` as `Plus[1, Times[2, I]]`, `Sqrt[x]` as itself rather than
+//!   `Power[x, 1/2]`, `%` as `Out[]`.
 //! - **`TeXForm`** writes LaTeX math for pasting into a paper, in the
 //!   notation of Mathematica's `TeXForm`: `\frac{a+b}{c d}`, `\sqrt[3]{x}`,
 //!   `f(x)`, `\{a,b\}`, `\pi`, `a\to b`, `\text{x$\_$}`. The text is not
@@ -156,7 +158,9 @@
 //!   `Flat` heads print flat, as above.
 //! - Multi-letter names are `\mathit{xy}`, and ``System` `` names upright,
 //!   `\mathrm{Hold}[x]` (Mathematica: `\text{xy}`, `\text{Hold}[x]`).
-//! - Reals keep every digit (Mathematica: six for machine reals).
+//! - Reals keep every digit (Mathematica: six for machine reals), with no
+//!   thin space after a machine real in a sum: `1.5+x`, `1.+2. i`
+//!   (Mathematica: `1.5\, +x`, `1.\, +2. i`).
 //! - Text that does not typeset, or typesets as something else, is
 //!   replaced: `x\mapsto x^2` and `a\leftrightarrow b` (Mathematica:
 //!   `\unicode{...}`, which only MathJax reads), `2\ 3.5` (Mathematica:
@@ -164,7 +168,8 @@
 //!   (Mathematica: a double superscript).
 //! - Where Mathematica's text is unclear, it is clearer: `(a\&) b`
 //!   (Mathematica: `a\& b`), `-\frac{a}{3}` for `a (-1/3)` (Mathematica:
-//!   `\frac{1}{3} a (-1)`).
+//!   `\frac{1}{3} a (-1)`), `x (-2 i)` and `x^{i/2}` (Mathematica:
+//!   `x (-2) i`, `x^{1 i/2}`).
 //!
 //! ```
 //! use rtm_lang::{Contexts, full_form, input_form, parse, tex_form};

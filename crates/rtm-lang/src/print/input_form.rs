@@ -276,10 +276,22 @@ fn call(head: &Expr, args: &[Expr]) -> Layout {
     Layout { prec: CALL, pieces }
 }
 
-/// `7`, `-1.5`, `1/3`, ``1.5`30.``.
+/// `7`, `-1.5`, `1/3`, ``1.5`30.``, `1 + 2*I`.
+///
+/// As Mathematica does, a complex number other than `I` is put in
+/// parentheses as a factor (`(2*I)*x`, `(I/2)*x`), and one with a real part
+/// as a term too (`x + (1 + 2*I)`, but `x + -2*I`).
 fn number(n: &Number) -> Layout {
     let text = n.to_string();
-    let prec = if n.as_rational().is_some() {
+    let prec = if n.is_complex() {
+        if text == "I" {
+            ATOM
+        } else if is_exact_zero(&n.re()) {
+            TIMES
+        } else {
+            PLUS
+        }
+    } else if n.as_rational().is_some() {
         DIVIDE
     } else if text.starts_with('-') {
         MINUS
@@ -290,6 +302,10 @@ fn number(n: &Number) -> Layout {
         prec,
         pieces: vec![Piece::Text(text)],
     }
+}
+
+fn is_exact_zero(n: &Number) -> bool {
+    n.is_zero() && n.is_exact()
 }
 
 /// The operator form of `head[args]`, if it has one for these arguments.
@@ -450,16 +466,40 @@ fn plus(args: &[Expr]) -> Option<Layout> {
 }
 
 /// The negation of a term written after ` - `: a negative integer or real
-/// (not a rational: Mathematica writes `a + -2/3`), or a product whose
-/// first factor is a negative number.
+/// (not a rational: Mathematica writes `a + -2/3`, nor a complex number:
+/// `a + -2*I`), or a product whose first factor is a negative number.
 fn negated_term(term: &Expr) -> Option<Expr> {
     if let Some(n) = term.as_number() {
         return (n.as_rational().is_none() && n.is_negative()).then(|| Expr::number(-n));
     }
+    negated_product(term)
+}
+
+/// The negation of a product written after a minus sign in a sum: one whose
+/// first factor is a negative number, or a complex number that looks
+/// negative (`a - (1 + 2*I)*b`, `a - (2*I)*b`, as Mathematica writes them).
+pub(super) fn negated_product(term: &Expr) -> Option<Expr> {
     if !term.has_head(system::Times) {
         return None;
     }
-    negate_product(&flatten(system::Times, term.args()))
+    let factors = flatten(system::Times, term.args());
+    if let [first, rest @ ..] = factors.as_slice()
+        && !rest.is_empty()
+        && let Some(c) = first.as_number().filter(|c| looks_negative(c))
+    {
+        return Some(Expr::normal(
+            system::Times,
+            core::iter::once(Expr::number(-c)).chain(rest.iter().cloned()),
+        ));
+    }
+    negate_product(&factors)
+}
+
+/// Whether a complex number is written negated in a sum: its real part is
+/// negative, or 0 (exact or not) and its imaginary part negative.
+pub(super) fn looks_negative(c: &Number) -> bool {
+    let re = c.re();
+    c.is_complex() && (re.is_negative() || re.is_zero() && c.im().is_negative())
 }
 
 /// The product of `factors` negated, if there are at least two and the
@@ -525,6 +565,7 @@ fn minus(rest: &[Expr]) -> Layout {
         // `-1*2.5`: `-2.5` would be a number.
         if let Some(n) = single.as_number()
             && n.as_rational().is_none()
+            && !n.is_complex()
             && !n.to_string().starts_with('-')
         {
             return Layout {
@@ -544,9 +585,12 @@ fn minus(rest: &[Expr]) -> Layout {
     }
     // Deviation 12 reads `-a*b` back as `Times[-1, a, b]`, so no
     // parentheses unless the product starts with a number or sign.
+    // Mathematica also writes `-((1 + 2*I)*a)` and `-(I*a)`.
     let product = Expr::normal(system::Times, rest.iter().cloned());
     let inner = layout(&product);
-    if matches!(first_char_of(&inner), Some('0'..='9' | '-')) {
+    if matches!(first_char_of(&inner), Some('0'..='9' | '-'))
+        || rest[0].as_number().is_some_and(Number::is_complex)
+    {
         return parenthesized_minus(product);
     }
     let mut pieces = vec![Piece::Str("-")];
@@ -857,15 +901,16 @@ fn out(args: &[Expr]) -> Option<Layout> {
 }
 
 /// `p..` and `p...`. As Mathematica does, a number goes in parentheses
-/// (`1...` would read as `1` and `...`) and a blank is followed by a space
-/// (`_..` would start with `_.`).
+/// (`1...` would read as `1` and `...`), but not a complex number
+/// (`1 + 2*I..`, `I/2..`), and a blank is followed by a space (`_..` would
+/// start with `_.`).
 fn repeated(head: SymbolId, p: &Expr) -> Layout {
     let op = if head == system::Repeated {
         ".."
     } else {
         "..."
     };
-    let pieces = if p.as_number().is_some() {
+    let pieces = if p.as_number().is_some_and(|n| !n.is_complex()) {
         vec![
             Piece::Str("("),
             Piece::Expr(p.clone(), 0),

@@ -34,7 +34,7 @@ use rtm_core::{Expr, ExprKind, SymbolId, system};
 use rtm_num::{Integer, Number, Real};
 
 use super::ShortNames;
-use super::input_form::{flatten, negate_product};
+use super::input_form::{flatten, looks_negative, negated_product};
 use crate::context::Contexts;
 
 #[cfg(test)]
@@ -422,6 +422,7 @@ fn layout(expr: &Expr, names: &mut ShortNames<'_>) -> Layout {
             }
         }
         ExprKind::String(s) => Layout::atom(string(s)),
+        ExprKind::Number(n) if n.is_complex() => layout(&complex_expr(n), names),
         ExprKind::Number(n) => number(n),
         ExprKind::Normal { head, args } => match head.as_symbol() {
             Some(id) => notation(id, args, names),
@@ -710,6 +711,35 @@ fn number(n: &Number) -> Layout {
     }
 }
 
+/// A complex number as the expression it is written as, `1+2 i` as
+/// `Plus[1, Times[2, I]]` and `-i` as `Times[-1, I]`. An inexact real part
+/// is kept when it is 0: `0.+2. i`, as Mathematica writes it.
+fn complex_expr(n: &Number) -> Expr {
+    let im = n.im();
+    let i = Expr::symbol(system::I);
+    let imaginary = if im.as_integer().is_some_and(Integer::is_one) {
+        i
+    } else {
+        Expr::normal(system::Times, [Expr::number(im), i])
+    };
+    let re = n.re();
+    if is_exact_zero(&re) {
+        imaginary
+    } else {
+        Expr::normal(system::Plus, [Expr::number(re), imaginary])
+    }
+}
+
+fn is_exact_zero(n: &Number) -> bool {
+    n.is_zero() && n.is_exact()
+}
+
+/// Whether `n` is a complex number with an exact 0 as its real part: `2 i`,
+/// `\frac{i}{2}`.
+fn is_imaginary(n: &Number) -> bool {
+    n.is_complex() && is_exact_zero(&n.re())
+}
+
 /// A real with all its digits, an arbitrary-precision one padded with
 /// zeros to its precision as Mathematica pads it (``1.5`5`` is
 /// `1.5000`), and its exponent as a power of ten.
@@ -788,16 +818,14 @@ fn plus(args: &[Expr]) -> Option<Layout> {
     Some(Layout { prec: PLUS, pieces })
 }
 
-/// The negation of a term written after `-`: a negative number, or a
-/// product whose first factor is one.
+/// The negation of a term written after `-`: a negative number or a
+/// complex number that looks negative (`a-(1+2 i)`, `a-2 i`), or a product
+/// whose first factor is one.
 fn negated_term(term: &Expr) -> Option<Expr> {
     if let Some(n) = term.as_number() {
-        return n.is_negative().then(|| Expr::number(-n));
+        return (n.is_negative() || looks_negative(n)).then(|| Expr::number(-n));
     }
-    if !term.has_head(system::Times) {
-        return None;
-    }
-    negate_product(&flatten(system::Times, term.args()))
+    negated_product(term)
 }
 
 /// A product: `-a b`, `2 x`, or a fraction when some factors are
@@ -841,11 +869,17 @@ fn times(args: &[Expr]) -> Option<Layout> {
 
 /// The factors of a product, with nested products spliced in (deviation
 /// 13), except negative ones after the first factor: `Times[3, Times[-1,
-/// x]]` is `3 (-x)`, as Mathematica writes it, not `3 (-1) x`.
+/// x]]` is `3 (-x)`, as Mathematica writes it, not `3 (-1) x`. An
+/// imaginary number is spliced in as the product it is written as, as
+/// Mathematica does: `\frac{i x}{2}`, `-2 i x`, but `x (-2 i)`.
 fn product_factors(args: &[Expr]) -> Vec<Expr> {
     let mut out = Vec::with_capacity(args.len());
-    let mut todo: Vec<&Expr> = args.iter().rev().collect();
+    let mut todo: Vec<Expr> = args.iter().rev().cloned().collect();
     while let Some(e) = todo.pop() {
+        let e = match e.as_number() {
+            Some(n) if is_imaginary(n) => complex_expr(n),
+            _ => e,
+        };
         let negative = || {
             e.args()
                 .first()
@@ -853,9 +887,9 @@ fn product_factors(args: &[Expr]) -> Vec<Expr> {
                 .is_some_and(Number::is_negative)
         };
         if e.has_head(system::Times) && e.args().len() >= 2 && (out.is_empty() || !negative()) {
-            todo.extend(e.args().iter().rev());
+            todo.extend(e.args().iter().rev().cloned());
         } else {
-            out.push(e.clone());
+            out.push(e);
         }
     }
     out
@@ -1051,6 +1085,8 @@ fn single_character(e: &Expr, names: &mut ShortNames<'_>) -> Option<String> {
     let text = match e.kind() {
         ExprKind::Symbol(id) => symbol(id, names),
         ExprKind::Number(n) if n.as_integer().is_some() => n.to_string(),
+        // `x^i`: `I` is written `i`, as the symbol is.
+        ExprKind::Number(n) if n.is_exact() && *n == Number::i() => "i".into(),
         _ => return None,
     };
     (text.len() == 1 && text.as_bytes()[0].is_ascii_alphanumeric()).then_some(text)
@@ -1058,10 +1094,21 @@ fn single_character(e: &Expr, names: &mut ShortNames<'_>) -> Option<String> {
 
 /// An exponent written `a/b` rather than as `\frac`, as Mathematica writes
 /// it: a quotient of two single symbols or numbers (`x^{2/3}`, `x^{a/b}`,
-/// `x^{-1/n}`, `x^{\pi/2}`).
+/// `x^{-1/n}`, `x^{\pi/2}`), and an imaginary number with a rational
+/// imaginary part (`x^{i/2}`, `x^{3 i/2}`).
 fn inline_fraction(e: &Expr) -> Option<Vec<Piece>> {
-    if let Some(q) = e.as_number().and_then(Number::as_rational) {
-        return Some(vec![Piece::Text(format!("{}/{}", q.numer(), q.denom()))]);
+    if let Some(n) = e.as_number() {
+        if let Some(q) = n.as_rational() {
+            return Some(vec![Piece::Text(format!("{}/{}", q.numer(), q.denom()))]);
+        }
+        let im = n.im();
+        let q = im.as_rational().filter(|_| is_imaginary(n))?;
+        let coefficient = match q.numer().to_i64() {
+            Some(1) => String::new(),
+            Some(-1) => "-".into(),
+            _ => format!("{} ", q.numer()),
+        };
+        return Some(vec![Piece::Text(format!("{coefficient}i/{}", q.denom()))]);
     }
     let factors = if e.has_head(system::Times) {
         product_factors(e.args())
@@ -1076,13 +1123,16 @@ fn inline_fraction(e: &Expr) -> Option<Vec<Piece>> {
     };
     let simple = |e: &Expr| match e.kind() {
         ExprKind::Symbol(_) => true,
-        ExprKind::Number(n) => !n.is_negative() && n.as_rational().is_none(),
+        ExprKind::Number(n) => !n.is_negative() && n.as_rational().is_none() && !n.is_complex(),
         _ => false,
     };
     let numerator = match num.as_slice() {
         [] => Piece::Str("1"),
         // `-1/n`: a negative number is the whole numerator.
-        [n] if simple(n) || n.as_number().is_some_and(|n| n.as_rational().is_none()) => {
+        [n] if simple(n)
+            || n.as_number()
+                .is_some_and(|n| n.as_rational().is_none() && !n.is_complex()) =>
+        {
             Piece::Expr(n.clone(), 0)
         }
         _ => return None,

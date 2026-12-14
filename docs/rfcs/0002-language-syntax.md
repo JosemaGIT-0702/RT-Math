@@ -416,6 +416,13 @@ generators. *Decided 2026-12-09:*
     loses digits silently. Arbitrary-precision reals are padded to their
     precision, as in Mathematica: ``1.5`5`` is `1.5000` *(decided
     2026-12-11)*.
+  - **Complex numbers** are written as Mathematica writes them: `1+2 i`,
+    `-i`, `\frac{i}{2}`, `x-(1+2 i)` for `x + (-1 - 2 I)`, `\frac{i x}{2}`
+    for `(I/2) x`, `(1+2 i) x`, `x^{3 i/2}`; but with no thin space after
+    a machine real part, as after a machine real in any sum: `1.+2. i` and
+    `1.5+x`, where Mathematica writes `1.\, +2. i` and `1.5\, +x`. Its
+    slips are put right: `x (-2 i)` and `x^{i/2}` (Mathematica: `x (-2) i`,
+    `x^{1 i/2}`) *(decided 2026-12-14)*.
   - **Strings** use text-mode escapes where LaTeX has them (`\text{a\_b}`,
     where Mathematica writes `\text{a$\_$b}`) and write each character
     once: a backslash is one `\backslash`, where Mathematica writes the
@@ -583,3 +590,7 @@ arrives in Phase 2.
 
 Amended on 2026-12-11 (complex numbers): deviation 9 notes the order of
 complex numbers.
+
+Amended on 2026-12-14 (complex numbers printed): `FullForm`, `InputForm`
+and `TeXForm` of complex numbers, as Mathematica writes them; in `TeXForm`
+no thin space after a machine real in a sum, and two slips put right.

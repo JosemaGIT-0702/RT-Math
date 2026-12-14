@@ -16,7 +16,8 @@ use crate::parser::parse;
 use crate::print::full_form;
 
 /// The expression a `FullForm` text stands for, with `Rational[n, d]` of
-/// integers made a number, as Mathematica's evaluator would.
+/// integers and `Complex[re, im]` of numbers made numbers, as Mathematica's
+/// evaluator would.
 fn expr(src: &str) -> Expr {
     numbers(&parse(src, &Contexts::default()).unwrap_or_else(|e| panic!("{src}: {e}")))
 }
@@ -33,7 +34,14 @@ fn numbers(e: &Expr) -> Expr {
     {
         return Expr::number(q);
     }
-    Expr::normal(numbers(head), args.iter().map(numbers))
+    let args: Vec<Expr> = args.iter().map(numbers).collect();
+    if head.is_symbol(system::Complex)
+        && let [re, im] = args.as_slice()
+        && let (Some(re), Some(im)) = (re.as_number(), im.as_number())
+    {
+        return Expr::number(Number::complex(re.clone(), im.clone()).unwrap());
+    }
+    Expr::normal(numbers(head), args)
 }
 
 fn text(e: &Expr) -> String {
@@ -641,6 +649,154 @@ const MATHEMATICA: &[(&str, &str)] = &[
     ("StringExpression[\"a\", Blank[]]", "\"a\"~~_"),
     ("StringExpression[a, Alternatives[b, c]]", "a~~b | c"),
     ("Alternatives[a, StringExpression[b, c]]", "a | (b~~c)"),
+    // Complex numbers (checked 2026-12-14).
+    ("Complex[1, 2]", "1 + 2*I"),
+    ("Complex[0, 1]", "I"),
+    ("Complex[0, -1]", "-I"),
+    ("Complex[0, 2]", "2*I"),
+    ("Complex[0, -2]", "-2*I"),
+    ("Complex[-1, -2]", "-1 - 2*I"),
+    ("Complex[-1, 1]", "-1 + I"),
+    ("Complex[0, Rational[1, 2]]", "I/2"),
+    ("Complex[0, Rational[-1, 2]]", "-1/2*I"),
+    ("Complex[0, Rational[-5, 3]]", "(-5*I)/3"),
+    ("Complex[Rational[1, 2], Rational[-3, 2]]", "1/2 - (3*I)/2"),
+    ("Complex[1., 2.]", "1. + 2.*I"),
+    ("Complex[1., 1.]", "1. + 1.*I"),
+    ("Complex[0., -1.]", "0. - 1.*I"),
+    ("Complex[1.5*^20, 2.*^-20]", "1.5*^20 + 2.*^-20*I"),
+    ("Complex[1, 2.`30]", "1 + 2.`30.*I"),
+    ("Complex[0, 2.`30]", "2.`30.*I"),
+    ("Complex[1.5`20, -2.`30]", "1.5`20. - 2.`30.*I"),
+    // A complex number with a real part is a sum, which a sum puts in
+    // parentheses, and a negative one is not written after ` - `.
+    ("Plus[Complex[1, 2], x]", "(1 + 2*I) + x"),
+    ("Plus[x, Complex[1, 2]]", "x + (1 + 2*I)"),
+    ("Plus[Complex[0, 2], x]", "2*I + x"),
+    ("Plus[x, Complex[0, 2]]", "x + 2*I"),
+    ("Plus[x, Complex[0, -2]]", "x + -2*I"),
+    ("Plus[x, Complex[-1, -2]]", "x + (-1 - 2*I)"),
+    ("Plus[x, Complex[0, 1]]", "x + I"),
+    ("Plus[x, Complex[0, -1]]", "x + -I"),
+    ("Plus[x, Complex[0, Rational[1, 2]]]", "x + I/2"),
+    ("Plus[x, Complex[0, Rational[-1, 2]]]", "x + -1/2*I"),
+    (
+        "Plus[x, Complex[Rational[1, 2], Rational[-3, 2]]]",
+        "x + (1/2 - (3*I)/2)",
+    ),
+    ("Plus[x, Complex[1., 2.]]", "x + (1. + 2.*I)"),
+    ("Plus[Complex[0., -2.], x]", "(0. - 2.*I) + x"),
+    ("Plus[Complex[0, 2.`30], x]", "2.`30.*I + x"),
+    ("Plus[x, Times[-1, Complex[1, 2]]]", "x - (1 + 2*I)"),
+    ("Plus[x, Times[-1, Complex[0, 1]]]", "x - I"),
+    // A product with a complex coefficient that looks negative is.
+    ("Plus[x, Times[Complex[0, -2], y]]", "x - (2*I)*y"),
+    ("Plus[x, Times[Complex[0, -1], y]]", "x - I*y"),
+    ("Plus[x, Times[Complex[-1, -2], y]]", "x - (1 + 2*I)*y"),
+    ("Plus[x, Times[Complex[1, -2], y]]", "x + (1 - 2*I)*y"),
+    ("Plus[x, Times[Complex[-1, 2], y]]", "x - (1 - 2*I)*y"),
+    ("Plus[x, Times[Complex[-1., -2.], y]]", "x - (1. + 2.*I)*y"),
+    (
+        "Plus[x, Times[Complex[0, Rational[-1, 2]], y]]",
+        "x - (I/2)*y",
+    ),
+    ("Plus[x, Times[Complex[0., -2.], y]]", "x - (0. + 2.*I)*y"),
+    ("Plus[x, Times[Complex[0, -2.`30], y]]", "x - (2.`30.*I)*y"),
+    (
+        "Plus[x, Times[Complex[0, Rational[-3, 2]], y]]",
+        "x - ((3*I)/2)*y",
+    ),
+    (
+        "Plus[x, Times[Complex[Rational[-1, 2], -1], y]]",
+        "x - (1/2 + I)*y",
+    ),
+    // Every complex number but `I` is put in parentheses as a factor.
+    ("Times[Complex[1, 2], x]", "(1 + 2*I)*x"),
+    ("Times[Complex[0, 2], x]", "(2*I)*x"),
+    ("Times[Complex[0, -2], x]", "(-2*I)*x"),
+    ("Times[Complex[-1, -2], x]", "(-1 - 2*I)*x"),
+    ("Times[Complex[0, 1], x]", "I*x"),
+    ("Times[Complex[0, -1], x]", "(-I)*x"),
+    ("Times[Complex[0, Rational[1, 2]], x]", "(I/2)*x"),
+    ("Times[Complex[0, Rational[-1, 2]], x]", "(-1/2*I)*x"),
+    (
+        "Times[Complex[Rational[1, 2], Rational[-3, 2]], x]",
+        "(1/2 - (3*I)/2)*x",
+    ),
+    ("Times[x, Complex[1, 2]]", "x*(1 + 2*I)"),
+    ("Times[x, Complex[0, -2]]", "x*(-2*I)"),
+    ("Times[Complex[0, -1], x, y]", "(-I)*x*y"),
+    ("Times[Complex[1, 2], x, y]", "(1 + 2*I)*x*y"),
+    ("Times[Complex[1., 2.], x]", "(1. + 2.*I)*x"),
+    ("Times[Complex[0., 2.], x]", "(0. + 2.*I)*x"),
+    ("Times[2, Complex[1, 2]]", "2*(1 + 2*I)"),
+    ("Times[2, Complex[0, 2]]", "2*(2*I)"),
+    ("Times[Complex[1, 2], Complex[0, 2]]", "(1 + 2*I)*(2*I)"),
+    ("Times[Complex[0, 1], Complex[0, 1]]", "I*I"),
+    ("Times[-1, Complex[0, 2]]", "-(2*I)"),
+    ("Times[-1, Complex[0, 1]]", "-I"),
+    ("Times[-1, Complex[0, -1]]", "-(-I)"),
+    ("Times[-1, Complex[0, -2]]", "-(-2*I)"),
+    ("Times[-1, Complex[0, Rational[1, 2]]]", "-(I/2)"),
+    ("Times[-1, Complex[1, 2]]", "-(1 + 2*I)"),
+    ("Times[-1, Complex[1., 2.]]", "-(1. + 2.*I)"),
+    ("Times[-1, Complex[1, 2], x]", "-((1 + 2*I)*x)"),
+    ("Times[-1, Complex[0, 1], x]", "-(I*x)"),
+    ("Times[-1, Complex[-1, -2], x]", "-((-1 - 2*I)*x)"),
+    (
+        "Times[-1, Complex[0, Rational[-3, 2]], x]",
+        "-(((-3*I)/2)*x)",
+    ),
+    ("Times[x, Power[Complex[1, 2], -1]]", "x/(1 + 2*I)"),
+    ("Times[Complex[1, 2], Power[x, -1]]", "(1 + 2*I)/x"),
+    ("Times[x, Power[Complex[0, 2], -1]]", "x/(2*I)"),
+    ("Times[Complex[1, 2], Rational[1, 2]]", "(1 + 2*I)/2"),
+    ("Times[Complex[0, 2], Rational[1, 2]]", "(2*I)/2"),
+    ("Times[1, Power[Complex[1, 2], -1]]", "1/(1 + 2*I)"),
+    (
+        "Times[a, Power[Times[Complex[0, -2], x], -1]]",
+        "a/((-2*I)*x)",
+    ),
+    ("Power[x, Complex[1, 2]]", "x^(1 + 2*I)"),
+    ("Power[Complex[1, 2], x]", "(1 + 2*I)^x"),
+    ("Power[Complex[0, 2], x]", "(2*I)^x"),
+    ("Power[Complex[0, 1], x]", "I^x"),
+    ("Power[x, Complex[0, 1]]", "x^I"),
+    ("Power[x, Complex[0, 2]]", "x^(2*I)"),
+    ("Power[x, Complex[0, -1]]", "x^(-I)"),
+    ("Power[x, Complex[0, -2]]", "x^(-2*I)"),
+    ("Power[x, Complex[0, Rational[1, 2]]]", "x^(I/2)"),
+    ("Power[Complex[0, Rational[1, 2]], x]", "(I/2)^x"),
+    ("Power[Complex[0, -2], x]", "(-2*I)^x"),
+    ("Power[x, Complex[1., 2.]]", "x^(1. + 2.*I)"),
+    ("Power[Complex[1, 2], 2]", "(1 + 2*I)^2"),
+    ("Power[Complex[0, 1], 2]", "I^2"),
+    ("Power[x, Times[Complex[0, -2], y]]", "x^((-2*I)*y)"),
+    ("Power[x, Times[Complex[-1, -2], y]]", "x^((-1 - 2*I)*y)"),
+    ("Complex[1, 2][x]", "(1 + 2*I)[x]"),
+    ("Complex[0, 1][x]", "I[x]"),
+    ("Complex[0, 2][x]", "(2*I)[x]"),
+    (
+        "List[Complex[1, 2], Complex[0, 2], Complex[0, -2], Complex[-1, -2], Complex[0, 1], \
+         Complex[0, -1], Complex[0, Rational[1, 2]], Complex[0, Rational[-1, 2]], \
+         Complex[Rational[1, 2], Rational[-3, 2]]]",
+        "{1 + 2*I, 2*I, -2*I, -1 - 2*I, I, -I, I/2, -1/2*I, 1/2 - (3*I)/2}",
+    ),
+    ("f[Complex[1, 2], Complex[0, -2]]", "f[1 + 2*I, -2*I]"),
+    ("Rule[Complex[1, 2], Complex[0, 2]]", "1 + 2*I -> 2*I"),
+    ("Equal[x, Complex[1, 2]]", "x == 1 + 2*I"),
+    ("Factorial[Complex[1, 2]]", "(1 + 2*I)!"),
+    ("Dot[Complex[1, 2], x]", "(1 + 2*I) . x"),
+    ("Part[Complex[1, 2], 1]", "(1 + 2*I)[[1]]"),
+    ("Repeated[Complex[1, 2]]", "1 + 2*I.."),
+    ("Repeated[Complex[0, 1]]", "I.."),
+    ("Repeated[Complex[0, Rational[1, 2]]]", "I/2.."),
+    ("RepeatedNull[Complex[0, Rational[1, 2]]]", "I/2..."),
+    ("Optional[Pattern[x, Blank[]], Complex[1, 2]]", "x_:1 + 2*I"),
+    ("Span[Complex[1, 2], Complex[0, 2]]", "1 + 2*I ;; 2*I"),
+    ("Less[Complex[1, 2], Complex[0, 2]]", "1 + 2*I < 2*I"),
+    ("And[Complex[1, 2], Complex[0, 2]]", "1 + 2*I && 2*I"),
+    ("Set[Complex[1, 2], Complex[0, 2]]", "1 + 2*I = 2*I"),
 ];
 
 /// Where RT-Math's `InputForm` differs from Mathematica's on purpose: the
@@ -869,10 +1025,33 @@ fn precedences_follow_the_parser() {
 /// `e` after the evaluation rules `InputForm` text relies on to read back
 /// as the expression it was printed from: `Flat` heads flattened, `Times`
 /// sorted with its integers multiplied, rationals as
-/// `Times[n, Power[d, -1]]`, powers of powers and of products with integer
+/// `Times[n, Power[d, -1]]`, products with `I` or a complex number
+/// multiplied out and sums of numbers with a complex one added (`1 + 2*I`
+/// reads back as `Plus[1, Times[2, I]]`), powers of powers and of products with integer
 /// exponents expanded, `Sqrt[x]` as a power and `Out[-1]` as `Out[]`.
 fn norm(e: &Expr) -> Expr {
     match e.kind() {
+        ExprKind::Symbol(system::I) => Expr::number(Number::i()),
+        ExprKind::Number(n) if n.is_complex() && n.is_exact() => {
+            // As a Gaussian integer over a denominator, as rationals are.
+            let denominator = |x: Number| {
+                x.as_rational()
+                    .map_or(Number::ONE, |q| Number::from(q.denom().clone()))
+            };
+            let (a, b) = (denominator(n.re()), denominator(n.im()));
+            let d = if a == b {
+                a
+            } else {
+                a.checked_mul(&b).unwrap()
+            };
+            if d == Number::ONE {
+                return e.clone();
+            }
+            norm_times(vec![
+                Expr::number(n.checked_mul(&d).unwrap()),
+                Expr::normal(system::Power, [Expr::number(d), Expr::from(-1)]),
+            ])
+        }
         ExprKind::Number(n) => match n.as_rational() {
             Some(q) => norm_times(vec![
                 Expr::number(q.numer().clone()),
@@ -883,6 +1062,11 @@ fn norm(e: &Expr) -> Expr {
             ]),
             None => e.clone(),
         },
+        // Flattened before its terms are added, as the text reads back:
+        // inexact sums depend on the grouping.
+        ExprKind::Normal { head, args } if head.is_symbol(system::Plus) => {
+            norm_plus(flatten(system::Plus, args).iter().map(norm).collect())
+        }
         ExprKind::Normal { head, args } => {
             let head = norm(head);
             let args: Vec<Expr> = args.iter().map(norm).collect();
@@ -916,7 +1100,146 @@ const FLAT: &[SymbolId] = &[
     system::StringExpression,
 ];
 
+/// A sum with its number terms added, in place of the first, if one is
+/// complex: `1 + 2*I` reads back as `Plus[1, Times[2, I]]`.
+fn norm_plus(terms: Vec<Expr>) -> Expr {
+    if !terms
+        .iter()
+        .any(|t| number_of(t).is_some_and(|n| n.is_complex()))
+    {
+        return Expr::normal(system::Plus, terms);
+    }
+    let mut sum = Number::ZERO;
+    let mut place = None;
+    let mut rest = Vec::new();
+    for t in terms {
+        match number_of(&t) {
+            Some(n) => {
+                sum = sum.checked_add(&n).unwrap();
+                place.get_or_insert(rest.len());
+            }
+            None => rest.push(t),
+        }
+    }
+    let sum = norm(&Expr::number(sum));
+    if rest.is_empty() {
+        return sum;
+    }
+    rest.insert(place.unwrap(), sum);
+    Expr::normal(system::Plus, rest)
+}
+
+/// The number a normalized `e` stands for: a number, `Power[d, -1]`, or
+/// `Times[n, Power[d, -1]]` with `n` exact and `d` an integer.
+fn number_of(e: &Expr) -> Option<Number> {
+    if let Some(n) = e.as_number() {
+        return Some(n.clone());
+    }
+    if let Some(d) = reciprocal(e) {
+        return d.recip().ok();
+    }
+    match e.args() {
+        [n, r] | [r, n] if e.has_head(system::Times) => {
+            let n = n.as_number().filter(|n| n.is_exact())?;
+            n.checked_div(&reciprocal(r)?).ok()
+        }
+        _ => None,
+    }
+}
+
+/// `d` for `Power[d, -1]` with `d` an integer.
+fn reciprocal(e: &Expr) -> Option<Number> {
+    match e.args() {
+        [d, minus_one] if e.has_head(system::Power) && *minus_one == Expr::from(-1) => {
+            d.as_number().filter(|d| d.as_integer().is_some()).cloned()
+        }
+        _ => None,
+    }
+}
+
 fn norm_times(args: Vec<Expr>) -> Expr {
+    // Products with `I` or a complex number have their exact factors
+    // multiplied, as evaluation would (`-(1 + 2*I)` is the number
+    // `-1 - 2*I`), apart from the reciprocals of integers, which are
+    // multiplied on their own, as below.
+    // Inexact factors are kept apart, as reals are below, each turned by a
+    // unit into the first quadrant, the unit multiplied with the exact
+    // factors; an inexact factor alone is multiplied by a unit left over
+    // (`-2.`30*I`). Multiplying by a unit is exact.
+    let factors = flatten(system::Times, &args);
+    let complex =
+        |f: &Expr| f.is_symbol(system::I) || f.as_number().is_some_and(Number::is_complex);
+    if factors.iter().any(complex) {
+        let mut z = Number::ONE;
+        let mut d = Number::ONE;
+        let mut inexact = Vec::new();
+        let mut rest = Vec::new();
+        for f in factors {
+            match f.as_number() {
+                None if let Some(k) = reciprocal(&f) => d = d.checked_mul(&k).unwrap(),
+                _ if f.is_symbol(system::I) => z = z.checked_mul(&Number::i()).unwrap(),
+                Some(n) if n.is_exact() => z = z.checked_mul(n).unwrap(),
+                Some(n) => {
+                    let (unit, turned) = first_quadrant(n);
+                    z = z.checked_mul(&unit).unwrap();
+                    inexact.push(turned);
+                }
+                None => rest.push(f),
+            }
+        }
+        let i = Number::i();
+        let units = [Number::ONE, Number::MINUS_ONE, -&i, i];
+        if let [x] = inexact.as_mut_slice()
+            && units.contains(&z)
+        {
+            *x = x.checked_mul(&z).unwrap();
+            z = Number::ONE;
+        }
+        rest.extend(inexact.into_iter().map(Expr::number));
+        if d != Number::ONE {
+            rest.push(Expr::normal(
+                system::Power,
+                [Expr::number(d), Expr::from(-1)],
+            ));
+        }
+        if !z.is_complex() {
+            rest.push(Expr::number(z));
+            return norm_real_times(rest);
+        }
+        rest.push(Expr::number(z));
+        rest.sort_by_cached_key(ff);
+        return match rest.len() {
+            1 => rest.pop().unwrap(),
+            _ => Expr::normal(system::Times, rest),
+        };
+    }
+    norm_real_times(args)
+}
+
+/// `(u, m)` with `n = u*m`, `u` one of 1, `I`, -1, `-I` and `m` in the
+/// first quadrant: its real part positive and its imaginary part not
+/// negative, or 0, and real if its imaginary part is 0 (`I*1.5` and `1.5`
+/// beside `I` give the same).
+fn first_quadrant(n: &Number) -> (Number, Number) {
+    let (re, im) = (n.re(), n.im());
+    let i = Number::i();
+    let unit = if re.is_negative() && !im.is_positive() {
+        Number::MINUS_ONE
+    } else if !re.is_positive() && im.is_positive() {
+        i
+    } else if !re.is_negative() && im.is_negative() {
+        -&i
+    } else {
+        Number::ONE
+    };
+    let turned = n.checked_mul(&unit.conjugate()).unwrap();
+    if turned.im().is_zero() {
+        return (unit, turned.re());
+    }
+    (unit, turned)
+}
+
+fn norm_real_times(args: Vec<Expr>) -> Expr {
     // The integer factors multiplied, with the signs of the reals, which are
     // kept apart and not multiplied (`(2.5*1e-20)*-3` and `2.5*(1e-20*-3)`
     // differ in the last bit); and the reciprocals of integers multiplied:
@@ -1030,6 +1353,20 @@ fn leaf() -> impl Strategy<Value = Expr> {
             "Rational[-1, 3]",
             "Rational[2, 3]",
             "Rational[-2, 3]",
+            "Complex[1, 2]",
+            "Complex[0, 1]",
+            "Complex[0, -1]",
+            "Complex[0, 2]",
+            "Complex[0, -2]",
+            "Complex[-1, -2]",
+            "Complex[-1, 2]",
+            "Complex[0, Rational[1, 2]]",
+            "Complex[0, Rational[-3, 2]]",
+            "Complex[Rational[1, 2], Rational[-3, 2]]",
+            "Complex[1., -2.]",
+            "Complex[0., 2.]",
+            "Complex[0, 2.5`20]",
+            "Complex[-1.5`20, 2.5`20]",
         ][..],
     )
     .prop_map(expr);

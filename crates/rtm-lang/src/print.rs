@@ -159,8 +159,15 @@ fn write_symbol(f: &mut impl Write, names: &mut ShortNames<'_>, id: SymbolId) ->
 }
 
 /// A number in `FullForm`: `-7`, `Rational[1, 3]`, ``1.5` `` (machine),
-/// ``1.5`30.`` (arbitrary precision).
+/// ``1.5`30.`` (arbitrary precision), `Complex[1, 2]`.
 fn write_number(f: &mut impl Write, n: &Number) -> fmt::Result {
+    if n.is_complex() {
+        f.write_str("Complex[")?;
+        write_number(f, &n.re())?;
+        f.write_str(", ")?;
+        write_number(f, &n.im())?;
+        return f.write_char(']');
+    }
     if let Some(r) = n.as_rational() {
         return write!(f, "Rational[{}, {}]", r.numer(), r.denom());
     }

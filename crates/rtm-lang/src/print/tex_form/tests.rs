@@ -2318,8 +2318,396 @@ const OPERATOR_DEVIATIONS: &[(&str, &str, &str)] = &[
     (r#"Repeated[1.]"#, r#"(1.)\text{..}"#, r#"1.\text{..}"#),
 ];
 
-/// `src` with each `Rational[n, d]` of integers read as the number, as
-/// Mathematica reads it.
+/// Complex numbers in Mathematica's `TeXForm` (checked 2026-12-14): the
+/// expression, RT-Math's text and Mathematica's, the same apart from
+/// spaces TeX ignores.
+const COMPLEX: &[(&str, &str, &str)] = &[
+    (r#"Complex[1, 2]"#, r#"1+2 i"#, r#"1+2 i"#),
+    (r#"Complex[0, 2]"#, r#"2 i"#, r#"2 i"#),
+    (r#"Complex[0, -2]"#, r#"-2 i"#, r#"-2 i"#),
+    (r#"Complex[-1, -2]"#, r#"-1-2 i"#, r#"-1-2 i"#),
+    (r#"Complex[-1, 1]"#, r#"-1+i"#, r#"-1+i"#),
+    (r#"Complex[0, 1]"#, r#"i"#, r#"i"#),
+    (r#"Complex[0, -1]"#, r#"-i"#, r#"-i"#),
+    (
+        r#"Complex[0, Rational[1, 2]]"#,
+        r#"\frac{i}{2}"#,
+        r#"\frac{i}{2}"#,
+    ),
+    (
+        r#"Complex[0, Rational[-1, 2]]"#,
+        r#"-\frac{i}{2}"#,
+        r#"-\frac{i}{2}"#,
+    ),
+    (
+        r#"Complex[0, Rational[3, 2]]"#,
+        r#"\frac{3 i}{2}"#,
+        r#"\frac{3 i}{2}"#,
+    ),
+    (
+        r#"Complex[0, Rational[-5, 3]]"#,
+        r#"-\frac{5 i}{3}"#,
+        r#"-\frac{5 i}{3}"#,
+    ),
+    (
+        r#"Complex[Rational[1, 2], Rational[-3, 2]]"#,
+        r#"\frac{1}{2}-\frac{3 i}{2}"#,
+        r#"\frac{1}{2}-\frac{3 i}{2}"#,
+    ),
+    (
+        r#"Complex[Rational[1, 3], Rational[2, 3]]"#,
+        r#"\frac{1}{3}+\frac{2 i}{3}"#,
+        r#"\frac{1}{3}+\frac{2 i}{3}"#,
+    ),
+    (
+        r#"Complex[2, Rational[1, 3]]"#,
+        r#"2+\frac{i}{3}"#,
+        r#"2+\frac{i}{3}"#,
+    ),
+    (
+        r#"Complex[-5, Rational[-1, 3]]"#,
+        r#"-5-\frac{i}{3}"#,
+        r#"-5-\frac{i}{3}"#,
+    ),
+    (
+        r#"Complex[1, 2.`30]"#,
+        r#"1+2.00000000000000000000000000000 i"#,
+        r#"1+2.00000000000000000000000000000 i"#,
+    ),
+    (
+        r#"Complex[0, 1.`30]"#,
+        r#"1.00000000000000000000000000000 i"#,
+        r#"1.00000000000000000000000000000 i"#,
+    ),
+    (
+        r#"Complex[-1.`20, 0.5`20]"#,
+        r#"-1.0000000000000000000+0.50000000000000000000 i"#,
+        r#"-1.0000000000000000000+0.50000000000000000000 i"#,
+    ),
+    (
+        r#"Complex[1.5`20, -2.`30]"#,
+        r#"1.5000000000000000000-2.00000000000000000000000000000 i"#,
+        r#"1.5000000000000000000-2.00000000000000000000000000000 i"#,
+    ),
+    (r#"Plus[Complex[1, 2], x]"#, r#"(1+2 i)+x"#, r#"(1+2 i)+x"#),
+    (r#"Plus[x, Complex[1, 2]]"#, r#"x+(1+2 i)"#, r#"x+(1+2 i)"#),
+    (r#"Plus[Complex[0, 2], x]"#, r#"2 i+x"#, r#"2 i+x"#),
+    (r#"Plus[Complex[0, -2], x]"#, r#"-2 i+x"#, r#"-2 i+x"#),
+    (r#"Plus[x, Complex[0, -2]]"#, r#"x-2 i"#, r#"x-2 i"#),
+    (
+        r#"Plus[x, Complex[-1, -2]]"#,
+        r#"x-(1+2 i)"#,
+        r#"x-(1+2 i)"#,
+    ),
+    (r#"Plus[x, Complex[1, -2]]"#, r#"x+(1-2 i)"#, r#"x+(1-2 i)"#),
+    (r#"Plus[x, Complex[-1, 2]]"#, r#"x-(1-2 i)"#, r#"x-(1-2 i)"#),
+    (
+        r#"Plus[x, Complex[0, Rational[-1, 2]]]"#,
+        r#"x-\frac{i}{2}"#,
+        r#"x-\frac{i}{2}"#,
+    ),
+    (
+        r#"Plus[x, Complex[0, Rational[-3, 2]]]"#,
+        r#"x-\frac{3 i}{2}"#,
+        r#"x-\frac{3 i}{2}"#,
+    ),
+    (
+        r#"Plus[x, Complex[0, -2.`30]]"#,
+        r#"x-2.00000000000000000000000000000 i"#,
+        r#"x-2.00000000000000000000000000000 i"#,
+    ),
+    (
+        r#"Plus[x, Complex[Rational[-1, 2], -1]]"#,
+        r#"x-\left(\frac{1}{2}+i\right)"#,
+        r#"x-\left(\frac{1}{2}+i\right)"#,
+    ),
+    (
+        r#"Plus[x, Complex[-1., -2.]]"#,
+        r#"x-(1.+2. i)"#,
+        r#"x-(1.+2. i)"#,
+    ),
+    (
+        r#"Plus[x, Times[-1, Complex[1, 2]]]"#,
+        r#"x-(1+2 i)"#,
+        r#"x-(1+2 i)"#,
+    ),
+    (
+        r#"Plus[x, Times[-1, Complex[0, -1]]]"#,
+        r#"x--i"#,
+        r#"x--i"#,
+    ),
+    (
+        r#"Plus[x, Times[Complex[0, -2], y]]"#,
+        r#"x-2 i y"#,
+        r#"x-2 i y"#,
+    ),
+    (
+        r#"Plus[x, Times[Complex[-1, -2], y]]"#,
+        r#"x-(1+2 i) y"#,
+        r#"x-(1+2 i) y"#,
+    ),
+    (
+        r#"Plus[x, Times[Complex[1, -2], y]]"#,
+        r#"x+(1-2 i) y"#,
+        r#"x+(1-2 i) y"#,
+    ),
+    (
+        r#"Plus[x, Times[Complex[-1, 2], y]]"#,
+        r#"x-(1-2 i) y"#,
+        r#"x-(1-2 i) y"#,
+    ),
+    (
+        r#"Plus[x, Times[Complex[0, Rational[-1, 2]], y]]"#,
+        r#"x-\frac{i y}{2}"#,
+        r#"x-\frac{i y}{2}"#,
+    ),
+    (
+        r#"Plus[x, Times[Complex[0, Rational[-3, 2]], y]]"#,
+        r#"x-\frac{3 i y}{2}"#,
+        r#"x-\frac{3 i y}{2}"#,
+    ),
+    (
+        r#"Plus[x, Times[Complex[0, -2.`30], y]]"#,
+        r#"x-2.00000000000000000000000000000 i y"#,
+        r#"x-2.00000000000000000000000000000 i y"#,
+    ),
+    (
+        r#"Plus[x, Times[Complex[Rational[-1, 2], -1], y]]"#,
+        r#"x-\left(\frac{1}{2}+i\right) y"#,
+        r#"x-\left(\frac{1}{2}+i\right) y"#,
+    ),
+    (
+        r#"Plus[Times[Complex[-1, -2], x], y]"#,
+        r#"(-1-2 i) x+y"#,
+        r#"(-1-2 i) x+y"#,
+    ),
+    (r#"Times[Complex[1, 2], x]"#, r#"(1+2 i) x"#, r#"(1+2 i) x"#),
+    (r#"Times[Complex[0, 2], x]"#, r#"2 i x"#, r#"2 i x"#),
+    (r#"Times[Complex[0, -2], x]"#, r#"-2 i x"#, r#"-2 i x"#),
+    (r#"Times[Complex[0, 1], x]"#, r#"i x"#, r#"i x"#),
+    (r#"Times[Complex[0, -1], x]"#, r#"-i x"#, r#"-i x"#),
+    (
+        r#"Times[Complex[0, Rational[1, 2]], x]"#,
+        r#"\frac{i x}{2}"#,
+        r#"\frac{i x}{2}"#,
+    ),
+    (
+        r#"Times[Complex[0, Rational[-1, 2]], x]"#,
+        r#"-\frac{i x}{2}"#,
+        r#"-\frac{i x}{2}"#,
+    ),
+    (
+        r#"Times[Complex[0, Rational[-3, 2]], x]"#,
+        r#"-\frac{3 i x}{2}"#,
+        r#"-\frac{3 i x}{2}"#,
+    ),
+    (
+        r#"Times[Complex[0, -2.`30], x]"#,
+        r#"-2.00000000000000000000000000000 i x"#,
+        r#"-2.00000000000000000000000000000 i x"#,
+    ),
+    (
+        r#"Times[Complex[Rational[1, 2], Rational[-3, 2]], x]"#,
+        r#"\left(\frac{1}{2}-\frac{3 i}{2}\right) x"#,
+        r#"\left(\frac{1}{2}-\frac{3 i}{2}\right) x"#,
+    ),
+    (
+        r#"Times[Complex[Rational[-1, 2], -1], x]"#,
+        r#"\left(-\frac{1}{2}-i\right) x"#,
+        r#"\left(-\frac{1}{2}-i\right) x"#,
+    ),
+    (
+        r#"Times[Complex[-1, -2], x]"#,
+        r#"(-1-2 i) x"#,
+        r#"(-1-2 i) x"#,
+    ),
+    (
+        r#"Times[Complex[1, -2], x]"#,
+        r#"(1-2 i) x"#,
+        r#"(1-2 i) x"#,
+    ),
+    (
+        r#"Times[Complex[-1, 2], x]"#,
+        r#"(-1+2 i) x"#,
+        r#"(-1+2 i) x"#,
+    ),
+    (
+        r#"Times[Complex[-1., -2.], x]"#,
+        r#"(-1.-2. i) x"#,
+        r#"(-1.-2. i) x"#,
+    ),
+    (
+        r#"Times[x, Complex[0, Rational[1, 2]]]"#,
+        r#"\frac{x i}{2}"#,
+        r#"\frac{x i}{2}"#,
+    ),
+    (r#"Times[Complex[0, 1], x, y]"#, r#"i x y"#, r#"i x y"#),
+    (r#"Times[x, y, Complex[0, 1]]"#, r#"x y i"#, r#"x y i"#),
+    (r#"Times[2, Complex[0, 1]]"#, r#"2 i"#, r#"2 i"#),
+    (
+        r#"Times[2, Complex[0, Rational[1, 2]]]"#,
+        r#"\frac{2 i}{2}"#,
+        r#"\frac{2 i}{2}"#,
+    ),
+    (
+        r#"Times[Complex[0, Rational[1, 2]], 2]"#,
+        r#"\frac{i 2}{2}"#,
+        r#"\frac{i 2}{2}"#,
+    ),
+    (r#"Times[-1, Complex[1, 2]]"#, r#"-(1+2 i)"#, r#"-(1+2 i)"#),
+    (
+        r#"Times[x, Power[Complex[1, 2], -1]]"#,
+        r#"\frac{x}{1+2 i}"#,
+        r#"\frac{x}{1+2 i}"#,
+    ),
+    (
+        r#"Times[Complex[1, 2], Power[x, -1]]"#,
+        r#"\frac{1+2 i}{x}"#,
+        r#"\frac{1+2 i}{x}"#,
+    ),
+    (
+        r#"Times[x, Power[Complex[0, 2], -1]]"#,
+        r#"\frac{x}{2 i}"#,
+        r#"\frac{x}{2 i}"#,
+    ),
+    (
+        r#"Times[x, Power[Complex[0, -2], -1]]"#,
+        r#"-\frac{x}{2 i}"#,
+        r#"-\frac{x}{2 i}"#,
+    ),
+    (r#"Power[x, Complex[1, 2]]"#, r#"x^{1+2 i}"#, r#"x^{1+2 i}"#),
+    (r#"Power[Complex[1, 2], x]"#, r#"(1+2 i)^x"#, r#"(1+2 i)^x"#),
+    (r#"Power[Complex[0, 2], x]"#, r#"(2 i)^x"#, r#"(2 i)^x"#),
+    (r#"Power[x, Complex[0, 2]]"#, r#"x^{2 i}"#, r#"x^{2 i}"#),
+    (r#"Power[Complex[0, 1], x]"#, r#"i^x"#, r#"i^x"#),
+    (r#"Power[x, Complex[0, 1]]"#, r#"x^i"#, r#"x^i"#),
+    (r#"Power[x, Complex[0, -2]]"#, r#"x^{-2 i}"#, r#"x^{-2 i}"#),
+    (
+        r#"Power[x, Complex[0, Rational[-1, 2]]]"#,
+        r#"x^{-i/2}"#,
+        r#"x^{-i/2}"#,
+    ),
+    (
+        r#"Power[x, Complex[0, Rational[3, 2]]]"#,
+        r#"x^{3 i/2}"#,
+        r#"x^{3 i/2}"#,
+    ),
+    (
+        r#"Power[x, Complex[0, Rational[-3, 2]]]"#,
+        r#"x^{-3 i/2}"#,
+        r#"x^{-3 i/2}"#,
+    ),
+    (
+        r#"Power[x, Times[Complex[0, -2], y]]"#,
+        r#"x^{-2 i y}"#,
+        r#"x^{-2 i y}"#,
+    ),
+    (
+        r#"Power[x, Times[Complex[0, Rational[1, 2]], y]]"#,
+        r#"x^{\frac{i y}{2}}"#,
+        r#"x^{\frac{i y}{2}}"#,
+    ),
+    (r#"Power[Complex[1, 2], 2]"#, r#"(1+2 i)^2"#, r#"(1+2 i)^2"#),
+    (r#"Power[Complex[0, -2], 2]"#, r#"(-2 i)^2"#, r#"(-2 i)^2"#),
+    (r#"Power[Complex[0, 1], 2]"#, r#"i^2"#, r#"i^2"#),
+    (
+        r#"Power[Complex[0, Rational[1, 2]], 2]"#,
+        r#"\left(\frac{i}{2}\right)^2"#,
+        r#"\left(\frac{i}{2}\right)^2"#,
+    ),
+    (
+        r#"Sqrt[Complex[1, 2]]"#,
+        r#"\sqrt{1+2 i}"#,
+        r#"\sqrt{1+2 i}"#,
+    ),
+    (
+        r#"Sqrt[Complex[0, Rational[1, 2]]]"#,
+        r#"\sqrt{\frac{i}{2}}"#,
+        r#"\sqrt{\frac{i}{2}}"#,
+    ),
+    (r#"Complex[1, 2][x]"#, r#"(1+2 i)(x)"#, r#"(1+2 i)(x)"#),
+    (
+        r#"f[Complex[1, 2], Complex[0, -2]]"#,
+        r#"f(1+2 i,-2 i)"#,
+        r#"f(1+2 i,-2 i)"#,
+    ),
+    (
+        r#"f[Complex[0, Rational[1, 2]]]"#,
+        r#"f\left(\frac{i}{2}\right)"#,
+        r#"f\left(\frac{i}{2}\right)"#,
+    ),
+    (
+        r#"List[Complex[1, 2], Complex[0, 2]]"#,
+        r#"\{1+2 i,2 i\}"#,
+        r#"\{1+2 i,2 i\}"#,
+    ),
+    (
+        r#"List[Complex[0, Rational[1, 2]], Complex[0, Rational[3, 2]]]"#,
+        r#"\left\{\frac{i}{2},\frac{3 i}{2}\right\}"#,
+        r#"\left\{\frac{i}{2},\frac{3 i}{2}\right\}"#,
+    ),
+    (r#"Equal[x, Complex[1, 2]]"#, r#"x=1+2 i"#, r#"x=1+2 i"#),
+    (
+        r#"Rule[Complex[1, 2], Complex[0, 2]]"#,
+        r#"1+2 i\to2 i"#,
+        r#"1+2 i\to 2 i"#,
+    ),
+];
+
+/// Where RT-Math writes complex numbers differently: no `\,` after a
+/// machine real part (as for real sums, `1.5+x`), small parts as numbers,
+/// and Mathematica's misplaced signs and coefficients put right.
+const COMPLEX_DEVIATIONS: &[(&str, &str, &str)] = &[
+    (r#"Complex[1., 2.]"#, r#"1.+2. i"#, r#"1.\, +2. i"#),
+    (r#"Complex[1., -2.]"#, r#"1.-2. i"#, r#"1.\, -2. i"#),
+    (r#"Complex[1., 1.]"#, r#"1.+1. i"#, r#"1.\, +1. i"#),
+    (r#"Complex[0., 1.]"#, r#"0.+1. i"#, r#"0.\, +1. i"#),
+    (r#"Complex[0., -1.]"#, r#"0.-1. i"#, r#"0.\, -1. i"#),
+    (
+        r#"Plus[Complex[1., 2.], x]"#,
+        r#"(1.+2. i)+x"#,
+        r#"(1.\, +2. i)+x"#,
+    ),
+    (
+        r#"Plus[x, Times[Complex[-1., -2.], y]]"#,
+        r#"x-(1.+2. i) y"#,
+        r#"x-(1.\, +2. i) y"#,
+    ),
+    (
+        r#"Times[Complex[1., 2.], x]"#,
+        r#"(1.+2. i) x"#,
+        r#"(1.\, +2. i) x"#,
+    ),
+    (
+        r#"Times[Complex[0., -2.], x]"#,
+        r#"(0.-2. i) x"#,
+        r#"(0.\, -2. i) x"#,
+    ),
+    (
+        r#"Power[x, Complex[0., 2.]]"#,
+        r#"x^{0.+2. i}"#,
+        r#"x^{0.\, +2. i}"#,
+    ),
+    (
+        r#"Complex[1.5*^20, 2.*^-20]"#,
+        r#"1.5\times 10^{20}+2.\times 10^{-20} i"#,
+        r#"1.5\times 10^{20}+\text{2.$\grave{ }$*${}^{\wedge}$-20} i"#,
+    ),
+    (r#"Times[x, Complex[0, -2]]"#, r#"x (-2 i)"#, r#"x (-2) i"#),
+    (
+        r#"Power[x, Complex[0, Rational[1, 2]]]"#,
+        r#"x^{i/2}"#,
+        r#"x^{1 i/2}"#,
+    ),
+    (
+        r#"Power[x, Times[Complex[-1, -2], Power[y, -1]]]"#,
+        r#"x^{\frac{-1-2 i}{y}}"#,
+        r#"x^{-1-2 i/y}"#,
+    ),
+];
+
+/// `src` with each `Rational[n, d]` of integers and `Complex[re, im]` of
+/// numbers read as the number, as Mathematica reads it.
 fn numbers(e: &Expr) -> Expr {
     let ExprKind::Normal { head, args } = e.kind() else {
         return e.clone();
@@ -2334,7 +2722,14 @@ fn numbers(e: &Expr) -> Expr {
     {
         return Expr::number(q);
     }
-    Expr::normal(numbers(head), args.iter().map(numbers))
+    let args: Vec<Expr> = args.iter().map(numbers).collect();
+    if head.is_symbol(system::Complex)
+        && let [re, im] = args.as_slice()
+        && let (Some(re), Some(im)) = (re.as_number(), im.as_number())
+    {
+        return Expr::number(Number::complex(re.clone(), im.clone()).unwrap());
+    }
+    Expr::normal(numbers(head), args)
 }
 
 fn tex_with_numbers(src: &str) -> String {
@@ -2348,6 +2743,22 @@ fn operators_typeset_as_in_mathematica() {
     for &(src, expected, mathematica) in OPERATORS {
         assert_eq!(tex_with_numbers(src), expected, "{src}");
         assert_eq!(tokens(expected), tokens(mathematica), "{src}");
+    }
+}
+
+#[test]
+fn complex_numbers_typeset_as_in_mathematica() {
+    for &(src, expected, mathematica) in COMPLEX {
+        assert_eq!(tex_with_numbers(src), expected, "{src}");
+        assert_eq!(tokens(expected), tokens(mathematica), "{src}");
+    }
+}
+
+#[test]
+fn complex_deviations() {
+    for &(src, expected, mathematica) in COMPLEX_DEVIATIONS {
+        assert_eq!(tex_with_numbers(src), expected, "{src}");
+        assert_ne!(tokens(expected), tokens(mathematica), "{src}");
     }
 }
 
@@ -2559,18 +2970,54 @@ fn leaf() -> impl Strategy<Value = Expr> {
         .prop_map(|s| Expr::symbol(SymbolId::intern(s).unwrap()));
     let number = proptest::sample::select(
         &[
-            "0", "1", "2", "12", "-1", "-2", "1.5", "-1.5", "1.", "2.5`20", "-2.5`20", "1.*^-20",
-            "1.5*^20", "1/2", "-1/2", "1/3", "-2/3",
+            "0",
+            "1",
+            "2",
+            "12",
+            "-1",
+            "-2",
+            "1.5",
+            "-1.5",
+            "1.",
+            "2.5`20",
+            "-2.5`20",
+            "1.*^-20",
+            "1.5*^20",
+            "1/2",
+            "-1/2",
+            "1/3",
+            "-2/3",
+            "1|2",
+            "0|1",
+            "0|-1",
+            "0|-2",
+            "-1|-2",
+            "1|-2",
+            "0|1/2",
+            "0|-3/2",
+            "1/2|-3/2",
+            "-1/2|-1",
+            "1.|-2.",
+            "-1.|-2.",
+            "0.|2.",
+            "0|2.5`20",
+            "1.5*^20|2.*^-20",
         ][..],
     )
     .prop_map(|s| {
-        let n: Number = match s.split_once('/') {
-            Some((n, d)) => Rational::new(n.parse().unwrap(), d.parse().unwrap())
-                .unwrap()
-                .into(),
-            None => s.parse().unwrap(),
+        let real = |s: &str| -> Number {
+            match s.split_once('/') {
+                Some((n, d)) => Rational::new(n.parse().unwrap(), d.parse().unwrap())
+                    .unwrap()
+                    .into(),
+                None => s.parse().unwrap(),
+            }
         };
-        Expr::number(n)
+        // `re|im` is a complex number.
+        Expr::number(match s.split_once('|') {
+            Some((re, im)) => Number::complex(real(re), real(im)).unwrap(),
+            None => real(s),
+        })
     });
     let string = proptest::sample::select(&["t", "a b", "_$%#&{}~^\\\"", "α\n", "", "a.m"][..])
         .prop_map(Expr::string);
@@ -2701,6 +3148,8 @@ fn typesets() {
         .chain(DEVIATIONS)
         .chain(OPERATORS)
         .chain(OPERATOR_DEVIATIONS)
+        .chain(COMPLEX)
+        .chain(COMPLEX_DEVIATIONS)
         .map(|&(_, ours, _)| ours.to_owned())
         .collect();
     let mut runner = proptest::test_runner::TestRunner::deterministic();

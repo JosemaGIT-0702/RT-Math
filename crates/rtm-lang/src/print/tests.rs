@@ -46,6 +46,43 @@ fn numbers() {
     assert_eq!(ff(&Expr::number(third)), "Rational[-1, 3]");
 }
 
+/// The complex number `re + im I`.
+fn complex(re: &str, im: &str) -> Expr {
+    let part = |s: &str| match s.split_once('/') {
+        Some((n, d)) => {
+            Number::from(Rational::new(n.parse().unwrap(), d.parse().unwrap()).unwrap())
+        }
+        None => s.parse().unwrap(),
+    };
+    Expr::number(Number::complex(part(re), part(im)).unwrap())
+}
+
+#[test]
+fn complex_numbers() {
+    // Mathematica's FullForm (checked 2026-12-14).
+    for (re, im, text) in [
+        ("1", "2", "Complex[1, 2]"),
+        ("0", "1", "Complex[0, 1]"),
+        ("-1", "-2", "Complex[-1, -2]"),
+        ("1/2", "-3/2", "Complex[Rational[1, 2], Rational[-3, 2]]"),
+        ("1.", "2.", "Complex[1.`, 2.`]"),
+        ("0.", "1.", "Complex[0.`, 1.`]"),
+        ("1.5*^20", "2.*^-20", "Complex[1.5`*^20, 2.`*^-20]"),
+        ("1", "2.`30", "Complex[1, 2.`30.]"),
+        ("1.`20", "-2.`30", "Complex[1.`20., -2.`30.]"),
+    ] {
+        assert_eq!(ff(&complex(re, im)), text, "{re} {im}");
+    }
+    // A machine part makes both parts machine reals.
+    assert_eq!(ff(&complex("1", "2.")), "Complex[1.`, 2.`]");
+    // As a head, as Mathematica writes it.
+    let x = sym("Global`x");
+    assert_eq!(
+        ff(&Expr::normal(complex("-1", "-2"), [x])),
+        "Complex[-1, -2][x]"
+    );
+}
+
 #[test]
 fn symbols() {
     assert_eq!(ff(&sym("Global`x")), "x");
@@ -192,6 +229,25 @@ fn expr() -> impl Strategy<Value = Expr> {
 }
 
 proptest! {
+    #[test]
+    fn complex_numbers_read_back_as_expressions(
+        re in number(),
+        im in number(),
+    ) {
+        // `Complex[re, im]` reads back as that expression, with the parts of
+        // the number, and prints as the same text.
+        let (re, im) = (re.as_number().unwrap(), im.as_number().unwrap());
+        let z = Number::complex(re.clone(), im.clone()).unwrap();
+        prop_assume!(z.is_complex());
+        let ctx = Contexts::default();
+        let e = Expr::number(z.clone());
+        let text = full_form(&e, &ctx).to_string();
+        let back = parse(&text, &ctx).map_err(|err| TestCaseError::fail(format!("{text}: {err}")))?;
+        let parts = [Expr::number(z.re()), Expr::number(z.im())];
+        prop_assert_eq!(&back, &Expr::normal(system::Complex, parts), "{}", text);
+        prop_assert_eq!(full_form(&back, &ctx).to_string(), text);
+    }
+
     #[test]
     fn full_form_reads_back(e in expr()) {
         let ctx = Contexts::default();
