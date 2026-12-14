@@ -104,15 +104,17 @@ fn pow_integer(z: &Number, n: &Integer) -> Result<Number, NumError> {
     if n.is_zero() {
         return Ok(one_like(z));
     }
+    if let Repr::MachineComplex(m) = z.0
+        && let Some((x, y)) = machine_pow(m.re, m.im, n)
+    {
+        return Ok(machine(x, y));
+    }
     let (re, im) = parts(z);
     if z.is_exact() {
         let (re, im) = gaussian::pow(&rational(&re), &rational(&im), n)?;
         return Ok(from_parts(Number::from(re), Number::from(im)));
     }
-    if let Repr::MachineComplex(m) = z.0 {
-        if let Some((x, y)) = machine_pow(m.re, m.im, n) {
-            return Ok(machine(x, y));
-        }
+    if let Repr::MachineComplex(_) = z.0 {
         let (x, y) = real::complex_pow(&exact(&re), &exact(&im), n, Precision::Machine)?;
         return Ok(from_parts(Number::from(x), Number::from(y)));
     }
@@ -135,15 +137,6 @@ fn pow_integer(z: &Number, n: &Integer) -> Result<Number, NumError> {
 /// `z^(p/2)` for a complex `z` and odd `p`: the principal square root to
 /// the power `p`.
 fn pow_half(z: &Number, p: &Integer) -> Result<Option<Number>, NumError> {
-    let (re, im) = parts(z);
-    if z.is_exact() {
-        let Some((x, y)) = gaussian::sqrt(&rational(&re), &rational(&im)) else {
-            return Ok(None);
-        };
-        let (x, y) = gaussian::pow(&x, &y, p)?;
-        return Ok(Some(from_parts(Number::from(x), Number::from(y))));
-    }
-    let at_machine = matches!(z.0, Repr::MachineComplex(_));
     if let Repr::MachineComplex(m) = z.0
         && let Some((x, y)) = machine_sqrt(m.re, m.im)
         && let Some((x, y)) = if p.is_one() {
@@ -154,7 +147,15 @@ fn pow_half(z: &Number, p: &Integer) -> Result<Option<Number>, NumError> {
     {
         return Ok(Some(machine(x, y)));
     }
-    let precision = if at_machine {
+    let (re, im) = parts(z);
+    if z.is_exact() {
+        let Some((x, y)) = gaussian::sqrt(&rational(&re), &rational(&im)) else {
+            return Ok(None);
+        };
+        let (x, y) = gaussian::pow(&x, &y, p)?;
+        return Ok(Some(from_parts(Number::from(x), Number::from(y))));
+    }
+    let precision = if matches!(z.0, Repr::MachineComplex(_)) {
         Precision::Machine
     } else {
         precision(&re, &im)

@@ -809,3 +809,65 @@ proptest! {
         prop_assert!(!x.is_negative());
     }
 }
+
+// --- Products with three big multiplications ---------------------------------
+
+/// A big real `±m 2^e` with an odd significand of `size` bits, at a
+/// precision that holds it exactly.
+fn big_real(words: &[u64], negative: bool, size: u32, e: i64) -> Number {
+    let size = size as usize;
+    let m = words.iter().fold(dashu_int::UBig::ZERO, |m, &w| {
+        (m << 64) | dashu_int::UBig::from(w)
+    });
+    // The low `size` bits, with the top and the bottom bit set.
+    let m = (m & ((dashu_int::UBig::ONE << size) - dashu_int::UBig::ONE))
+        | (dashu_int::UBig::ONE << (size - 1))
+        | dashu_int::UBig::ONE;
+    let m = dashu_int::IBig::from(m);
+    let m = Integer::from_ibig(if negative { -m } else { m });
+    let two = Rational::from(Integer::from(2).pow(e.unsigned_abs()).unwrap());
+    let scale = if e < 0 { two.recip().unwrap() } else { two };
+    let r = &Rational::from(m) * &scale;
+    Number::from(Real::from_rational(&r, bits(size as u32)))
+}
+
+fn any_big_real() -> impl Strategy<Value = Number> {
+    (
+        proptest::collection::vec(any::<u64>(), 80..100),
+        any::<bool>(),
+        512u32..6000,
+        // Mostly close exponents, sometimes far apart (then the sums would
+        // be large and the four-product formula is used).
+        prop_oneof![9 => -64i64..64, 1 => -100_000i64..100_000],
+    )
+        .prop_map(|(words, negative, size, e)| big_real(&words, negative, size, e))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn three_product_formula_matches_four(
+        a in any_big_real(),
+        b in any_big_real(),
+        c in any_big_real(),
+        d in any_big_real(),
+    ) {
+        let x = [&a, &b, &c, &d];
+        let (re, im, den) = Shape::Mul.terms();
+        let expected = from_parts(part(&x, &re, den, None)?, part(&x, &im, den, None)?);
+        prop_assert_eq!(product(&x, Shape::Mul)?, expected);
+    }
+}
+
+#[test]
+fn three_product_formula_is_used() {
+    let words = [0x9e37_79b9_7f4a_7c15u64; 80];
+    let x = [5000, 4500, 4800, 4096].map(|size| big_real(&words, false, size, 0));
+    let e = x.each_ref().map(exact);
+    assert!(real::complex_product([&e[0], &e[1], &e[2], &e[3]], bits(4096)).is_some());
+    // Parts far apart: the sums would be huge.
+    let far = big_real(&words, false, 4096, 1 << 20);
+    let f = exact(&far);
+    assert!(real::complex_product([&f, &e[1], &e[2], &e[3]], bits(4096)).is_none());
+}

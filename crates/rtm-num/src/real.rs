@@ -564,9 +564,14 @@ fn sum_rounded(x: &Mid, y: &Mid, bits: u32) -> Result<Mid, NumError> {
     Ok(round(Mid::new(aligned(x) + aligned(y), e), bits))
 }
 
-/// The position just above the leading bit: `|mid| < 2^lead(mid)`.
+/// The position just above the leading bit: `|mid| < 2^lead(mid)`. Reads
+/// the significand's words, without copying it.
 fn lead(mid: &Mid) -> i128 {
-    mid.exponent() as i128 + mid.significand().clone().unsigned_abs().bit_len() as i128
+    let (_, words) = mid.significand().as_sign_words();
+    let len = words.last().map_or(0, |top| {
+        words.len() as i128 * i128::from(dashu_int::Word::BITS) - i128::from(top.leading_zeros())
+    });
+    mid.exponent() as i128 + len
 }
 
 /// `-mid`.
@@ -698,7 +703,7 @@ mod text;
 pub(crate) use cpow::ratio_rounded;
 pub(crate) use cpow::{half_pow as complex_half_pow, pow as complex_pow};
 pub(crate) use exact::{cmp_exact, exact_op};
-pub(crate) use sums::{Exact, hypot, ratio};
+pub(crate) use sums::{Exact, complex_product, hypot, ratio};
 
 #[cfg(test)]
 mod tests;

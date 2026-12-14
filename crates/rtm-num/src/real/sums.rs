@@ -18,7 +18,8 @@ use dashu_int::ops::{BitTest, SquareRootRem, UnsignedAbs};
 use dashu_int::{IBig, UBig};
 
 use super::{
-    Mid, Precision, Real, exact_mid, lead, mid_signum, round, round_op, sum_rounded, with_precision,
+    Mid, Precision, Real, exact_mid, lead, mid_signum, negated, round, round_op, sum_rounded,
+    with_precision,
 };
 use crate::error::NumError;
 use crate::integer::Integer;
@@ -156,6 +157,49 @@ pub(crate) fn hypot(a: &Exact, b: &Exact, precision: Precision) -> Result<Real, 
         sqrt_plus_tiny(&big, &small, &q, &q2, bits)?
     };
     Ok(with_precision(mid, precision))
+}
+
+/// The significand size, in bits, from which [`complex_product`] uses three
+/// big products instead of four: below it the extra sums cost about what
+/// the saved product does.
+const GAUSS_BITS: i128 = 1 << 9;
+
+/// The parts of `(a + b I) (c + d I)` with three big products instead of
+/// four (Gauss): `a c - b d` and `(a + b) (c + d) - a c - b d`, from the
+/// same exact values as the textbook formula and correctly rounded to
+/// `precision`. `None` where it does not apply or does not pay: a part
+/// that is 0 or not binary (a fraction), significands below `GAUSS_BITS`,
+/// or parts so far apart that `a + b` or `c + d` would be much larger
+/// than the parts themselves.
+pub(crate) fn complex_product(
+    x: [&Exact; 4],
+    precision: Precision,
+) -> Option<Result<(Real, Real), NumError>> {
+    if x.iter().any(|e| e.is_zero() || e.q != UBig::ONE) {
+        return None;
+    }
+    let sizes = x.map(|e| bit_len(e.m.significand()));
+    if sizes.iter().min()? < &GAUSS_BITS {
+        return None;
+    }
+    // `x + y` exactly, if it is not much longer than the longer of the two.
+    let sum = |x: &Mid, y: &Mid, size: i128| {
+        let span = lead(x).max(lead(y)) - (x.exponent().min(y.exponent()) as i128);
+        (span <= 2 * size).then(|| exact_sum(x, y))
+    };
+    let [a, b, c, d] = x.map(|e| &e.m);
+    let s = sum(a, b, sizes[0].max(sizes[1]))?;
+    let t = sum(c, d, sizes[2].max(sizes[3]))?;
+    Some((|| {
+        let ac = mul_mid(a, c)?;
+        let bd = mul_mid(b, d)?;
+        let st = mul_mid(&s, &t)?;
+        let one = || [Mid::new(IBig::ONE, 0), Mid::zero()];
+        let bits = precision.bits();
+        let im = quotient_of_sums([st, negated(&exact_sum(&ac, &bd))], one(), bits)?;
+        let re = quotient_of_sums([ac, negated(&bd)], one(), bits)?;
+        Ok((with_precision(re, precision), with_precision(im, precision)))
+    })())
 }
 
 // --- Quotients of sums -----------------------------------------------------
@@ -424,8 +468,12 @@ fn gap(x: &Mid, y: &Mid) -> i128 {
     }
 }
 
+/// The bit length of `|n|`, from its words, without copying it.
 fn bit_len(n: &IBig) -> i128 {
-    n.unsigned_abs().bit_len() as i128
+    let (_, words) = n.as_sign_words();
+    words.last().map_or(0, |top| {
+        words.len() as i128 * i128::from(dashu_int::Word::BITS) - i128::from(top.leading_zeros())
+    })
 }
 
 fn bit_len_u(n: &UBig) -> i128 {

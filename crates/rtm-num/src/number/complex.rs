@@ -142,6 +142,28 @@ pub(super) fn parts(n: &Number) -> (Cow<'_, Number>, Cow<'_, Number>) {
     }
 }
 
+/// Is the complex number `z` 0 (`0. + 0. I`)?
+pub(super) fn is_zero(z: &Number) -> bool {
+    match &z.0 {
+        Repr::MachineComplex(m) => m.re == 0.0 && m.im == 0.0,
+        _ => {
+            let (re, im) = parts(z);
+            re.is_zero() && im.is_zero()
+        }
+    }
+}
+
+/// Is the complex number `z` 1 (`1. + 0. I`)?
+pub(super) fn is_one(z: &Number) -> bool {
+    match &z.0 {
+        Repr::MachineComplex(m) => m.re == 1.0 && m.im == 0.0,
+        _ => {
+            let (re, im) = parts(z);
+            re.is_one() && im.is_zero()
+        }
+    }
+}
+
 fn machine_real(x: f64) -> Number {
     Number::from(Real::from_f64(x).expect("a valid machine part"))
 }
@@ -150,6 +172,11 @@ fn machine_real(x: f64) -> Number {
 
 /// `a op b` where at least one of them is complex.
 pub(super) fn arithmetic(a: &Number, b: &Number, op: Op) -> Result<Number, NumError> {
+    if let (Some(x), Some(y)) = (machine_parts(a), machine_parts(b))
+        && let Some((re, im)) = machine_arithmetic(x, y, op)
+    {
+        return Ok(machine(re, im));
+    }
     let (ar, ai) = parts(a);
     let (br, bi) = parts(b);
     match op {
@@ -160,6 +187,30 @@ pub(super) fn arithmetic(a: &Number, b: &Number, op: Op) -> Result<Number, NumEr
             NumError::check_division(a.is_zero(), b.is_zero())?;
             product(&[&*ar, &*ai, &*br, &*bi], Shape::Div)
         }
+    }
+}
+
+/// The parts of a machine complex number or a machine real, as `f64`s.
+fn machine_parts(n: &Number) -> Option<(f64, f64)> {
+    match &n.0 {
+        Repr::MachineComplex(m) => Some((m.re, m.im)),
+        Repr::Real(x) => x.as_machine().map(|x| (x, 0.0)),
+        _ => None,
+    }
+}
+
+/// `arithmetic` for machine numbers, straight on the `f64`s: the formulas
+/// the general path ends in (an exact 0 imaginary part of a real operand
+/// becomes `0.` there too). `None` on overflow, underflow or a zero
+/// divisor, which the general path handles.
+fn machine_arithmetic((a, b): (f64, f64), (c, d): (f64, f64), op: Op) -> Option<(f64, f64)> {
+    let sum = |re: f64, im: f64| (valid(re) && valid(im)).then_some((re, im));
+    match op {
+        Op::Add => sum(a + c, b + d),
+        Op::Sub => sum(a - c, b - d),
+        Op::Mul => machine_mul(a, b, c, d),
+        Op::Div if c != 0.0 || d != 0.0 => machine_div(a, b, c, d),
+        Op::Div => None,
     }
 }
 
@@ -204,11 +255,31 @@ fn product(x: &[&Number; 4], shape: Shape) -> Result<Number, NumError> {
     if x.iter().any(|n| is_machine(n)) {
         return machine_product(x, shape);
     }
+    if let Shape::Mul = shape
+        && let Some(result) = big_product(x)
+    {
+        return result;
+    }
     let (re, im, den) = shape.terms();
     Ok(from_parts(
         part(x, &re, den, None)?,
         part(x, &im, den, None)?,
     ))
+}
+
+/// `product` for four big-real parts, with three big products where that
+/// pays (`real::complex_product`); `None` otherwise. Both parts are
+/// rounded to the lowest precision of the four, as `part` rounds them.
+fn big_product(x: &[&Number; 4]) -> Option<Result<Number, NumError>> {
+    let bits = x
+        .iter()
+        .map(|n| big_bits(n))
+        .collect::<Option<Vec<u32>>>()?;
+    let bits = *bits.iter().min()?;
+    let precision = Precision::Bits(core::num::NonZeroU32::new(bits).expect("bits > 0"));
+    let e = x.map(exact);
+    let result = real::complex_product([&e[0], &e[1], &e[2], &e[3]], precision)?;
+    Some(result.map(|(re, im)| from_parts(Number::from(re), Number::from(im))))
 }
 
 /// One part of `product`: `(t[0] + t[1]) / (den[0] + den[1])`, exact when
@@ -343,11 +414,13 @@ fn machine_div(a: f64, b: f64, c: f64, d: f64) -> Option<(f64, f64)> {
 /// is rational (`|3 + 4 I| == 5`), `None` when it is not (`|1 + I|`),
 /// otherwise correctly rounded like the other operations.
 pub(super) fn abs(z: &Number) -> Result<Option<Number>, NumError> {
+    if let Repr::MachineComplex(m) = z.0
+        && let Some(h) = pow::machine_abs(m.re, m.im)
+    {
+        return Ok(Some(machine_real(h)));
+    }
     let (re, im) = parts(z);
-    if let Repr::MachineComplex(m) = z.0 {
-        if let Some(h) = pow::machine_abs(m.re, m.im) {
-            return Ok(Some(machine_real(h)));
-        }
+    if let Repr::MachineComplex(_) = z.0 {
         // Overflow: compute exactly, round to 53 bits.
         let h = real::hypot(&exact(&re), &exact(&im), Precision::Machine)?;
         return Ok(Some(Number::from(h)));

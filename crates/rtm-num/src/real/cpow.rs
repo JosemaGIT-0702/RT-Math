@@ -33,10 +33,13 @@ use crate::error::NumError;
 use crate::gaussian;
 use crate::integer::Integer;
 
-/// The cost, in bits, below which a complex power is computed exactly at
-/// once. Lower than for reals (`scale::EXACT_LIMIT`): an exact complex power
-/// costs several big products and a long division per part, while the
-/// enclosures usually decide at the first working precision.
+/// The cost, in bits, below which an integer power of a complex number is
+/// computed exactly at once. Lower than for reals (`scale::EXACT_LIMIT`):
+/// an exact complex power costs several big products and a long division
+/// per part, while the enclosures usually decide at the first working
+/// precision. Half powers always try the enclosures first: their exact
+/// value is rarely a Gaussian rational, so an exact attempt is mostly
+/// wasted.
 const EXACT_LIMIT: u128 = 1 << 12;
 
 /// `(a + b I)^n` with each part correctly rounded to `precision`. `n` is
@@ -88,7 +91,7 @@ pub(crate) fn half_pow(
     p: &Integer,
     precision: Precision,
 ) -> Result<(Real, Real), NumError> {
-    half_pow_with_limit(a, b, p, precision, EXACT_LIMIT)
+    half_pow_with_limit(a, b, p, precision, 0)
 }
 
 /// [`half_pow`] with the exact-cost limit of [`pow_with_limit`].

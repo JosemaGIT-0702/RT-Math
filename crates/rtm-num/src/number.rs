@@ -183,10 +183,7 @@ impl Number {
     pub fn is_zero(&self) -> bool {
         match self.signum() {
             Some(s) => s == 0,
-            None => {
-                let (re, im) = complex::parts(self);
-                re.is_zero() && im.is_zero()
-            }
+            None => complex::is_zero(self),
         }
     }
 
@@ -197,10 +194,7 @@ impl Number {
             Repr::Integer(n) => n.is_one(),
             Repr::Rational(_) => false,
             Repr::Real(x) => real::cmp_exact(x, &Rational::from(Integer::ONE)).is_eq(),
-            Repr::MachineComplex(_) | Repr::Complex(_) => {
-                let (re, im) = complex::parts(self);
-                re.is_one() && im.is_zero()
-            }
+            Repr::MachineComplex(_) | Repr::Complex(_) => complex::is_one(self),
         }
     }
 

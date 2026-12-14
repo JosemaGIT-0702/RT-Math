@@ -14,22 +14,19 @@
 //! rounded result; if not, double the working precision. The ball
 //! arithmetic of Phase 3 will replace it.
 
-use dashu_int::IBig;
-use dashu_int::ops::UnsignedAbs;
+use core::cmp::Ordering;
+
+use dashu_int::{IBig, Word};
 
 use super::sums::{Exact, mul_mid, sqrt_rounded};
 use super::{Mid, lead, mid_signum, negated, round, round_op, sum_rounded};
 use crate::error::NumError;
 
-/// The significant bits kept by error bounds.
-const BOUND_BITS: u32 = 30;
-
 /// A value `mid` with `|exact - mid| <= err`.
 #[derive(Clone, Debug)]
 pub(super) struct Approx {
     mid: Mid,
-    /// A nonnegative upper bound.
-    err: Mid,
+    err: Bound,
 }
 
 impl Approx {
@@ -37,7 +34,7 @@ impl Approx {
     pub fn exact(mid: Mid) -> Approx {
         Approx {
             mid,
-            err: Mid::zero(),
+            err: Bound::ZERO,
         }
     }
 
@@ -62,9 +59,9 @@ impl Approx {
     /// power of 2.
     fn rounded(mid: Mid, wp: u32) -> Approx {
         let err = if mid_signum(&mid) == 0 {
-            Mid::zero()
+            Bound::ZERO
         } else {
-            power_of_two(lead(&mid) - i128::from(wp))
+            Bound::power_of_two(lead(&mid) - i128::from(wp))
         };
         Approx { mid, err }
     }
@@ -73,26 +70,25 @@ impl Approx {
     pub fn neg(&self) -> Approx {
         Approx {
             mid: negated(&self.mid),
-            err: self.err.clone(),
+            err: self.err,
         }
     }
 
     /// `self * 2^k`, exactly.
     pub fn scale(&self, k: isize) -> Result<Approx, NumError> {
-        let shift = |m: &Mid| -> Result<Mid, NumError> {
-            if mid_signum(m) == 0 {
-                return Ok(m.clone());
-            }
-            let e = m.exponent().checked_add(k).ok_or(if k > 0 {
+        let mid = if mid_signum(&self.mid) == 0 {
+            self.mid.clone()
+        } else {
+            let e = self.mid.exponent().checked_add(k).ok_or(if k > 0 {
                 NumError::Overflow
             } else {
                 NumError::Underflow
             })?;
-            Ok(Mid::new(m.significand().clone(), e))
+            Mid::new(self.mid.significand().clone(), e)
         };
         Ok(Approx {
-            mid: shift(&self.mid)?,
-            err: shift(&self.err)?,
+            mid,
+            err: self.err.scale(k as i64),
         })
     }
 
@@ -104,7 +100,7 @@ impl Approx {
     pub fn add(&self, other: &Approx, wp: u32) -> Result<Approx, NumError> {
         let sum = Approx::rounded(sum_rounded(&self.mid, &other.mid, wp)?, wp);
         Ok(Approx {
-            err: up_add(&up_add(&self.err, &other.err), &sum.err),
+            err: self.err.add_up(other.err).add_up(sum.err),
             ..sum
         })
     }
@@ -117,11 +113,11 @@ impl Approx {
     pub fn mul(&self, other: &Approx, wp: u32) -> Result<Approx, NumError> {
         let product = Approx::rounded(round(mul_mid(&self.mid, &other.mid)?, wp), wp);
         // |xy - XY| <= |x| eY + |Y| ex + ex eY, with x the midpoints.
-        let (x, y) = (up(&abs(&self.mid)), up(&abs(&other.mid)));
-        let (ex, ey) = (&self.err, &other.err);
-        let err = up_add(&up_add(&up_mul(&x, ey), &up_mul(&y, ex)), &up_mul(ex, ey));
+        let (x, y) = (Bound::up(&self.mid), Bound::up(&other.mid));
+        let (ex, ey) = (self.err, other.err);
+        let err = x.mul_up(ey).add_up(y.mul_up(ex)).add_up(ex.mul_up(ey));
         Ok(Approx {
-            err: up_add(&err, &product.err),
+            err: err.add_up(product.err),
             ..product
         })
     }
@@ -133,7 +129,7 @@ impl Approx {
     /// As for [`of`](Self::of).
     pub fn div(&self, other: &Approx, wp: u32) -> Result<Option<Approx>, NumError> {
         // |Y| >= low > 0 for every Y in other.
-        let Some(low) = lower(&abs(&other.mid), &other.err) else {
+        let Some(low) = lower(&other.mid, other.err) else {
             return Ok(None);
         };
         let quotient = if mid_signum(&self.mid) == 0 {
@@ -143,12 +139,14 @@ impl Approx {
         };
         // |x/y - X/Y| = |x (Y - y) - y (X - x)| / |y Y|
         //             <= (|x| eY + |y| eX) / (|y| low).
-        let (x, y) = (up(&abs(&self.mid)), up(&abs(&other.mid)));
-        let num = up_add(&up_mul(&x, &other.err), &up_mul(&y, &self.err));
-        let den = down(&mul_mid(&down(&abs(&other.mid)), &low)?);
-        let err = up_div(&num, &den)?;
+        let (x, y) = (Bound::up(&self.mid), Bound::up(&other.mid));
+        let num = x.mul_up(other.err).add_up(y.mul_up(self.err));
+        let den = Bound::down(&other.mid).mul_down(low);
+        let Some(err) = num.div_up(den) else {
+            return Ok(None);
+        };
         Ok(Some(Approx {
-            err: up_add(&err, &quotient.err),
+            err: err.add_up(quotient.err),
             ..quotient
         }))
     }
@@ -160,26 +158,22 @@ impl Approx {
     ///
     /// As for [`of`](Self::of).
     pub fn sqrt(&self, wp: u32) -> Result<Option<Approx>, NumError> {
-        if mid_signum(&self.mid) == 0 && mid_signum(&self.err) == 0 {
+        if mid_signum(&self.mid) == 0 && self.err.is_zero() {
             return Ok(Some(Approx::exact(Mid::zero())));
         }
         if mid_signum(&self.mid) < 0 {
             return Ok(None);
         }
-        let Some(low) = lower(&self.mid, &self.err) else {
+        let Some(low) = lower(&self.mid, self.err) else {
             return Ok(None);
         };
         let root = Approx::rounded(sqrt_rounded(&self.mid, &dashu_int::UBig::ONE, wp)?, wp);
         // |sqrt(X) - sqrt(x)| = |X - x| / (sqrt(X) + sqrt(x)) <= e / (2 sqrt(low)).
-        let root_low = down(&sqrt_rounded(&low, &dashu_int::UBig::ONE, BOUND_BITS)?);
-        let Some(den) = (mid_signum(&root_low) > 0)
-            .then(|| Mid::new(root_low.significand().clone(), root_low.exponent() + 1))
-        else {
+        let Some(err) = self.err.div_up(low.sqrt_down().scale(1)) else {
             return Ok(None);
         };
-        let err = up_div(&self.err, &den)?;
         Ok(Some(Approx {
-            err: up_add(&err, &root.err),
+            err: err.add_up(root.err),
             ..root
         }))
     }
@@ -191,114 +185,245 @@ impl Approx {
     ///
     /// As for [`of`](Self::of).
     pub fn round(&self, bits: u32) -> Result<Option<Mid>, NumError> {
-        if mid_signum(&self.err) == 0 {
+        if self.err.is_zero() {
             return Ok(Some(round(self.mid.clone(), bits)));
         }
-        let low = sum_rounded(&self.mid, &negated(&self.err), bits)?;
-        let high = sum_rounded(&self.mid, &self.err, bits)?;
+        let err = self.err.to_mid();
+        let low = sum_rounded(&self.mid, &negated(&err), bits)?;
+        let high = sum_rounded(&self.mid, &err, bits)?;
         Ok((low == high).then_some(low))
     }
 }
 
-// --- Error bounds: nonnegative, rounded up to BOUND_BITS bits --------------
-
-/// `2^k`.
-fn power_of_two(k: i128) -> Mid {
-    // Bounds this far out mean the computation is out of range anyway; the
-    // clamp keeps them valid (larger) instead of failing.
-    let k = isize::try_from(k).unwrap_or(if k > 0 {
-        isize::MAX / 2
-    } else {
-        isize::MIN / 2
-    });
-    Mid::new(IBig::ONE, k)
+/// A positive lower bound of `|x| - e`, if there is one.
+fn lower(x: &Mid, e: Bound) -> Option<Bound> {
+    let x = Bound::down(x);
+    (x.cmp(e) == Ordering::Greater)
+        .then(|| x.sub_down(e))
+        .filter(|d| !d.is_zero())
 }
 
-fn abs(x: &Mid) -> Mid {
-    Mid::new(
-        IBig::from(x.significand().clone().unsigned_abs()),
-        x.exponent(),
-    )
+// --- Error bounds --------------------------------------------------------------
+
+/// The significant bits of a [`Bound`].
+const BOUND_BITS: u32 = 32;
+
+/// A nonnegative bound `m 2^e`, rounded up (or down, for lower bounds) to
+/// [`BOUND_BITS`] bits after every operation: `m` is 0 or has exactly
+/// `BOUND_BITS` bits. Two machine words, so bounds never allocate.
+///
+/// Exponents saturate: bounds that far out mean that the computation is
+/// out of range anyway, and the midpoints report that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Bound {
+    m: u64,
+    e: i64,
 }
 
-/// An upper bound of `x >= 0` with at most `BOUND_BITS + 1` bits.
-fn up(x: &Mid) -> Mid {
-    if mid_signum(x) == 0 {
-        return Mid::zero();
+/// The exponent range of bounds, well inside `i64` so that sums of two
+/// exponents cannot overflow.
+const EXPONENT_LIMIT: i64 = i64::MAX / 4;
+
+impl Bound {
+    const ZERO: Bound = Bound { m: 0, e: 0 };
+
+    fn is_zero(self) -> bool {
+        self.m == 0
     }
-    let r = round(x.clone(), BOUND_BITS);
-    add_exact(&r, &power_of_two(lead(&r) - i128::from(BOUND_BITS)))
+
+    /// `2^k`.
+    fn power_of_two(k: i128) -> Bound {
+        let k = k.clamp(-i128::from(EXPONENT_LIMIT), i128::from(EXPONENT_LIMIT)) as i64;
+        Bound {
+            m: 1 << (BOUND_BITS - 1),
+            e: k - i64::from(BOUND_BITS - 1),
+        }
+    }
+
+    /// `v 2^e` rounded to `BOUND_BITS` bits, up or down; `lost` says that
+    /// the value lies strictly between `v 2^e` and `(v + 1) 2^e` (bits below
+    /// it were dropped).
+    fn new(v: u128, e: i64, lost: bool, up: bool) -> Bound {
+        if v == 0 {
+            debug_assert!(!lost, "a dropped tail of 0 is 0");
+            return Bound::ZERO;
+        }
+        let len = 128 - v.leading_zeros();
+        if lost && len <= BOUND_BITS {
+            // v + 1 fits: round to it exactly.
+            return Bound::new(if up { v + 1 } else { v }, e, false, up);
+        }
+        let (mut m, mut e, lost) = if len <= BOUND_BITS {
+            let shift = BOUND_BITS - len;
+            ((v << shift) as u64, e - i64::from(shift), lost)
+        } else {
+            let shift = len - BOUND_BITS;
+            let tail = v & ((1u128 << shift) - 1);
+            ((v >> shift) as u64, e + i64::from(shift), lost || tail != 0)
+        };
+        if up && lost {
+            m += 1;
+            if m == 1 << BOUND_BITS {
+                m >>= 1;
+                e += 1;
+            }
+        }
+        Bound {
+            m,
+            e: e.clamp(-EXPONENT_LIMIT, EXPONENT_LIMIT),
+        }
+    }
+
+    /// `|x|` rounded up or down, from the top words of its significand.
+    fn of_mid(x: &Mid, up: bool) -> Bound {
+        let (_, words) = x.significand().as_sign_words();
+        if words.is_empty() {
+            return Bound::ZERO;
+        }
+        let w = Word::BITS as usize;
+        let k = (128 / w).min(words.len());
+        let (low, top) = words.split_at(words.len() - k);
+        let v = top
+            .iter()
+            .rev()
+            .fold(0u128, |v, &word| v << w | u128::from(word));
+        let lost = low.iter().any(|&word| word != 0);
+        let e = (x.exponent() as i64).saturating_add((low.len() * w) as i64);
+        Bound::new(v, e, lost, up)
+    }
+
+    /// An upper bound of `|x|`.
+    fn up(x: &Mid) -> Bound {
+        Bound::of_mid(x, true)
+    }
+
+    /// A lower bound of `|x|`.
+    fn down(x: &Mid) -> Bound {
+        Bound::of_mid(x, false)
+    }
+
+    /// The bound as a midpoint value, for rounding.
+    fn to_mid(self) -> Mid {
+        let e = isize::try_from(self.e).unwrap_or(if self.e > 0 {
+            isize::MAX / 2
+        } else {
+            isize::MIN / 2
+        });
+        Mid::new(IBig::from(self.m), e)
+    }
+
+    /// `self 2^k`, exactly.
+    fn scale(self, k: i64) -> Bound {
+        if self.is_zero() {
+            return self;
+        }
+        Bound {
+            e: self
+                .e
+                .saturating_add(k)
+                .clamp(-EXPONENT_LIMIT, EXPONENT_LIMIT),
+            ..self
+        }
+    }
+
+    fn cmp(self, other: Bound) -> Ordering {
+        match (self.is_zero(), other.is_zero()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            // Both mantissas have BOUND_BITS bits.
+            (false, false) => self.e.cmp(&other.e).then(self.m.cmp(&other.m)),
+        }
+    }
+
+    /// `big` and `small` (`big.e >= small.e`) as `(B, S, lost)` with
+    /// `big = B 2^(big.e - 64)`, `small = (S + δ) 2^(big.e - 64)`,
+    /// `0 <= δ < 1`, and `lost` true when `δ > 0`.
+    fn aligned(big: Bound, small: Bound) -> (u128, u128, bool) {
+        let shift = (big.e - small.e).clamp(0, 200) as u32;
+        let s = u128::from(small.m);
+        let (s, lost) = if shift <= 64 {
+            (s << (64 - shift), false)
+        } else if shift - 64 < 64 {
+            let d = shift - 64;
+            (s >> d, s & ((1 << d) - 1) != 0)
+        } else {
+            (0, s != 0)
+        };
+        (u128::from(big.m) << 64, s, lost)
+    }
+
+    fn add_up(self, other: Bound) -> Bound {
+        if self.is_zero() {
+            return other;
+        }
+        if other.is_zero() {
+            return self;
+        }
+        let (big, small) = if self.e >= other.e {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let (b, s, lost) = Bound::aligned(big, small);
+        Bound::new(b + s, big.e - 64, lost, true)
+    }
+
+    /// A lower bound of `self - other`, for `self > other`.
+    fn sub_down(self, other: Bound) -> Bound {
+        debug_assert_eq!(self.cmp(other), Ordering::Greater);
+        if other.is_zero() {
+            return self;
+        }
+        let (b, s, lost) = Bound::aligned(self, other);
+        let d = b - s - u128::from(lost);
+        Bound::new(d, self.e - 64, false, false)
+    }
+
+    fn product(self, other: Bound, up: bool) -> Bound {
+        if self.is_zero() || other.is_zero() {
+            return Bound::ZERO;
+        }
+        let p = u128::from(self.m) * u128::from(other.m);
+        Bound::new(p, self.e + other.e, false, up)
+    }
+
+    fn mul_up(self, other: Bound) -> Bound {
+        self.product(other, true)
+    }
+
+    fn mul_down(self, other: Bound) -> Bound {
+        self.product(other, false)
+    }
+
+    /// An upper bound of `self / other`; `None` if `other` is 0.
+    fn div_up(self, other: Bound) -> Option<Bound> {
+        if other.is_zero() {
+            return None;
+        }
+        if self.is_zero() {
+            return Some(Bound::ZERO);
+        }
+        let n = u128::from(self.m) << 64;
+        let d = u128::from(other.m);
+        Some(Bound::new(n / d, self.e - other.e - 64, n % d != 0, true))
+    }
+
+    /// A lower bound of `sqrt(self)`.
+    fn sqrt_down(self) -> Bound {
+        if self.is_zero() {
+            return self;
+        }
+        // m 2^s with s making the exponent even and the value about 2^95.
+        let s: i64 = if (self.e - 64).rem_euclid(2) == 0 {
+            64
+        } else {
+            63
+        };
+        let v = u128::from(self.m) << s;
+        Bound::new(v.isqrt(), (self.e - s) / 2, false, false)
+    }
 }
 
-/// A lower bound of `x >= 0`, possibly 0.
-fn down(x: &Mid) -> Mid {
-    if mid_signum(x) == 0 {
-        return Mid::zero();
-    }
-    let r = round(x.clone(), BOUND_BITS);
-    let d = add_exact(
-        &r,
-        &negated(&power_of_two(lead(&r) - i128::from(BOUND_BITS))),
-    );
-    if mid_signum(&d) > 0 { d } else { Mid::zero() }
-}
-
-/// A positive lower bound of `x - e` (`x, e >= 0`), if there is one.
-fn lower(x: &Mid, e: &Mid) -> Option<Mid> {
-    if mid_signum(e) == 0 {
-        return (mid_signum(x) > 0).then(|| x.clone());
-    }
-    let (x, e) = (down(x), up(e));
-    if mid_signum(&x) == 0 || lead(&e) > lead(&x) {
-        return None;
-    }
-    if lead(&e) < lead(&x) - i128::from(BOUND_BITS) - 1 {
-        // e is below the margin that `down` takes off.
-        return Some(down(&x));
-    }
-    let d = down(&add_exact(&x, &negated(&e)));
-    (mid_signum(&d) > 0).then_some(d)
-}
-
-fn up_add(x: &Mid, y: &Mid) -> Mid {
-    if mid_signum(x) == 0 {
-        return up(y);
-    }
-    if mid_signum(y) == 0 {
-        return up(x);
-    }
-    let (big, small) = if lead(x) >= lead(y) { (x, y) } else { (y, x) };
-    let big = up(big);
-    if lead(small) < lead(&big) - i128::from(BOUND_BITS) - 1 {
-        // small < 2^(lead - BOUND_BITS - 1), less than the margin `up` added.
-        return up(&big);
-    }
-    up(&add_exact(&big, &up(small)))
-}
-
-fn up_mul(x: &Mid, y: &Mid) -> Mid {
-    // Products of bounds stay far inside the exponent range or the
-    // computation has failed already; saturate rather than fail.
-    mul_mid(&up(x), &up(y)).map_or_else(|_| power_of_two((isize::MAX / 2) as i128), |p| up(&p))
-}
-
-/// An upper bound of `x / y` for `x >= 0` and `y > 0`.
-fn up_div(x: &Mid, y: &Mid) -> Result<Mid, NumError> {
-    if mid_signum(x) == 0 {
-        return Ok(Mid::zero());
-    }
-    Ok(up(&round_op(BOUND_BITS, |ctx| ctx.div(x, y))?))
-}
-
-/// `x + y` exactly, for values whose sizes are close (bounds).
-fn add_exact(x: &Mid, y: &Mid) -> Mid {
-    if mid_signum(x) == 0 {
-        return y.clone();
-    }
-    if mid_signum(y) == 0 {
-        return x.clone();
-    }
-    let e = x.exponent().min(y.exponent());
-    let aligned = |m: &Mid| m.significand() << (m.exponent() - e) as usize;
-    Mid::new(aligned(x) + aligned(y), e)
-}
+#[cfg(test)]
+mod tests;
