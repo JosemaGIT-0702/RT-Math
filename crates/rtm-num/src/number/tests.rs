@@ -107,9 +107,14 @@ fn powers_match_mathematica() {
         (int(2), q(1, 2), None),  // Sqrt[2]
         (int(12), q(1, 2), None), // 2 Sqrt[3]: needs factorization
         (int(-8), q(1, 3), None), // 2 (-1)^(1/3): complex principal root
-        (int(-4), q(1, 2), None), // 2 I
+        (
+            int(-4),
+            q(1, 2),
+            Some(Number::complex(int(0), int(2)).unwrap()),
+        ),
         (int(-8), q(2, 3), None), // 4 (-1)^(2/3)
-        (int(-1), q(1, 2), None), // I
+        (int(-1), q(1, 2), Some(Number::i())),
+        (int(-2), q(1, 2), None), // I Sqrt[2]
         (int(0), q(1, 2), Some(int(0))),
         (int(1), q(1, 3), Some(int(1))),
         (q(1, 2), int(0), Some(int(1))), // found by the random tests: once gave 1/1
@@ -374,8 +379,10 @@ proptest! {
         // 2 is not the q-th power of any rational, so neither is 2*|r|^q.
         let not_a_power = Number::from(Rational::from(2) * &r_to_q);
         prop_assert_eq!(not_a_power.pow(&exp), Ok(None));
-        // Fractional powers of negative numbers are complex.
-        prop_assert_eq!((-Number::from(r_to_q)).pow(&exp), Ok(None));
+        // Fractional powers of negative numbers are complex: exact square
+        // roots (I |r|), the others wait for Gaussian factorization.
+        let want = (q == 2).then(|| Number::complex(int(0), Number::from(r.abs())).unwrap());
+        prop_assert_eq!((-Number::from(r_to_q)).pow(&exp), Ok(want));
     }
 
     #[test]

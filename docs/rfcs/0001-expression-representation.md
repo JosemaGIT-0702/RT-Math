@@ -210,6 +210,20 @@ Mathematica's unless marked)*:
   other deferred factorization work. `Sqrt[x]` is not a separate function:
   it evaluates to `Power[x, 1/2]`, as in Mathematica, and printers write it
   back as `Sqrt[x]`.
+- **Inexact powers** *(decided 2026-12-11, step 2c)*. Integer powers of
+  every complex number and square roots `z^(p/2)` of inexact negative or
+  complex numbers have values: `(-4.)^(1/2)` is `0. + 2. I`,
+  ``(-4.`30)^(1/2)`` is ``2.`30 I`` (exact zero real part, as in
+  Mathematica). Big-real parts are correctly rounded. Machine parts use the
+  standard formulas (repeated squaring with the machine product, the
+  textbook square root without cancellation), built only from IEEE
+  operations so that every platform gives the same digits; these may differ
+  from Mathematica's last digit, which is not correctly rounded either.
+  `z^0` keeps the type of `z` (`(1. + 1. I)^0` is `1. + 0. I`). Roots of
+  degree 3 or more of inexact negative or complex numbers (`(-8.)^(1/3)`)
+  and inexact or complex exponents (`2^I`) need the elementary functions of
+  Phase 3; until then only `0^z` (0 for `Re[z] > 0`) and `1^z` (1) have
+  values.
 - **`Floor`, `Ceiling`, `Round`** apply to each part (`Floor[1.5 + 2.5 I]`
   is `1 + 2 I`), so they return a `Number`, not an `Integer`.
 - **Order** *(deviation from Mathematica's `Sort`)*: by real part, then by

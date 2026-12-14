@@ -277,9 +277,9 @@ associations, so they arrive in Phase 2:
 ### Numbers and arithmetic
 
 - **Complex numbers** become a `Number` variant in `rtm-num` first (RFC
-  0001). Mixing exact and inexact parts follows Mathematica (an inexact part
-  makes both parts inexact); their canonical and user order are fixed in
-  that step.
+  0001). Mixing exact and inexact parts follows Mathematica (a machine part
+  makes both parts machine reals; otherwise each part keeps its type); their
+  canonical and user order are fixed in that step.
 - **`Plus`, `Times`, `Power`** combine numbers, collect like terms
   (`x + 2 x` → `3 x`, `x x^2` → `x^3`) and apply Mathematica's automatic
   power rules (`(x^a)^b` only for integer `b`, `(x y)^n` for integer `n`).

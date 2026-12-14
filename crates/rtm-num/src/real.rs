@@ -5,6 +5,24 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Approximate real numbers: machine reals and big reals.
+//!
+//! This module is also the home of **every computation on the backend's
+//! binary floating-point values**, including those of complex numbers: the
+//! backend (`dashu-float`) does not appear anywhere else in the crate, so
+//! that replacing it, or working around its faults, touches one module only.
+//! The submodules:
+//!
+//! - `exact`, `pow`, `scale`, `text`: real arithmetic, powers and text.
+//! - `sums`: correctly rounded sums of products, quotients of such sums and
+//!   square roots of sums of squares, the parts of complex products,
+//!   quotients and absolute values.
+//! - `approx`: enclosures (a value and a rigorous error bound) for results
+//!   refined until they can be rounded (Ziv's strategy).
+//! - `cpow`: correctly rounded powers and square roots of complex numbers.
+//!
+//! These kernels take exact values and give finished [`Real`]s; the rules
+//! of complex numbers (normal form, which parts stay exact, which precision
+//! a part gets, machine formulas) live with them in `number::complex`.
 
 use core::cmp::Ordering;
 use core::fmt;
@@ -668,12 +686,17 @@ impl fmt::Debug for Real {
     }
 }
 
+mod approx;
+mod cpow;
 mod exact;
 mod pow;
 mod scale;
 mod sums;
 mod text;
 
+#[cfg(test)]
+pub(crate) use cpow::ratio_rounded;
+pub(crate) use cpow::{half_pow as complex_half_pow, pow as complex_pow};
 pub(crate) use exact::{cmp_exact, exact_op};
 pub(crate) use sums::{Exact, hypot, ratio};
 

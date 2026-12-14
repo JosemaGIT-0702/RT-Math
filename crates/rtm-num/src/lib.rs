@@ -159,6 +159,7 @@
 #![warn(missing_docs)]
 
 mod error;
+mod gaussian;
 mod integer;
 mod modular;
 mod number;

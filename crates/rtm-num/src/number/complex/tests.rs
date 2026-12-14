@@ -377,6 +377,21 @@ fn floor_log2(r: &Rational) -> i64 {
     k
 }
 
+/// The midpoints between `r > 0`, a value with `bits` significant bits,
+/// and its neighbors: whatever rounds to `r` lies between them.
+fn midpoints(r: &Rational, bits: u32) -> (Rational, Rational) {
+    // r in [2^k, 2^(k+1)): its neighbors are 2^(k - bits + 1) away, or half
+    // that below a power of 2.
+    let k = floor_log2(r);
+    let half = power_of_two(k - i64::from(bits));
+    let below = if *r == power_of_two(k) {
+        power_of_two(k - i64::from(bits) - 1)
+    } else {
+        half.clone()
+    };
+    (r - &below, r + &half)
+}
+
 /// Parts that are not machine reals: exact numbers, and big reals of many
 /// sizes and precisions, often far apart in size.
 fn any_part() -> impl Strategy<Value = Number> {
@@ -453,12 +468,7 @@ proptest! {
         if r.is_zero() {
             prop_assert!(square.is_zero());
         } else {
-            // r in [2^k, 2^(k+1)): its neighbors are 2^(k - bits + 1) away,
-            // or half that below a power of 2.
-            let k = floor_log2(&r);
-            let half = power_of_two(k - i64::from(bits));
-            let below = if r == power_of_two(k) { power_of_two(k - i64::from(bits) - 1) } else { half.clone() };
-            let (lo, hi) = (&r - &below, &r + &half);
+            let (lo, hi) = midpoints(&r, bits);
             prop_assert!(&lo * &lo <= square && square <= &hi * &hi, "|{}| == {}", z, got);
         }
     }
@@ -534,5 +544,268 @@ proptest! {
             let h = RandomState::new();
             prop_assert_eq!(h.hash_one(&x), h.hash_one(&y));
         }
+    }
+}
+
+// --- Powers (step 2c), from Mathematica 15 ---------------------------------
+
+fn pow(base: &Number, exp: &Number) -> Result<Option<String>, NumError> {
+    base.pow(exp).map(|x| x.map(|x| x.to_string()))
+}
+
+#[test]
+fn exact_powers_match_mathematica() {
+    let ten30 = Number::from(Integer::from(10).pow(30).unwrap());
+    let ten30_1 = ten30.checked_add(&Number::ONE).unwrap();
+    for (base, exp, want) in [
+        (c("0", "1"), ten30.clone(), Some("1")),
+        (c("0", "1"), ten30_1, Some("I")),
+        (c("0", "-1"), val("-3"), Some("-I")),
+        (c("1", "1"), val("10"), Some("32*I")),
+        (c("1", "2"), val("-2"), Some("-3/25 - (4*I)/25")),
+        (c("1/2", "1/3"), val("3"), Some("-1/24 + (23*I)/108")),
+        (c("1", "1"), val("0"), Some("1")),
+        (c("3", "4"), val("1/2"), Some("2 + I")),
+        (c("3", "4"), val("3/2"), Some("2 + 11*I")),
+        (c("3", "4"), val("-3/2"), Some("2/125 - (11*I)/125")),
+        (val("-4"), val("-1/2"), Some("-1/2*I")),
+        (val("-1"), val("3/2"), Some("-I")),
+        (val("-9/4"), val("1/2"), Some("(3*I)/2")),
+        (val("-4"), val("3/2"), Some("-8*I")),
+        (val("-2"), val("1/2"), None), // I Sqrt[2]
+        (val("-8"), val("1/2"), None), // 2 I Sqrt[2]
+        (c("0", "8"), val("1/2"), Some("2 + 2*I")),
+        (c("-3", "4"), val("1/2"), Some("1 + 2*I")),
+        (c("-3", "-4"), val("1/2"), Some("1 - 2*I")),
+        (c("-5", "12"), val("1/2"), Some("2 + 3*I")),
+        (c("0", "2"), val("1/2"), Some("1 + I")),
+        (c("0", "-2"), val("1/2"), Some("1 - I")),
+        (c("0", "1"), val("1/2"), None),  // (-1)^(1/4)
+        (c("2", "11"), val("1/3"), None), // 2 + I: needs Gaussian factorization
+        (val("2"), c("0", "1"), None),    // 2^I
+        (c("1", "1"), c("1", "1"), None),
+        (val("0"), c("1", "1"), Some("0")),
+        (val("1"), c("0", "1"), Some("1")),
+        (val("-8"), val("1/3"), None),
+    ] {
+        assert_eq!(
+            pow(&base, &exp),
+            Ok(want.map(String::from)),
+            "({base})^({exp})"
+        );
+    }
+    // Undefined and too large.
+    assert_eq!(val("0").pow(&c("0", "1")), Err(NumError::Indeterminate));
+    assert_eq!(val("0").pow(&c("-1", "1")), Err(NumError::DivisionByZero));
+    assert_eq!(val("0").pow(&c("0.", "1.")), Err(NumError::Indeterminate));
+    assert_eq!(c("0.", "0.").pow(&val("-1")), Err(NumError::DivisionByZero));
+    assert_eq!(c("0.", "0.").pow(&val("0")), Err(NumError::Indeterminate));
+    assert_eq!(c("1", "1").pow(&ten30), Err(NumError::Overflow));
+}
+
+#[test]
+fn inexact_powers_match_mathematica() {
+    for (base, exp, want) in [
+        (val("-4."), "1/2", "0. + 2.*I"),
+        (val("-1."), "1/2", "0. + 1.*I"),
+        (val("-4."), "3/2", "0. - 8.*I"),
+        (val("-4.`30"), "1/2", "2.`30.*I"),
+        (c("3.", "4."), "1/2", "2. + 1.*I"),
+        (
+            c("0.", "1."),
+            "1/2",
+            "0.7071067811865476 + 0.7071067811865475*I",
+        ),
+        // Mathematica: 1.0000000000000002 + 2.*I (through Log and Exp).
+        (c("-3.", "4."), "1/2", "1. + 2.*I"),
+        (c("1.", "1."), "2", "0. + 2.*I"),
+        (c("0.", "2."), "2", "-4. + 0.*I"),
+        (c("1.1", "2.3"), "2", "-4.079999999999999 + 5.06*I"),
+        (c("1.", "1."), "0", "1. + 0.*I"),
+        (c("0", "2.`30"), "2", "-4.`30."),
+        (c("1", "2.`30"), "2", "-3.`30. + 4.`30.*I"),
+        // Mathematica: 0.2`29.85 - 0.3999999999999999999999999999999...`30.4 I.
+        (c("1.`30", "2"), "-1", "0.2`30. - 0.4`30.*I"),
+        (
+            c("0.", "1."),
+            "1000000000000000000000000000000",
+            "1. + 0.*I",
+        ),
+    ] {
+        assert_eq!(
+            pow(&base, &val(exp)),
+            Ok(Some(want.to_string())),
+            "({base})^({exp})"
+        );
+    }
+    // (1.`30 + 1.`30 I)^2 == 0``29.4 + 2.`29.7 I: a big zero part.
+    let z = c("1.`30", "1.`30").pow(&val("2")).unwrap().unwrap();
+    assert!(
+        z.re().is_zero() && !z.re().is_exact() && z.im() == val("2.`30"),
+        "{z}"
+    );
+    // z^0 keeps a big z's precision.
+    let z = c("1.`30", "1").pow(&val("0")).unwrap().unwrap();
+    assert!(
+        z.re() == val("1.`30") && z.im().is_zero() && !z.im().is_exact(),
+        "{z}"
+    );
+    // Out of the machine range: the exact value rounded to 53 bits, as big
+    // reals (Mathematica: 2.862...*^406 + 1.739...*^403 I).
+    let z = c("1.1", "2.3").pow(&val("1000")).unwrap().unwrap();
+    assert!(is_normal(&z) && !is_machine(&z.re()) && !is_machine(&z.im()));
+    assert!(
+        z.re().to_string().starts_with("2.86205675209969") && z.re().to_string().ends_with("*^406"),
+        "{z}"
+    );
+}
+
+#[test]
+fn powers_with_huge_exponent_gaps() {
+    let x = val("1.`30*^1000000000");
+    // (x + I)^2 == x^2 - 1 + 2 x I, rounded: x^2 + 2 x I.
+    let z = c("1.`30*^1000000000", "1").pow(&val("2")).unwrap().unwrap();
+    assert_eq!(z.re(), x.checked_mul(&x).unwrap());
+    assert_eq!(z.im(), x.checked_add(&x).unwrap());
+    // (x + I)^-1 == 1/(x + I), the quotient.
+    let z = c("1.`30*^1000000000", "1")
+        .pow(&val("-1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        z,
+        Number::ONE
+            .checked_div(&c("1.`30*^1000000000", "1"))
+            .unwrap()
+    );
+    // sqrt(x + I) == sqrt(x) + I / (2 sqrt(x)), rounded: sqrt(x) has no
+    // exact value, so the tiny correction to the real part cannot matter.
+    let z = c("1.`30*^1000000000", "1")
+        .pow(&val("1/2"))
+        .unwrap()
+        .unwrap();
+    let root = x.pow(&val("1/2")).unwrap().unwrap();
+    assert_eq!(z.re(), root);
+    let back = z
+        .im()
+        .checked_mul(&root)
+        .unwrap()
+        .checked_mul(&val("2"))
+        .unwrap();
+    assert!(
+        back.checked_sub(&Number::ONE)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .unwrap()
+            < val("1*^-25"),
+        "{back}"
+    );
+    // sqrt(1 + y I) == 1 + y/2 I for a tiny y.
+    let z = c("1", "1.`30*^-1000000000")
+        .pow(&val("1/2"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(z, c("1.`30", "5.`30*^-1000000001"));
+}
+
+proptest! {
+    /// Integer powers of complex numbers with big parts: each part is the
+    /// exact value rounded once.
+    #[test]
+    fn integer_powers_are_correctly_rounded(a in any_part(), b in any_big_part(), swap in any::<bool>(), n in -24i64..24) {
+        let (a, b) = if swap { (b, a) } else { (a, b) };
+        let z = Number::complex(a.clone(), b.clone()).unwrap();
+        prop_assume!(z.is_complex() && n != 0 && !(z.is_zero() && n < 0));
+        let got = z.pow(&val(&n.to_string())).unwrap().unwrap();
+        prop_assert!(is_normal(&got));
+        // The exact power, not reduced (reducing it costs more than the
+        // power), rounded once.
+        let raw = crate::gaussian::pow_raw(&value(&a), &value(&b), &Integer::from(n)).unwrap();
+        let bits = [&a, &b].into_iter().filter_map(big_bits).min().unwrap();
+        let at = |v: &dashu_int::IBig| Number::from(crate::real::ratio_rounded(v.clone(), &raw.den, crate::test_util::bits(bits)).unwrap());
+        let want = if is_exact_zero(&a) {
+            // (b I)^n = b^n I^n: real for even n, imaginary for odd n, the
+            // other part an exact 0.
+            if n % 2 == 0 {
+                at(&raw.re)
+            } else {
+                Number::complex(Number::ZERO, at(&raw.im)).unwrap()
+            }
+        } else {
+            Number::complex(at(&raw.re), at(&raw.im)).unwrap()
+        };
+        prop_assert_eq!(&got, &want, "({})^{}", z, n);
+    }
+
+    /// Square roots of complex numbers with big parts: each part lies within
+    /// half a unit in the last place of the exact root, checked with exact
+    /// arithmetic: x^2 == (|z| + a)/2 and y^2 == (|z| - a)/2.
+    #[test]
+    fn square_roots_are_correctly_rounded(a in any_part(), b in any_big_part(), swap in any::<bool>()) {
+        let (a, b) = if swap { (b, a) } else { (a, b) };
+        let z = Number::complex(a.clone(), b.clone()).unwrap();
+        prop_assume!(z.is_complex() && !b.is_zero() && !(is_exact_zero(&a) && swap));
+        let w = z.pow(&val("1/2")).unwrap().unwrap();
+        prop_assert!(is_normal(&w));
+        let bits = [&a, &b].into_iter().filter_map(big_bits).min().unwrap();
+        let (a, b) = (value(&a), value(&b));
+        let norm = &(&a * &a) + &(&b * &b);
+        // m^2 <= (s + c)/2 <=> 2 m^2 - c <= s <=> (2 m^2 - c)^2 <= norm when
+        // 2 m^2 - c >= 0, for s = sqrt(norm).
+        let below = |m: &Rational, c: &Rational| {
+            let t = &(&(m * m) * &Rational::from(Integer::from(2))) - c;
+            t.is_negative() || &t * &t <= norm
+        };
+        let above = |m: &Rational, c: &Rational| {
+            let t = &(&(m * m) * &Rational::from(Integer::from(2))) - c;
+            !t.is_negative() && norm <= &t * &t
+        };
+        for (part, c) in [(w.re(), a.clone()), (w.im(), -&a)] {
+            prop_assert_eq!(part.as_real().map(|x| x.precision().bits()), Some(bits));
+            let r = value(&part).abs();
+            prop_assert!(!r.is_zero(), "sqrt({}) == {}", z, w);
+            let (lo, hi) = midpoints(&r, bits);
+            prop_assert!(below(&lo, &c) && above(&hi, &c), "sqrt({}) == {}", z, w);
+        }
+        prop_assert!(!w.re().is_negative());
+        prop_assert_eq!(w.im().is_negative(), b.is_negative());
+    }
+
+    /// Exact powers: the laws of exponents, and square roots of squares.
+    #[test]
+    fn exact_powers_obey_the_laws(a in any_rational(), b in any_rational(), m in -6i64..6, n in -6i64..6) {
+        let z = Number::complex(Number::from(a), Number::from(b)).unwrap();
+        prop_assume!(!z.is_zero());
+        let p = |x: &Number, k: i64| x.pow(&val(&k.to_string())).unwrap().unwrap();
+        prop_assert_eq!(p(&p(&z, m), n), p(&z, m * n));
+        prop_assert_eq!(p(&z, m).checked_mul(&p(&z, n)).unwrap(), p(&z, m + n));
+        // The principal root of w^2 is w or -w, whichever has Re > 0 (or
+        // Re == 0 and Im > 0).
+        let square = p(&z, 2);
+        let root = square.pow(&val("1/2")).unwrap().unwrap();
+        let principal = if z.re().is_negative() || (z.re().is_zero() && z.im().is_negative()) { -&z } else { z.clone() };
+        prop_assert_eq!(&root, &principal);
+        prop_assert_eq!(square.pow(&val("3/2")).unwrap().unwrap(), p(&principal, 3));
+    }
+
+    /// Machine powers: the standard formulas, close to the exact value.
+    #[test]
+    fn machine_powers_are_accurate(a in any_moderate_f64(), b in any_moderate_f64(), n in -8i64..8) {
+        let z = Number::complex(Number::from(Real::from_f64(a).unwrap()), Number::from(Real::from_f64(b).unwrap())).unwrap();
+        prop_assume!(!z.is_zero() && (a.abs() + b.abs()).log2().abs() * 8.0 < 900.0);
+        let got = z.pow(&val(&n.to_string())).unwrap().unwrap();
+        prop_assert!(is_normal(&got) && !got.is_exact());
+        let (re, im) = crate::gaussian::pow(&exact_f64(a), &exact_f64(b), &Integer::from(n)).unwrap();
+        // Normwise: |error| <= 4 |n| eps |z^n| (bounded by |re| + |im|).
+        let scale = &(re.abs() + im.abs()) * &exact_f64(4.0 * (n.unsigned_abs() as f64 + 1.0) * f64::EPSILON);
+        prop_assert!((&value(&got.re()) - &re).abs() <= scale && (&value(&got.im()) - &im).abs() <= scale, "({})^{} == {}", z, n, got);
+        // Square roots: w^2 is z, to a few units in the last place of |z|.
+        let w = z.pow(&val("1/2")).unwrap().unwrap();
+        let (x, y) = (value(&w.re()), value(&w.im()));
+        let (sa, sb) = (exact_f64(a), exact_f64(b));
+        let tol = &(sa.abs() + sb.abs()) * &exact_f64(8.0 * f64::EPSILON);
+        prop_assert!((&(&(&x * &x) - &(&y * &y)) - &sa).abs() <= tol && (&(&(&x * &y) * &Rational::from(Integer::from(2))) - &sb).abs() <= tol, "sqrt({}) == {}", z, w);
+        prop_assert!(!x.is_negative());
     }
 }

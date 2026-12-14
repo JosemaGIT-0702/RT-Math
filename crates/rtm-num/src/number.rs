@@ -368,34 +368,56 @@ impl Number {
     /// `self` raised to the power `exp`.
     ///
     /// - `Ok(Some(x))`: the result. Exact powers are exact: `4^(1/2) == 2`,
-    ///   `(4/9)^(-3/2) == 27/8`, `(-1)^(10^30) == 1`. A real base with an
-    ///   exact exponent gives a correctly rounded real; see [`Real::pow`].
+    ///   `(4/9)^(-3/2) == 27/8`, `(-1)^(10^30) == 1`, `(1 + I)^10 == 32 I`.
+    ///   A real base with an exact exponent gives a correctly rounded real;
+    ///   see [`Real::pow`].
+    /// - **Square roots** `z^(p/2)` of negative and complex numbers are the
+    ///   principal value, as in Mathematica: `(-4)^(1/2) == 2 I`,
+    ///   `(3 + 4 I)^(3/2) == 2 + 11 I`, `(-4.)^(1/2) == 0. + 2. I`.
+    /// - Complex numbers with big-real parts give each part correctly
+    ///   rounded; with machine parts, the standard formulas (repeated
+    ///   squaring with the machine product, the textbook square root), built
+    ///   only from IEEE operations so that every platform gives the same
+    ///   digits. `z^0` keeps the type of `z`: `(1. + 1. I)^0 == 1. + 0. I`.
     /// - `Ok(None)`: no number here, so the expression should stay
     ///   symbolic:
-    ///   - an exact power that is not rational: `2^(1/2)`, and any
-    ///     fractional power of a negative number (`(-8)^(1/3)` is complex,
-    ///     as in Mathematica). Taking out perfect-power factors
+    ///   - an exact power that is not rational or Gaussian rational:
+    ///     `2^(1/2)`, `(-2)^(1/2)`, `I^(1/2)`, and roots of higher degree of
+    ///     negative or complex numbers (`(-8)^(1/3)`; `(2 + 11 I)^(1/3)`,
+    ///     which Mathematica gives as `2 + I`, needs Gaussian
+    ///     factorization). Taking out perfect-power factors
     ///     (`12^(1/2) == 2*3^(1/2)`) needs factorization and is left to the
     ///     evaluator;
-    ///   - a real base whose result is not real, such as `(-8.)^(1/3)`;
-    ///   - any **real exponent**, such as `2^0.5`: it needs `Exp` and `Log`,
-    ///     which come with the elementary functions of Phase 3.
+    ///   - an inexact base whose root of degree 3 or more is not real, such
+    ///     as `(-8.)^(1/3)`;
+    ///   - any **real or complex exponent**, such as `2^0.5` or `2^I`: they
+    ///     need `Exp` and `Log`, which come with the elementary functions of
+    ///     Phase 3. Only `0^z` (0 for `Re z > 0`, with exact numbers) and
+    ///     `1^z == 1` have values before that.
     ///
     /// There is no size limit on exact results; see [`Integer::pow`].
     ///
     /// # Errors
     ///
-    /// - [`NumError::Indeterminate`] for `0^0` of any type.
+    /// - [`NumError::Indeterminate`] for `0^0` of any type, and `0^z` with
+    ///   `Re z == 0` (`0^I`).
     /// - [`NumError::DivisionByZero`] for a negative power of 0, such as
-    ///   `0^-1` or `0.^(-1/2)`.
+    ///   `0^-1`, `0.^(-1/2)` or `0^(-1 + I)`.
     /// - [`NumError::Overflow`] if an exact result could not fit in memory at
     ///   all, such as `2^(2^70)`, or a big real result is beyond the range
     ///   of big reals; [`NumError::Underflow`] for the latter below it.
     pub fn pow(&self, exp: &Number) -> Result<Option<Number>, NumError> {
-        // Complex powers come next (Phase 2, step 2c).
-        let Some(exp_sign) = exp.signum().filter(|_| !self.is_complex()) else {
-            return Ok(None);
-        };
+        if self.is_complex() || exp.is_complex() {
+            return complex::pow(self, exp);
+        }
+        // The principal square root of a negative number is imaginary.
+        if self.is_negative()
+            && let Repr::Rational(e) = &exp.0
+            && e.denom().to_u64() == Some(2)
+        {
+            return complex::negative_half_pow(self, e);
+        }
+        let exp_sign = exp.signum().expect("real exponent");
         NumError::check_power(self.is_zero(), exp_sign.cmp(&0))?;
         match (&self.0, &exp.0) {
             (_, Repr::Real(_)) => Ok(None),

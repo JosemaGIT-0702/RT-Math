@@ -28,8 +28,8 @@ use crate::rational::Rational;
 /// integer denominator. Every integer, fraction and real is one.
 #[derive(Clone, Debug)]
 pub(crate) struct Exact {
-    m: Mid,
-    q: UBig,
+    pub(super) m: Mid,
+    pub(super) q: UBig,
 }
 
 impl Exact {
@@ -55,6 +55,40 @@ impl Exact {
             m: exact_mid(x),
             q: UBig::ONE,
         }
+    }
+
+    /// Is this 0?
+    pub(crate) fn is_zero(&self) -> bool {
+        mid_signum(&self.m) == 0
+    }
+
+    /// -1, 0 or 1, according to the sign.
+    pub(crate) fn signum(&self) -> i32 {
+        mid_signum(&self.m)
+    }
+
+    /// `|self| == |other|`?
+    pub(crate) fn abs_eq(&self, other: &Exact) -> bool {
+        // |m1| q2 == |m2| q1, compared by size first.
+        let (x, y) = (scale(&self.m, &other.q), scale(&other.m, &self.q));
+        lead(&x) == lead(&y)
+            && x.significand().unsigned_abs() == y.significand().unsigned_abs()
+            && x.exponent() == y.exponent()
+    }
+
+    /// The value as a fraction. Large for values far from 1, such as
+    /// `2^(2^40)`: only for exact paths whose cost was checked.
+    pub(crate) fn to_rational(&self) -> Rational {
+        let sig = Integer::from_ibig(self.m.significand().clone());
+        let q = Integer::from_ibig(IBig::from(self.q.clone()));
+        let e = self.m.exponent();
+        let two = Integer::from_ibig(IBig::ONE << e.unsigned_abs());
+        let (num, den) = if e >= 0 {
+            (&sig * &two, q)
+        } else {
+            (sig, &q * &two)
+        };
+        Rational::new(num, den).expect("q > 0")
     }
 
     /// `-self`.
@@ -309,7 +343,7 @@ fn sqrt_plus_tiny(x: &Mid, y: &Mid, q: &UBig, q2: &UBig, bits: u32) -> Result<Mi
 }
 
 /// `sqrt(x / q2)` for `x >= 0`, correctly rounded to `bits`.
-fn sqrt_rounded(x: &Mid, q2: &UBig, bits: u32) -> Result<Mid, NumError> {
+pub(super) fn sqrt_rounded(x: &Mid, q2: &UBig, bits: u32) -> Result<Mid, NumError> {
     if mid_signum(x) == 0 {
         return Ok(Mid::zero());
     }
@@ -338,7 +372,7 @@ fn sqrt_rounded(x: &Mid, q2: &UBig, bits: u32) -> Result<Mid, NumError> {
 // --- Helpers ---------------------------------------------------------------
 
 /// `x * y`, exactly.
-fn mul_mid(x: &Mid, y: &Mid) -> Result<Mid, NumError> {
+pub(super) fn mul_mid(x: &Mid, y: &Mid) -> Result<Mid, NumError> {
     if mid_signum(x) == 0 || mid_signum(y) == 0 {
         return Ok(Mid::zero());
     }

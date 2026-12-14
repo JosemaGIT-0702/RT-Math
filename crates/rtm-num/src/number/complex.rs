@@ -345,8 +345,7 @@ fn machine_div(a: f64, b: f64, c: f64, d: f64) -> Option<(f64, f64)> {
 pub(super) fn abs(z: &Number) -> Result<Option<Number>, NumError> {
     let (re, im) = parts(z);
     if let Repr::MachineComplex(m) = z.0 {
-        let h = m.re.hypot(m.im);
-        if valid(h) {
+        if let Some(h) = pow::machine_abs(m.re, m.im) {
             return Ok(Some(machine_real(h)));
         }
         // Overflow: compute exactly, round to 53 bits.
@@ -451,6 +450,10 @@ pub(super) fn debug(z: &Number, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let (re, im) = parts(z);
     write!(f, "Complex({re:?}, {im:?})")
 }
+
+mod pow;
+
+pub(super) use pow::{negative_half_pow, pow};
 
 #[cfg(test)]
 mod tests;
