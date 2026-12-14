@@ -61,9 +61,20 @@ enum Node {
 /// so this costs no memory.
 struct Symbol {
     id: SymbolId,
+    /// Whether the symbol is temporary: the table counts its nodes (RFC
+    /// 0001, "Symbols").
+    temporary: bool,
     /// Order key: the first 8 bytes of the short name.
     key: u64,
     hash: u64,
+}
+
+impl Drop for Symbol {
+    fn drop(&mut self) {
+        if self.temporary {
+            self.id.drop_node();
+        }
+    }
 }
 
 /// How many levels `==` and `cmp` descend by recursion before switching to
@@ -157,10 +168,21 @@ pub enum ExprKind<'a> {
 }
 
 impl Expr {
-    /// The symbol `id` as an expression.
+    /// The symbol `id` as an expression. A temporary symbol counts the
+    /// node, so that the evaluator can tell when nothing refers to it any
+    /// more ([`SymbolId::node_count`]).
+    ///
+    /// # Panics
+    ///
+    /// If `id` was released ([`SymbolId::release`]).
     pub fn symbol(id: SymbolId) -> Expr {
-        let (key, hash) = id.key_and_hash();
-        Expr(Arc::new(Node::Symbol(Symbol { id, key, hash })))
+        let (key, hash, temporary) = id.new_node();
+        Expr(Arc::new(Node::Symbol(Symbol {
+            id,
+            temporary,
+            key,
+            hash,
+        })))
     }
 
     /// A number as an expression.

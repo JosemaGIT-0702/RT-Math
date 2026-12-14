@@ -56,6 +56,17 @@ mod symbols {
         };
         b.bench_local(|| black_box(x).cmp_by_name(black_box(y)));
     }
+
+    /// Making and dropping a symbol node. A temporary symbol's node also
+    /// counts itself in the table, twice (RFC 0001, "Symbols").
+    #[divan::bench(args = ["ordinary", "temporary"])]
+    fn node(b: Bencher, kind: &str) {
+        let x = match kind {
+            "ordinary" => id("x"),
+            _ => SymbolId::intern_temporary("Bench`x$1").unwrap(),
+        };
+        b.bench_local(|| Expr::symbol(black_box(x)));
+    }
 }
 
 /// Building expressions, and the prototypes for RFC 0001's open questions.

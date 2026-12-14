@@ -125,7 +125,14 @@ struct Meta {
   counts the expression nodes of each temporary symbol (ordinary symbols
   are not counted); after each top-level evaluation, a temporary symbol
   that nothing but its own definitions refers to loses its definitions and
-  its id is reused.
+  its id is reused. *Implemented as (decided 2026-12-14):* a symbol node
+  knows whether its symbol is temporary, and counts itself in the table
+  when it is made and when it goes. `SymbolId::node_count` gives the count;
+  `SymbolId::release` frees a temporary symbol whose count is zero (its
+  name is forgotten, its id goes to the next temporary symbol, and making a
+  node of the released id panics); `SymbolId::generation`, the number of
+  times an id was released, tells per-session data kept under a reused id
+  apart. Deciding when to release is the evaluator's (RFC 0007, step 9).
 
 ### Canonical order
 

@@ -214,7 +214,7 @@ proptest! {
 }
 
 #[test]
-fn all_lists_every_symbol_in_creation_order() {
+fn all_lists_every_live_symbol_by_id() {
     let before: Vec<_> = SymbolId::all().collect();
     assert_eq!(before[..system::NAMES.len()], {
         let fixed: Vec<_> = (0..system::NAMES.len())
@@ -225,8 +225,16 @@ fn all_lists_every_symbol_in_creation_order() {
     let fresh = sym("AllTest`fresh");
     let after: Vec<_> = SymbolId::all().collect();
     assert!(after.contains(&fresh));
-    // Ids are dense: the list is 0, 1, 2, ...
-    assert!(after.iter().enumerate().all(|(i, id)| id.index() == i));
+    // By increasing id; only released ids (other tests release some) are
+    // missing.
+    assert!(after.is_sorted_by_key(|id| id.index()));
+    for (id, next) in after.iter().zip(&after[1..]) {
+        for gap in id.index() + 1..next.index() {
+            let missing = SymbolId::from_index(gap as u32);
+            // Released, or reused since by a test running alongside.
+            assert!(missing.is_temporary());
+        }
+    }
 }
 
 #[test]
@@ -251,4 +259,102 @@ fn reserved_names_exist_from_the_start() {
     }
     // Not implemented yet, but reserved.
     assert!(SymbolId::lookup("System`Integrate").is_some());
+}
+
+// --- Counting and releasing temporary symbols ---
+// Reusing released ids is tested in `tests/temporary.rs`, a process of its
+// own, since tests here run in parallel and could take each other's ids.
+
+use crate::Expr;
+
+fn temp(name: &str) -> SymbolId {
+    SymbolId::intern_temporary(name).unwrap()
+}
+
+#[test]
+fn temporary_symbols_count_their_nodes() {
+    let t = temp("CountTest`x$1");
+    assert_eq!(t.node_count(), Some(0));
+    assert_eq!(sym("CountTest`y").node_count(), None);
+
+    let a = Expr::symbol(t);
+    let b = Expr::symbol(t);
+    assert_eq!(t.node_count(), Some(2));
+    // A clone shares its node.
+    let c = a.clone();
+    assert_eq!(t.node_count(), Some(2));
+    // Nodes inside normal expressions and associations count too.
+    let f = Expr::normal(Expr::symbol(t), [Expr::symbol(t), a.clone()]);
+    let rule = Expr::normal(system::Rule, [Expr::symbol(t), Expr::from(1)]);
+    let assoc = Expr::association([rule]).unwrap();
+    assert_eq!(t.node_count(), Some(5));
+    drop((a, b, c));
+    // `f` still holds the node `a` was.
+    assert_eq!(t.node_count(), Some(4));
+    drop((f, assoc));
+    assert_eq!(t.node_count(), Some(0));
+}
+
+#[test]
+fn deep_expressions_uncount_their_nodes() {
+    let t = temp("CountTest`deep$1");
+    let mut e = Expr::symbol(t);
+    for _ in 0..100_000 {
+        e = Expr::normal(Expr::symbol(t), [e]);
+    }
+    assert_eq!(t.node_count(), Some(100_001));
+    drop(e);
+    assert_eq!(t.node_count(), Some(0));
+}
+
+#[test]
+fn only_unused_temporary_symbols_are_released() {
+    assert_eq!(
+        sym("ReleaseTest`x").release(),
+        Err(ReleaseError::NotTemporary)
+    );
+    let t = temp("ReleaseTest`x$1");
+    let node = Expr::symbol(t);
+    assert_eq!(t.release(), Err(ReleaseError::InUse(1)));
+    drop(node);
+    let generation = t.generation();
+    assert_eq!(t.release(), Ok(()));
+    assert_eq!(t.release(), Err(ReleaseError::Released));
+    assert_eq!(t.generation(), generation + 1);
+    assert_eq!(t.node_count(), None);
+    // The name is forgotten: interning it again makes an ordinary symbol.
+    assert_eq!(SymbolId::lookup("ReleaseTest`x$1"), None);
+    assert!(!SymbolId::all().any(|id| id == t));
+    let again = sym("ReleaseTest`x$1");
+    assert_ne!(again, t);
+    assert!(!again.is_temporary());
+    assert_eq!(
+        ReleaseError::InUse(2).to_string(),
+        "the symbol is still in 2 expression nodes"
+    );
+}
+
+#[test]
+#[should_panic(expected = "used after it was released")]
+fn a_released_id_builds_no_expression() {
+    let t = temp("ReleaseTest`gone$1");
+    t.release().unwrap();
+    Expr::symbol(t);
+}
+
+#[test]
+fn counts_hold_under_threads() {
+    let t = temp("CountTest`threads$1");
+    let keep = Expr::symbol(t);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..10_000 {
+                    let e = Expr::normal(Expr::symbol(t), [keep.clone(), Expr::symbol(t)]);
+                    drop(e);
+                }
+            });
+        }
+    });
+    assert_eq!(t.node_count(), Some(1));
 }

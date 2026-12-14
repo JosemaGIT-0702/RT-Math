@@ -87,7 +87,10 @@
 //! temporary (for `Module`). Ids depend on the order in which symbols were
 //! created, so nothing that is shown or stored uses them: symbols are
 //! compared, hashed and written to disk by name. Ordinary symbols are never
-//! freed.
+//! freed. The table counts the expression nodes of each temporary symbol
+//! ([`SymbolId::node_count`]), so that the evaluator can free one nothing
+//! refers to any more ([`SymbolId::release`]) and give its id to the next
+//! temporary symbol.
 //!
 //! # Expressions
 //!
@@ -160,7 +163,7 @@
 //!
 //! # Not yet
 //!
-//! - Collecting temporary symbols and reusing their ids: Phase 2, with
+//! - Deciding when to free a temporary symbol: the evaluator's, with
 //!   `Module`.
 //! - A random hash seed, once RT-Math reads untrusted input (public servers,
 //!   remote registries).
@@ -191,4 +194,4 @@ mod test_util;
 
 pub use attributes::{Attribute, Attributes};
 pub use expr::{Association, EvalStamp, Expr, ExprKind, NotARule};
-pub use symbol::{SymbolError, SymbolId, SymbolName};
+pub use symbol::{ReleaseError, SymbolError, SymbolId, SymbolName};
