@@ -193,6 +193,21 @@ mod read {
             .bench_local(|| parse(black_box(&src), &ctx).unwrap());
     }
 
+    /// The amplitude in `InputForm`, recording the span of every node
+    /// (`Parser::with_spans`), as for a file whose messages point into it.
+    #[divan::bench]
+    fn amplitude_input_form_spans(b: Bencher) {
+        let src = input_form_text();
+        let ctx = Contexts::default();
+        b.counter(BytesCount::of_str(&src)).bench_local(|| {
+            Parser::new(black_box(&src))
+                .with_spans()
+                .next_statement(&ctx)
+                .unwrap()
+                .unwrap()
+        });
+    }
+
     /// The amplitude in `FullForm`.
     #[divan::bench]
     fn amplitude_full_form(b: Bencher) {

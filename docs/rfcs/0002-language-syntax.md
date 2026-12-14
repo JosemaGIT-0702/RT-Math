@@ -307,8 +307,14 @@ generators. *Decided 2026-12-09:*
   no syntax tree in between, so large data files (amplitudes) cost no extra
   memory or pass. Source spans are kept for errors, warnings and each
   top-level statement. Spans for single nodes, which the evaluator's
-  messages will need (deviation 4), come in Phase 2 as a side table keyed by
-  node, filled only when asked for.
+  messages need (deviation 4), are a side table keyed by node, filled only
+  when asked for (`Parser::with_spans`) *(implemented 2026-12-14)*. Only
+  nodes the text writes get one: atoms, calls, brackets, each operator
+  expression as a whole, and a sign written in front (`-x`); nodes the
+  parser adds do not (the head `Plus` of `a + b`, the `Times[-1, b]` of
+  `a - b`, `Blank[]`, the `Null` of an empty argument). Parentheses only
+  group: in `(a + b) c` the sum's span is `a + b`. A parser that records
+  no spans is compiled without that code, so it pays nothing for them.
 - **Symbols are resolved while parsing**, as in Mathematica: a short name is
   the first existing symbol on `$ContextPath`, otherwise a new symbol in
   `$Context`; ``a`b`` is a full name and `` `b`` is relative to `$Context`.
@@ -605,3 +611,6 @@ Amended on 2026-12-14 (associations): `<|…|>` reads as `Association[…]`;
 `FullForm` and `InputForm` write associations as Mathematica does, and
 `TeXForm` as `\langle|…|\rangle`. Unimplemented ``System` `` names now
 print upright, as reserved names (RFC 0007).
+
+Amended on 2026-12-14 (per-node spans): the side table of spans for
+single nodes, which nodes get one, and parentheses left out of them.

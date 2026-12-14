@@ -20,6 +20,7 @@
 //! |---|---|
 //! | [`Parser`] | reads statements one at a time, each as a [`Parsed`]: the expression, its [`Span`] and its [`Warning`]s |
 //! | [`parse`] | reads text that holds exactly one statement |
+//! | [`Spans`] | where each node of a statement was written, when the [`Parser`] is made [`with_spans`](Parser::with_spans) |
 //! | [`Contexts`] | `$Context` and `$ContextPath`: which symbol a name such as `x` stands for |
 //! | [`ParseError`] | the first error, with its [`ErrorKind`] and span, and whether more input could complete the text |
 //! | [`Warning`], [`WarningKind`] | text that reads, but probably not as meant |
@@ -210,8 +211,6 @@
 //! - A warning for `Sin (x)`, which reads as `Sin*x`: with the evaluator's
 //!   typo warnings (deviation 5), since whether a symbol is a function is
 //!   the evaluator's to know.
-//! - Spans for each node of an expression, which the evaluator's messages
-//!   will need: Phase 2, as a side table filled only when asked for.
 //! - Data-only reading and the conversions for Wolfram data (`C[n]`,
 //!   `ComplexInfinity`, …): with `Get` and `Import`.
 //!
@@ -222,7 +221,9 @@
 //! `InputForm` (0.99 MB) and in 66 ms from `FullForm` (2.2 MB), and is
 //! written in 26 ms and 11 ms; Mathematica 15 on the same text takes 68,
 //! 127, 42 and 190 ms. Numeric data reads at 70 MB/s. Building the same
-//! sum from the `Expr` API takes 6 ms.
+//! sum from the `Expr` API takes 6 ms. Recording the span of every node
+//! makes reading `InputForm` take 62 ms; a parser that does not record
+//! them is compiled without that code.
 
 #![warn(missing_docs)]
 
@@ -240,5 +241,5 @@ pub use context::{Contexts, InvalidContext};
 pub use error::{ErrorKind, ParseError, Unclosed};
 pub use parser::{MAX_DEPTH, Parsed, Parser, parse};
 pub use print::{FullForm, InputForm, TeXForm, full_form, input_form, tex_form};
-pub use span::Span;
+pub use span::{Span, Spans};
 pub use warning::{Warning, WarningKind};

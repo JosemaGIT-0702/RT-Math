@@ -350,6 +350,15 @@ impl Expr {
     pub fn ptr_eq(a: &Expr, b: &Expr) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
     }
+
+    /// The address of the node, for tables keyed by node rather than by
+    /// value, such as the parser's source spans: two expressions have the
+    /// same address exactly when [`ptr_eq`](Self::ptr_eq) holds. An address
+    /// names the node only while a clone of it is alive; after that it may
+    /// be given to another node, so such a table keeps a clone.
+    pub fn as_ptr(&self) -> *const () {
+        Arc::as_ptr(&self.0).cast()
+    }
 }
 
 impl Normal {

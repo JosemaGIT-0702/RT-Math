@@ -1514,4 +1514,44 @@ proptest! {
             ff(&e)
         );
     }
+
+    /// Every span of a parsed statement covers the text of its node: read
+    /// alone, it gives the same expression, and it lies inside the span of
+    /// each enclosing node.
+    #[test]
+    fn spans_cover_their_nodes(e in tree()) {
+        let ctx = Contexts::default();
+        let printed = text(&e);
+        let statement = crate::Parser::new(&printed)
+            .with_spans()
+            .next_statement(&ctx)
+            .expect("a statement")
+            .map_err(|err| TestCaseError::fail(format!("{printed}: {err}")))?;
+        let spans = &statement.spans;
+        // Walk the tree with the span of the nearest enclosing node.
+        let mut stack = vec![(statement.expr.clone(), statement.span)];
+        let mut in_tree = std::collections::HashSet::new();
+        while let Some((node, outer)) = stack.pop() {
+            in_tree.insert(node.as_ptr());
+            let mut around = outer;
+            if let Some(span) = spans.get(&node) {
+                prop_assert!(
+                    outer.start <= span.start && span.end <= outer.end,
+                    "{:?} outside {:?} in {}", span, outer, printed
+                );
+                let alone = &printed[span.start..span.end];
+                let back = parse(alone, &ctx)
+                    .map_err(|err| TestCaseError::fail(format!("{alone:?} in {printed}: {err}")))?;
+                prop_assert_eq!(ff(&back), ff(&node), "{:?} in {}", alone, printed);
+                around = span;
+            }
+            for part in node.head().into_iter().chain(node.args()) {
+                stack.push((part.clone(), around));
+            }
+        }
+        // Every node with a span is in the tree.
+        for (node, _) in spans.iter() {
+            prop_assert!(in_tree.contains(&node.as_ptr()), "{} in {}", ff(node), printed);
+        }
+    }
 }

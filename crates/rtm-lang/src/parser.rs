@@ -74,7 +74,7 @@ use crate::context::Contexts;
 use crate::error::{ErrorKind, ParseError, Unclosed};
 use crate::lexer::{BlankKind, Lexer, Op, OutArg, SlotArg, Token, TokenKind};
 use crate::ops::{self, Form, OpInfo};
-use crate::span::Span;
+use crate::span::{Span, Spans};
 use crate::warning::{Warning, WarningKind};
 
 #[cfg(test)]
@@ -105,6 +105,9 @@ pub struct Parsed {
     /// What it says that it probably does not mean, in the order found.
     /// Almost always empty.
     pub warnings: Vec<Warning>,
+    /// Where each node was written, if the parser was made
+    /// [`with_spans`](Parser::with_spans); otherwise empty.
+    pub spans: Spans,
 }
 
 /// Reads statements one at a time.
@@ -125,47 +128,31 @@ pub struct Parsed {
 /// assert!(parser.next_statement(&ctx).is_none());
 /// ```
 #[derive(Debug)]
-pub struct Parser<'s> {
-    lexer: Lexer<'s>,
-    src_len: usize,
-    peeked: Option<Token<'s>>,
-    /// The token after `peeked`, when `;;` needed to look that far.
-    peeked2: Option<Token<'s>>,
-    /// Start and end of the last token taken.
-    last: Span,
-    /// The brackets open around the current position, innermost last.
-    open: Vec<(Unclosed, Span)>,
-    /// How many operands are being read inside each other.
-    depth: usize,
-    /// Reading the `p` of `sym:p`, where a `:` ends `p` (see
-    /// [`Parser::pattern`]).
-    in_pattern: bool,
-    /// The warnings of the statement being read.
-    warnings: Vec<Warning>,
-    /// The symbols the names in the statement being read stand for. A
-    /// statement is read with one [`Contexts`], so a name means the same
-    /// symbol throughout it; looking it up here is several times cheaper
-    /// than resolving it again (see `benches/parse.rs`).
-    names: HashMap<Cow<'s, str>, SymbolId>,
-    /// Set after the end of the input or an error.
-    done: bool,
+pub struct Parser<'s>(Mode<'s>);
+
+/// A parser compiled twice, so that one that records no spans spends no
+/// time on them: the choice is made once per statement, not at each node.
+#[derive(Debug)]
+enum Mode<'s> {
+    Plain(Reader<'s, false>),
+    Spans(Reader<'s, true>),
 }
 
 impl<'s> Parser<'s> {
     /// A parser at the start of `src`.
     pub fn new(src: &'s str) -> Parser<'s> {
-        Parser {
-            lexer: Lexer::new(src),
-            src_len: src.len(),
-            peeked: None,
-            peeked2: None,
-            last: Span::new(0, 0),
-            open: Vec::new(),
-            depth: 0,
-            in_pattern: false,
-            warnings: Vec::new(),
-            names: HashMap::new(),
-            done: false,
+        Parser(Mode::Plain(Reader::new(src)))
+    }
+
+    /// The same parser, recording where each node of a statement was
+    /// written ([`Parsed::spans`]). Reading takes about half as long again
+    /// (see `benches/parse.rs`), so a tool asks for spans only when it
+    /// shows them, as the evaluator's messages do; one that does not ask
+    /// pays nothing for them.
+    pub fn with_spans(self) -> Parser<'s> {
+        match self.0 {
+            Mode::Plain(reader) => Parser(Mode::Spans(reader.with_spans())),
+            spans @ Mode::Spans(_) => Parser(spans),
         }
     }
 
@@ -174,14 +161,10 @@ impl<'s> Parser<'s> {
     /// After an error there is no way to tell where the next statement
     /// starts, so the parser stops: every later call returns `None`.
     pub fn next_statement(&mut self, ctx: &Contexts) -> Option<Result<Parsed, ParseError>> {
-        if self.done {
-            return None;
+        match &mut self.0 {
+            Mode::Plain(reader) => reader.next_statement(ctx),
+            Mode::Spans(reader) => reader.next_statement(ctx),
         }
-        let result = self.statement(ctx).transpose();
-        if !matches!(result, Some(Ok(_))) {
-            self.done = true;
-        }
-        result
     }
 
     /// Whether no statement is left: only white space and comments remain,
@@ -203,6 +186,104 @@ impl<'s> Parser<'s> {
     /// assert!(parser.at_end());
     /// ```
     pub fn at_end(&mut self) -> bool {
+        match &mut self.0 {
+            Mode::Plain(reader) => reader.at_end(),
+            Mode::Spans(reader) => reader.at_end(),
+        }
+    }
+}
+
+/// The parser, recording spans if `SPANS`.
+#[derive(Debug)]
+struct Reader<'s, const SPANS: bool> {
+    lexer: Lexer<'s>,
+    src_len: usize,
+    peeked: Option<Token<'s>>,
+    /// The token after `peeked`, when `;;` needed to look that far.
+    peeked2: Option<Token<'s>>,
+    /// Start and end of the last token taken.
+    last: Span,
+    /// The brackets open around the current position, innermost last.
+    open: Vec<(Unclosed, Span)>,
+    /// How many operands are being read inside each other.
+    depth: usize,
+    /// Reading the `p` of `sym:p`, where a `:` ends `p` (see
+    /// [`Reader::pattern`]).
+    in_pattern: bool,
+    /// The warnings of the statement being read.
+    warnings: Vec<Warning>,
+    /// The symbols the names in the statement being read stand for. A
+    /// statement is read with one [`Contexts`], so a name means the same
+    /// symbol throughout it; looking it up here is several times cheaper
+    /// than resolving it again (see `benches/parse.rs`).
+    names: HashMap<Cow<'s, str>, SymbolId>,
+    /// The spans of the statement being read, if `SPANS`.
+    spans: Spans,
+    /// If `SPANS`: where each operand being read starts,
+    /// innermost last. Kept here rather than in the recursion's frames,
+    /// whose size decides how deep input can nest.
+    starts: Vec<usize>,
+    /// If `SPANS`: the span of each term with a pending sign,
+    /// by the address of its operand's node. The span may end after the
+    /// operand's, as in `-(x)`. Kept here rather than in [`Term`], whose
+    /// size counts for the same reason.
+    signed: Vec<(usize, Span)>,
+    /// Set after the end of the input or an error.
+    done: bool,
+}
+
+impl<'s, const SPANS: bool> Reader<'s, SPANS> {
+    fn new(src: &'s str) -> Reader<'s, SPANS> {
+        Reader {
+            lexer: Lexer::new(src),
+            src_len: src.len(),
+            peeked: None,
+            peeked2: None,
+            last: Span::new(0, 0),
+            open: Vec::new(),
+            depth: 0,
+            in_pattern: false,
+            warnings: Vec::new(),
+            names: HashMap::new(),
+            spans: Spans::default(),
+            starts: Vec::new(),
+            signed: Vec::new(),
+            done: false,
+        }
+    }
+
+    /// The same reader, recording spans.
+    fn with_spans(self) -> Reader<'s, true> {
+        Reader {
+            lexer: self.lexer,
+            src_len: self.src_len,
+            peeked: self.peeked,
+            peeked2: self.peeked2,
+            last: self.last,
+            open: self.open,
+            depth: self.depth,
+            in_pattern: self.in_pattern,
+            warnings: self.warnings,
+            names: self.names,
+            spans: Spans::default(),
+            starts: Vec::new(),
+            signed: Vec::new(),
+            done: self.done,
+        }
+    }
+
+    fn next_statement(&mut self, ctx: &Contexts) -> Option<Result<Parsed, ParseError>> {
+        if self.done {
+            return None;
+        }
+        let result = self.statement(ctx).transpose();
+        if !matches!(result, Some(Ok(_))) {
+            self.done = true;
+        }
+        result
+    }
+
+    fn at_end(&mut self) -> bool {
         self.done || matches!(self.peek(), Ok(token) if token.kind == TokenKind::Eof)
     }
 
@@ -213,6 +294,8 @@ impl<'s> Parser<'s> {
         }
         let start = first.span.start;
         self.names.clear();
+        self.starts.clear();
+        self.signed.clear();
         let expr = self.expr(ctx)?;
         let next = self.peek()?;
         if next.kind != TokenKind::Eof && !next.newline_before {
@@ -222,7 +305,48 @@ impl<'s> Parser<'s> {
             expr,
             span: Span::new(start, self.last.end),
             warnings: std::mem::take(&mut self.warnings),
+            spans: std::mem::take(&mut self.spans),
         }))
+    }
+
+    // --- Spans ----------------------------------------------------------------
+
+    /// Where the operand whose prefix was just read starts, or [`NO_SPAN`]
+    /// when spans are not recorded.
+    #[inline(always)]
+    fn operand_start(&mut self) -> usize {
+        if !SPANS {
+            return NO_SPAN;
+        }
+        self.starts.pop().unwrap_or(NO_SPAN)
+    }
+
+    /// Records the span of `term`, an operand from `start` to the last token
+    /// taken. A term with a pending sign is not a node yet: its span is kept
+    /// for [`Term::settle`].
+    #[inline(always)]
+    fn note(&mut self, term: &Term, start: usize) {
+        if start != NO_SPAN {
+            self.note_span(term, Span::new(start, self.last.end));
+        }
+    }
+
+    #[inline(never)]
+    fn note_span(&mut self, term: &Term, span: Span) {
+        if term.sign == Sign::None {
+            self.record(&term.expr, span);
+        } else {
+            self.signed.push((term.expr.as_ptr() as usize, span));
+        }
+    }
+
+    /// Gives `node` the span `span` if spans are recorded and it has none
+    /// yet (see [`Spans::record`]).
+    #[inline(never)]
+    fn record(&mut self, node: &Expr, span: Span) {
+        if SPANS {
+            self.spans.record(node, span);
+        }
     }
 
     // --- Tokens -------------------------------------------------------------
@@ -309,7 +433,7 @@ impl<'s> Parser<'s> {
 
     /// A whole expression, as inside brackets.
     fn expr(&mut self, ctx: &Contexts) -> Result<Expr, ParseError> {
-        Ok(self.operand(ctx, 0)?.into_expr())
+        Ok(self.operand(ctx, 0)?.settle(self))
     }
 
     /// An expression made of operators that bind more tightly than `min`.
@@ -317,13 +441,22 @@ impl<'s> Parser<'s> {
     fn operand(&mut self, ctx: &Contexts, min: u16) -> Result<Term, ParseError> {
         self.descend()?;
         let first = self.prefix(ctx)?;
-        let term = self.infixes(ctx, first, min)?;
+        let start = self.operand_start();
+        self.note(&first, start);
+        let term = self.infixes(ctx, first, min, start)?;
         self.depth -= 1;
         Ok(term)
     }
 
-    /// Applies the operators after `left` that bind more tightly than `min`.
-    fn infixes(&mut self, ctx: &Contexts, mut left: Term, min: u16) -> Result<Term, ParseError> {
+    /// Applies the operators after `left`, which starts at `start` (or has
+    /// no span: [`NO_SPAN`]), that bind more tightly than `min`.
+    fn infixes(
+        &mut self,
+        ctx: &Contexts,
+        mut left: Term,
+        min: u16,
+        start: usize,
+    ) -> Result<Term, ParseError> {
         while let Some(next) = self.next_infix(min)? {
             left = match next {
                 Infix::Call(open) => self.call(ctx, left, open)?,
@@ -331,6 +464,7 @@ impl<'s> Parser<'s> {
                 Infix::Product => self.product(ctx, left)?,
                 Infix::Op(info) => self.operator(ctx, info, left)?,
             };
+            self.note(&left, start);
         }
         Ok(left)
     }
@@ -350,11 +484,11 @@ impl<'s> Parser<'s> {
                 let args = self.args(ctx, Op::RAssoc, Unclosed::Association, open)?;
                 Term::new(normal(Expr::symbol(system::Association), args))
             }
-            Prefix::Sign(sign) => self.operand(ctx, ops::SIGN)?.signed(sign),
+            Prefix::Sign(sign) => self.operand(ctx, ops::SIGN)?.signed(self, sign),
             Prefix::Not(times) => self.not(ctx, times)?,
             Prefix::Pattern(name) => self.pattern(ctx, name)?,
             Prefix::Pre(head) => {
-                let operand = self.operand(ctx, ops::INCREMENT - 1)?.into_expr();
+                let operand = self.operand(ctx, ops::INCREMENT - 1)?.settle(self);
                 Term::new(normal(Expr::symbol(head), vec![operand]))
             }
             Prefix::Span => Term::new(self.span(ctx, Expr::from(1))?),
@@ -372,7 +506,7 @@ impl<'s> Parser<'s> {
     /// (`x:a + y:b` is `Optional[Pattern[x, Plus[a, y]], b]`).
     fn pattern(&mut self, ctx: &Contexts, name: Expr) -> Result<Term, ParseError> {
         let outer = std::mem::replace(&mut self.in_pattern, true);
-        let pattern = self.operand(ctx, ops::PATTERN)?.into_expr();
+        let pattern = self.operand(ctx, ops::PATTERN)?.settle(self);
         self.in_pattern = outer;
         let pattern = normal(Expr::symbol(system::Pattern), vec![name, pattern]);
         if self.take_colon()? {
@@ -385,7 +519,7 @@ impl<'s> Parser<'s> {
     fn optional(&mut self, ctx: &Contexts, pattern: Expr) -> Result<Term, ParseError> {
         // Never inside the `p` of a `sym:p`, where `:` starts nothing.
         debug_assert!(!self.in_pattern);
-        let default = self.operand(ctx, ops::OPTIONAL)?.into_expr();
+        let default = self.operand(ctx, ops::OPTIONAL)?.settle(self);
         Ok(Term::new(normal(
             Expr::symbol(system::Optional),
             vec![pattern, default],
@@ -406,7 +540,7 @@ impl<'s> Parser<'s> {
     /// `!x`, or `!!x` when `times` is 2.
     fn not(&mut self, ctx: &Contexts, times: u8) -> Result<Term, ParseError> {
         let info = ops::prefix(Op::Bang).expect("in the table");
-        let mut expr = self.operand(ctx, info.power)?.into_expr();
+        let mut expr = self.operand(ctx, info.power)?.settle(self);
         for _ in 0..times {
             expr = normal(Expr::symbol(info.head), vec![expr]);
         }
@@ -416,7 +550,7 @@ impl<'s> Parser<'s> {
     /// `left[args]`, after the `[` at `open`.
     fn call(&mut self, ctx: &Contexts, left: Term, open: Span) -> Result<Term, ParseError> {
         let args = self.args(ctx, Op::RBracket, Unclosed::Bracket, open)?;
-        Ok(Term::new(normal(left.into_expr(), args)))
+        Ok(Term::new(normal(left.settle(self), args)))
     }
 
     /// Applies the operator `info`, or a run of it, to `left`. The
@@ -430,13 +564,14 @@ impl<'s> Parser<'s> {
             (_, Op::Tilde) => self.infix_call(ctx, info, left)?,
             (_, Op::SemiSemi) => {
                 self.skip()?;
-                self.span(ctx, left.into_expr())?
+                let first = left.settle(self);
+                self.span(ctx, first)?
             }
             (_, Op::GreaterGreater | Op::GreaterGreaterGreater) => self.put(info, left)?,
             (_, Op::Semi) => self.compound(ctx, info, left)?,
             (Form::Postfix, _) => {
                 self.skip()?;
-                normal(Expr::symbol(info.head), vec![left.into_expr()])
+                normal(Expr::symbol(info.head), vec![left.settle(self)])
             }
             (Form::Right, _) => self.right(ctx, info, left)?,
             (Form::Left, Op::Slash) => self.quotient(ctx, info, left)?,
@@ -452,11 +587,11 @@ impl<'s> Parser<'s> {
     /// `a @ b`.
     fn right(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
         self.skip()?;
-        let right = self.operand(ctx, info.power - 1)?.into_expr();
+        let right = self.operand(ctx, info.power - 1)?.settle(self);
         Ok(if info.op == Op::At {
-            normal(left.into_expr(), vec![right])
+            normal(left.settle(self), vec![right])
         } else {
-            normal(Expr::symbol(info.head), vec![left.into_expr(), right])
+            normal(Expr::symbol(info.head), vec![left.settle(self), right])
         })
     }
 
@@ -464,11 +599,11 @@ impl<'s> Parser<'s> {
     /// `a // b`.
     fn left(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
         self.skip()?;
-        let right = self.operand(ctx, info.power)?.into_expr();
+        let right = self.operand(ctx, info.power)?.settle(self);
         Ok(if info.op == Op::SlashSlash {
-            normal(right, vec![left.into_expr()])
+            normal(right, vec![left.settle(self)])
         } else {
-            normal(Expr::symbol(info.head), vec![left.into_expr(), right])
+            normal(Expr::symbol(info.head), vec![left.settle(self), right])
         })
     }
 
@@ -476,23 +611,23 @@ impl<'s> Parser<'s> {
     /// expression. As in Mathematica, `p?f?g` is an error.
     fn test(&mut self, ctx: &Contexts, left: Term) -> Result<Expr, ParseError> {
         self.skip()?;
-        let test = self.operand(ctx, ops::CALL)?.into_expr();
+        let test = self.operand(ctx, ops::CALL)?.settle(self);
         if self.next_op()? == Some(Op::Question) {
             return Err(self.unexpected_next("an operator other than a second `?`"));
         }
         let head = Expr::symbol(system::PatternTest);
-        Ok(normal(head, vec![left.into_expr(), test]))
+        Ok(normal(head, vec![left.settle(self), test]))
     }
 
     /// `f /: lhs = rhs` after `f`: `TagSet[f, lhs, rhs]`, and likewise
     /// `TagSetDelayed` for `:=` and `TagUnset[f, lhs]` for `=.`.
     fn tag(&mut self, ctx: &Contexts, left: Term) -> Result<Expr, ParseError> {
         self.skip()?;
-        let lhs = self.operand(ctx, ops::SET)?.into_expr();
+        let lhs = self.operand(ctx, ops::SET)?.settle(self);
         let (head, has_rhs) = self.tag_assignment()?;
-        let mut args = vec![left.into_expr(), lhs];
+        let mut args = vec![left.settle(self), lhs];
         if has_rhs {
-            args.push(self.operand(ctx, ops::SET - 1)?.into_expr());
+            args.push(self.operand(ctx, ops::SET - 1)?.settle(self));
         }
         Ok(normal(Expr::symbol(head), args))
     }
@@ -502,7 +637,7 @@ impl<'s> Parser<'s> {
     fn part(&mut self, ctx: &Contexts, left: Term, open: Span) -> Result<Term, ParseError> {
         self.open.push((Unclosed::Part, open));
         let outer = std::mem::replace(&mut self.in_pattern, false);
-        let mut args = vec![left.into_expr()];
+        let mut args = vec![left.settle(self)];
         if self.take_op(Op::RBracket)?.is_none() {
             loop {
                 args.push(self.expr(ctx)?);
@@ -538,12 +673,12 @@ impl<'s> Parser<'s> {
     fn span_parts(&mut self, ctx: &Contexts, first: Expr) -> Result<Expr, ParseError> {
         let mut parts = vec![first];
         parts.push(if self.starts_span_part()? {
-            self.operand(ctx, ops::SPAN)?.into_expr()
+            self.operand(ctx, ops::SPAN)?.settle(self)
         } else {
             Expr::symbol(system::All)
         });
         if self.take_third_span_part()? {
-            parts.push(self.operand(ctx, ops::SPAN)?.into_expr());
+            parts.push(self.operand(ctx, ops::SPAN)?.settle(self));
         }
         Ok(normal(Expr::symbol(system::Span), parts))
     }
@@ -551,10 +686,10 @@ impl<'s> Parser<'s> {
     /// `a; b; c`: `CompoundExpression[a, b, c]`, with `Null` for a part
     /// left out (`a;` is `CompoundExpression[a, Null]`).
     fn compound(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
-        let mut args = vec![left.into_expr()];
+        let mut args = vec![left.settle(self)];
         while self.take_same_run(info)? {
             args.push(if self.starts_next_expression()? {
-                self.operand(ctx, info.power)?.into_expr()
+                self.operand(ctx, info.power)?.settle(self)
             } else {
                 Expr::symbol(system::Null)
             });
@@ -564,7 +699,7 @@ impl<'s> Parser<'s> {
 
     /// `f::tag::lang`: `MessageName[f, "tag", "lang"]`.
     fn message_name(&mut self, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
-        let mut args = vec![left.into_expr()];
+        let mut args = vec![left.settle(self)];
         while self.take_same_run(info)? {
             args.push(self.message_tag()?);
         }
@@ -579,7 +714,7 @@ impl<'s> Parser<'s> {
             order += 1;
         }
         let head = normal(Expr::symbol(system::Derivative), vec![Expr::from(order)]);
-        Ok(normal(head, vec![left.into_expr()]))
+        Ok(normal(head, vec![left.settle(self)]))
     }
 
     /// `a ~f~ b`: `f[a, b]`.
@@ -590,10 +725,10 @@ impl<'s> Parser<'s> {
         left: Term,
     ) -> Result<Expr, ParseError> {
         self.skip()?;
-        let f = self.operand(ctx, info.power)?.into_expr();
+        let f = self.operand(ctx, info.power)?.settle(self);
         self.close(Op::Tilde, "`~`")?;
-        let right = self.operand(ctx, info.power)?.into_expr();
-        Ok(normal(f, vec![left.into_expr(), right]))
+        let right = self.operand(ctx, info.power)?.settle(self);
+        Ok(normal(f, vec![left.settle(self), right]))
     }
 
     /// `x >> file` and `x >>> file`: `Put[x, "file"]`, `PutAppend[x,
@@ -609,7 +744,7 @@ impl<'s> Parser<'s> {
         }
         Ok(normal(
             Expr::symbol(info.head),
-            vec![left.into_expr(), file],
+            vec![left.settle(self), file],
         ))
     }
 
@@ -632,16 +767,16 @@ impl<'s> Parser<'s> {
                 }
             }
         }
-        args[0] = self.operand(ctx, ops::PARTIAL_D)?.into_expr();
+        args[0] = self.operand(ctx, ops::PARTIAL_D)?.settle(self);
         Ok(Term::new(normal(Expr::symbol(system::D), args)))
     }
 
     /// `a / b`: `Times[a, Power[b, -1]]`.
     fn quotient(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
         self.skip()?;
-        let right = self.operand(ctx, info.power)?.into_expr();
+        let right = self.operand(ctx, info.power)?.settle(self);
         let mut args = Vec::with_capacity(3);
-        left.push_factor(&mut args);
+        left.push_factor(self, &mut args);
         args.push(normal(
             Expr::symbol(system::Power),
             vec![right, Expr::from(-1)],
@@ -651,9 +786,9 @@ impl<'s> Parser<'s> {
 
     /// `a . b . c` and other `Flat` operators.
     fn run(&mut self, ctx: &Contexts, info: &OpInfo, left: Term) -> Result<Expr, ParseError> {
-        let mut args = vec![left.into_expr()];
+        let mut args = vec![left.settle(self)];
         while self.take_same_run(info)? {
-            args.push(self.operand(ctx, info.power)?.into_expr());
+            args.push(self.operand(ctx, info.power)?.settle(self));
         }
         Ok(normal(Expr::symbol(info.head), args))
     }
@@ -661,37 +796,39 @@ impl<'s> Parser<'s> {
     /// `a b c` or `a * b * c`, starting with `left`.
     fn product(&mut self, ctx: &Contexts, left: Term) -> Result<Term, ParseError> {
         let mut args = Vec::with_capacity(2);
-        left.push_factor(&mut args);
+        left.push_factor(self, &mut args);
         while self.take_factor()? {
-            args.push(self.operand(ctx, ops::TIMES)?.into_expr());
+            args.push(self.operand(ctx, ops::TIMES)?.settle(self));
         }
         Ok(Term::new(normal(Expr::symbol(system::Times), args)))
     }
 
     /// `a + b - c`, starting with `left`.
     fn sum(&mut self, ctx: &Contexts, left: Term) -> Result<Expr, ParseError> {
-        let mut args = vec![left.into_term_of_sum()];
+        let mut args = vec![left.term_of_sum(self)];
         while let Some(op) = self.take_sum_op()? {
             let term = if op == Op::Plus {
                 self.operand(ctx, ops::PLUS)?
             } else {
                 // `a - x ...` reads as `a + (-x ...)`: the sign goes to the
                 // first factor, as for a prefix minus (deviation 12).
-                let first = self.operand(ctx, ops::SIGN)?.signed(Sign::Minus);
-                self.infixes(ctx, first, ops::PLUS)?
+                // The minus is the sum's, so `Times[-1, x ...]` is not
+                // written and has no span.
+                let first = self.operand(ctx, ops::SIGN)?.signed(self, Sign::Minus);
+                self.infixes(ctx, first, ops::PLUS, NO_SPAN)?
             };
-            args.push(term.into_term_of_sum());
+            args.push(term.term_of_sum(self));
         }
         Ok(normal(Expr::symbol(system::Plus), args))
     }
 
     /// `a < b <= c`, starting with `left`.
     fn chain(&mut self, ctx: &Contexts, left: Term) -> Result<Expr, ParseError> {
-        let mut operands = vec![left.into_expr()];
+        let mut operands = vec![left.settle(self)];
         let mut heads: Vec<SymbolId> = Vec::new();
         while let Some(head) = self.take_comparison()? {
             heads.push(head);
-            operands.push(self.operand(ctx, ops::COMPARE)?.into_expr());
+            operands.push(self.operand(ctx, ops::COMPARE)?.settle(self));
         }
         Ok(comparison(heads, operands))
     }
@@ -774,12 +911,19 @@ impl<'s> Parser<'s> {
     #[inline(never)]
     fn prefix_token(&mut self, ctx: &Contexts) -> Result<Prefix, ParseError> {
         let token = self.bump()?;
+        if SPANS {
+            self.starts.push(token.span.start);
+        }
         let TokenKind::Op(op) = token.kind else {
             // `sym:` and `blank:` (not `blank.:`) start a pattern or an
             // optional pattern.
             let named = matches!(token.kind, TokenKind::Symbol(_));
             let blank = matches!(&token.kind, TokenKind::Blank(b) if !b.optional);
+            let span = token.span;
             let atom = self.atom(ctx, token)?;
+            if SPANS {
+                self.record(&atom, span);
+            }
             if (named || blank) && self.take_colon()? {
                 return Ok(if named {
                     Prefix::Pattern(atom)
@@ -1207,12 +1351,66 @@ impl Term {
     /// `sign` in front of this operand. The operand's own pending sign
     /// is applied first: `- -2` is `Times[-1, -2]`, as in Mathematica.
     #[inline(never)]
-    fn signed(self, sign: Sign) -> Term {
+    fn signed<const SPANS: bool>(self, parser: &mut Reader<'_, SPANS>, sign: Sign) -> Term {
         let literal = self.literal && self.sign == Sign::None;
         Term {
-            expr: self.into_expr(),
+            expr: self.settle(parser),
             sign,
             literal,
+        }
+    }
+
+    /// The expression, with the sign applied. A term with a sign written in
+    /// front gets its span, kept in [`Reader::signed`].
+    #[inline]
+    fn settle<const SPANS: bool>(self, parser: &mut Reader<'_, SPANS>) -> Expr {
+        if self.sign == Sign::None {
+            self.expr
+        } else if SPANS {
+            self.settle_signed(parser)
+        } else {
+            self.into_expr()
+        }
+    }
+
+    #[inline(never)]
+    fn settle_signed<const SPANS: bool>(self, parser: &mut Reader<'_, SPANS>) -> Expr {
+        let spans = &mut parser.spans;
+        let operand = self.expr.clone();
+        let address = operand.as_ptr() as usize;
+        let span = (parser.signed.iter())
+            .rposition(|&(a, _)| a == address)
+            .map(|i| parser.signed.swap_remove(i).1);
+        let negated = self.sign == Sign::Minus && self.literal;
+        let expr = self.into_expr();
+        if negated {
+            spans.forget(&operand);
+        }
+        if let Some(span) = span {
+            spans.record(&expr, span);
+        }
+        expr
+    }
+
+    /// The expression as a term of a sum, where a `+` in front is dropped.
+    #[inline(never)]
+    fn term_of_sum<const SPANS: bool>(self, parser: &mut Reader<'_, SPANS>) -> Expr {
+        if self.sign == Sign::Plus {
+            self.expr
+        } else {
+            self.settle(parser)
+        }
+    }
+
+    /// Pushes the expression as the first factor of a product, where a
+    /// `-` in front becomes the factor `-1`, or negates a number.
+    #[inline(never)]
+    fn push_factor<const SPANS: bool>(self, parser: &mut Reader<'_, SPANS>, args: &mut Vec<Expr>) {
+        if self.sign == Sign::Minus && !self.literal {
+            args.push(Expr::from(-1));
+            args.push(self.expr);
+        } else {
+            args.push(self.settle(parser));
         }
     }
 
@@ -1226,29 +1424,10 @@ impl Term {
             Sign::Plus => normal(Expr::symbol(system::Plus), vec![self.expr]),
         }
     }
-
-    /// The expression as a term of a sum, where a `+` in front is dropped.
-    #[inline(never)]
-    fn into_term_of_sum(self) -> Expr {
-        if self.sign == Sign::Plus {
-            self.expr
-        } else {
-            self.into_expr()
-        }
-    }
-
-    /// Pushes the expression as the first factor of a product, where a
-    /// `-` in front becomes the factor `-1`, or negates a number.
-    #[inline(never)]
-    fn push_factor(self, args: &mut Vec<Expr>) {
-        if self.sign == Sign::Minus && !self.literal {
-            args.push(Expr::from(-1));
-            args.push(self.expr);
-        } else {
-            args.push(self.into_expr());
-        }
-    }
 }
+
+/// The start of an operand with no span to record.
+const NO_SPAN: usize = usize::MAX;
 
 /// The negated number `expr`.
 fn negate(expr: &Expr) -> Expr {
@@ -1295,7 +1474,7 @@ fn starts_expression(kind: &TokenKind<'_>) -> bool {
     starts_operand(kind) || matches!(kind, TokenKind::Op(op) if ops::prefix(*op).is_some())
 }
 
-/// `head[args]`, out of line (see `Parser::expr`).
+/// `head[args]`, out of line (see `Reader::expr`).
 #[inline(never)]
 fn normal(head: Expr, args: Vec<Expr>) -> Expr {
     Expr::normal(head, args)

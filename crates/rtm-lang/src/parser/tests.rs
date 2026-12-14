@@ -562,6 +562,10 @@ fn nesting_limit() {
     for (shape, per_level) in shapes {
         let ok = shape(MAX_DEPTH);
         assert!(parse(&ok, &Contexts::default()).is_ok(), "{}", &ok[..20]);
+        // Recording spans takes no more stack.
+        let mut parser = Parser::new(&ok).with_spans();
+        let statement = parser.next_statement(&Contexts::default()).unwrap();
+        assert!(statement.is_ok(), "{}", &ok[..20]);
         let e = error(&shape(MAX_DEPTH + per_level));
         assert_eq!(e.kind(), &ErrorKind::TooDeep, "{}", &ok[..20]);
     }
@@ -633,4 +637,159 @@ mod properties {
             }
         }
     }
+}
+
+/// Each node with a span, in the order read, as `InputForm => text`.
+fn spans(src: &str) -> Vec<String> {
+    let ctx = Contexts::default();
+    let parsed = Parser::new(src)
+        .with_spans()
+        .next_statement(&ctx)
+        .unwrap()
+        .unwrap();
+    // The whole statement is a node, unless parentheses are around it.
+    let root = parsed.spans.get(&parsed.expr).unwrap();
+    assert!(root == parsed.span || src.starts_with('('), "{src}");
+    parsed
+        .spans
+        .iter()
+        .map(|(node, span)| {
+            let form = crate::print::input_form(node, &ctx).to_string();
+            format!("{form} => {}", &src[span.start..span.end])
+        })
+        .collect()
+}
+
+#[test]
+fn spans_of_written_nodes() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "f[x, y]",
+            &["f => f", "x => x", "y => y", "f[x, y] => f[x, y]"],
+        ),
+        // Parentheses only group; `Times`, the product's head, is not
+        // written.
+        (
+            "(a + b) c",
+            &[
+                "a => a",
+                "b => b",
+                "a + b => a + b",
+                "c => c",
+                "(a + b)*c => (a + b) c",
+            ],
+        ),
+        ("((x))", &["x => x"]),
+        // A sign written in front is part of the node.
+        ("-x", &["x => x", "-x => -x"]),
+        ("-2", &["-2 => -2"]),
+        ("- -x", &["x => x", "-x => -x", "-(-x) => - -x"]),
+        ("-x y", &["x => x", "y => y", "-x*y => -x y"]),
+        ("x^-2", &["x => x", "-2 => -2", "x^(-2) => x^-2"]),
+        // The node of a sign ends after the parentheses of its operand.
+        ("-(x)", &["x => x", "-x => -(x)"]),
+        ("-(-1)", &["-1 => -1", "-(-1) => -(-1)"]),
+        (
+            "-(-1)[]",
+            &["-1 => -1", "(-1)[] => (-1)[]", "-(-1)[] => -(-1)[]"],
+        ),
+        // The minus of a sum is the sum's: `Times[-1, b]` and `-2` are not
+        // written.
+        ("a - b", &["a => a", "b => b", "a - b => a - b"]),
+        ("a - 2", &["a => a", "a - 2 => a - 2"]),
+        (
+            "a - x y",
+            &["a => a", "x => x", "y => y", "a - x*y => a - x y"],
+        ),
+        ("a + +b", &["a => a", "b => b", "a + b => a + +b"]),
+        // `Blank[]` and the `Null` of an empty argument are not written.
+        ("x_", &["x_ => x_"]),
+        (
+            "x:_Integer:0",
+            &[
+                "x => x",
+                "_Integer => _Integer",
+                "0 => 0",
+                "x_Integer:0 => x:_Integer:0",
+            ],
+        ),
+        ("f[a, ]", &["f => f", "a => a", "f[a, Null] => f[a, ]"]),
+        (
+            "{1, <|a -> 2|>}",
+            &[
+                "1 => 1",
+                "a => a",
+                "2 => 2",
+                "a -> 2 => a -> 2",
+                "Association[a -> 2] => <|a -> 2|>",
+                "{1, Association[a -> 2]} => {1, <|a -> 2|>}",
+            ],
+        ),
+        (
+            "f'[x]",
+            &[
+                "f => f",
+                "Derivative[1][f] => f'",
+                "x => x",
+                "Derivative[1][f][x] => f'[x]",
+            ],
+        ),
+        ("a // f", &["a => a", "f => f", "f[a] => a // f"]),
+        ("a; b;", &["a => a", "b => b", "a; b; => a; b;"]),
+        (
+            "a < b <= c",
+            &[
+                "a => a",
+                "b => b",
+                "c => c",
+                "Inequality[a, Less, b, LessEqual, c] => a < b <= c",
+            ],
+        ),
+        (
+            "f[x][y]",
+            &[
+                "f => f",
+                "x => x",
+                "f[x] => f[x]",
+                "y => y",
+                "f[x][y] => f[x][y]",
+            ],
+        ),
+        (
+            "e[[1, ;;]]",
+            &[
+                "e => e",
+                "1 => 1",
+                "1 ;; All => ;;",
+                "e[[1,1 ;; All]] => e[[1, ;;]]",
+            ],
+        ),
+        ("#1 &", &["#1 => #1", "#1 & => #1 &"]),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(spans(src), *expected, "{src}");
+    }
+}
+
+#[test]
+fn spans_belong_to_their_statement() {
+    let ctx = Contexts::default();
+    let src = "f[x]\n{y,\n  αβ + z}";
+    let mut parser = Parser::new(src).with_spans();
+    let first = parser.next_statement(&ctx).unwrap().unwrap();
+    let second = parser.next_statement(&ctx).unwrap().unwrap();
+    assert_eq!(first.spans.len(), 3);
+    assert_eq!(second.spans.len(), 5);
+    // Offsets count from the start of the source, as statement spans do.
+    let sum = &second.expr.args()[1];
+    let span = second.spans.get(sum).unwrap();
+    assert_eq!(&src[span.start..span.end], "αβ + z");
+    assert_eq!(span.line_col(src), (3, 3));
+    // A node of one statement has no span in the other's table.
+    assert_eq!(second.spans.get(&first.expr), None);
+    // Without `with_spans`, nothing is recorded.
+    let plain = Parser::new(src).next_statement(&ctx).unwrap().unwrap();
+    assert!(plain.spans.is_empty());
+    assert_eq!(plain.spans.get(&plain.expr), None);
+    assert_eq!(format!("{:?}", plain.spans), "{}");
 }
