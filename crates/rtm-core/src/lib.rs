@@ -150,8 +150,6 @@
 //!
 //! # Not yet
 //!
-//! - Complex numbers: early in Phase 2, as a [`Number`](rtm_num::Number)
-//!   variant in `rtm-num`, so they are atoms as in Mathematica.
 //! - Collecting temporary symbols and reusing their ids: Phase 2, with
 //!   `Module`.
 //! - A random hash seed, once RT-Math reads untrusted input (public servers,

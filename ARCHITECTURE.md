@@ -23,7 +23,7 @@ rtm-numeric     → rtm-core, rtm-num, rtm-artifacts, rtm-plugin-api
 
 | Crate | Responsibility | Phase |
 |---|---|---|
-| `rtm-num` | Big integers, rationals, finite fields, arbitrary-precision reals | 1 (ball arithmetic: 3) |
+| `rtm-num` | Big integers, rationals, finite fields, arbitrary-precision reals, complex numbers | 1 (complex numbers: 2; ball arithmetic: 3) |
 | `rtm-core` | Expressions, symbols, canonical order | 1 |
 | `rtm-lang` | Parser, `FullForm`/`InputForm`/`TeXForm` (LaTeX) printers | 1 |
 | `rtm-pattern` | Pattern matching (incl. associative-commutative), rules | 2 |

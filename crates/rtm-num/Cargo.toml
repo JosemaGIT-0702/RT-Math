@@ -1,6 +1,6 @@
 [package]
 name = "rtm-num"
-description = "Exact and arbitrary-precision numbers: integers, rationals, finite fields, reals."
+description = "Exact and arbitrary-precision numbers: integers, rationals, finite fields, reals and complex numbers."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

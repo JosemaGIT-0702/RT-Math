@@ -4,7 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Exact and arbitrary-precision numbers: integers, rationals, finite fields, reals.
+//! Exact and arbitrary-precision numbers: integers, rationals, finite fields, reals
+//! and complex numbers.
 //!
 //! This is the number layer of RT-Math. It knows nothing about expressions:
 //! the evaluator builds `Plus`, `Power` and the rest on top of it. The number
@@ -17,10 +18,11 @@
 //! | [`Integer`] | integers of any size; `i64` values stay inline, without allocating | `Integer` |
 //! | [`Rational`] | fractions in lowest terms, with a positive denominator | `Rational` |
 //! | [`Real`] | machine reals (`f64`) and big reals with a [`Precision`] in bits | `Real` |
-//! | [`Number`] | any of the three; a whole fraction is always an `Integer` | any number |
+//! | [`Number`] | any of the three, or a complex number whose parts are any of them; a whole fraction is always an `Integer` | any number, including `Complex` |
 //! | [`PrimeField`], [`Zp`] | integers modulo a prime below `2^63` | `FiniteField` |
 //!
-//! Arithmetic that mixes types goes through [`Number`]: an exact number and
+//! Arithmetic that mixes types goes through [`Number`], which also holds
+//! the complex numbers (see [Complex numbers](#complex-numbers)): an exact number and
 //! a machine real give a machine real; an exact number and a big real give
 //! the exact result correctly rounded to the big real's precision. Elements
 //! of prime fields are not numbers, as in Mathematica, and never mix with
@@ -84,10 +86,61 @@
 //! Ball arithmetic (Phase 3, RFC 0001) will track rigorous error bounds
 //! without changing this API, but results will change then.
 //!
+//! # Complex numbers
+//!
+//! A complex number is a [`Number`], not a type of its own, so it is an
+//! atom as `Complex[1, 2]` is in Mathematica. Build one with
+//! [`Number::complex`] or [`Number::i`]; read it with [`Number::re`],
+//! [`Number::im`] and [`Number::is_complex`]. The rules are Mathematica's
+//! (RFC 0001, "Complex numbers"):
+//!
+//! - **Normal form.** An exact 0 imaginary part gives a real number: `(1 +
+//!   2 I) (1 - 2 I)` is the integer 5. An inexact 0 stays: `1. + 0. I` is
+//!   complex. A machine part makes both parts machine reals; otherwise each
+//!   part keeps its own type, so `1 + 2.`30 I` keeps the exact 1.
+//! - **Storage.** `Number` stays 32 bytes. Machine complex numbers hold
+//!   their two `f64` parts inline and never allocate; the others keep their
+//!   parts behind one pointer.
+//! - **Arithmetic** follows the rules of the real types part by part. Big
+//!   parts are correctly rounded, each part on its own, like every other
+//!   big-real result. Machine parts use the standard formulas (fused
+//!   multiply-add, a division that cannot overflow, repeated squaring),
+//!   built only from IEEE operations, so every platform gives the same
+//!   digits.
+//! - **Powers and roots.** Every integer power has a value. A square root
+//!   `z^(p/2)` of a negative or complex number has one when it is exact,
+//!   that is a Gaussian rational (`(3 + 4 I)^(1/2)` is `2 + I`), or when
+//!   `z` is inexact. Other roots and non-integer exponents give `Ok(None)`
+//!   for now (see [Not yet](#not-yet)).
+//! - **`abs`** is exact when the result is rational (`|3 + 4 I|` is 5) and
+//!   `Ok(None)` otherwise (`|1 + I|` is `Sqrt[2]`); with inexact parts it is
+//!   a real. `floor`, `ceil` and `round` work part by part.
+//!
+//! ```
+//! use rtm_num::{Integer, Number, Rational};
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let n = |k: i64| Number::from(Integer::from(k));
+//! let z = Number::complex(n(1), n(2))?;
+//! assert_eq!(z.to_string(), "1 + 2*I");
+//! assert_eq!(z.checked_mul(&z.conjugate())?, n(5));
+//! assert_eq!(z.pow(&n(2))?.unwrap().to_string(), "-3 + 4*I");
+//!
+//! let half = Number::from(Rational::new(Integer::from(1), Integer::from(2))?);
+//! assert_eq!(n(-4).pow(&half)?.unwrap().to_string(), "2*I");
+//!
+//! // A machine part makes both parts machine reals.
+//! let w = Number::complex("1.5".parse()?, n(2))?;
+//! assert_eq!(w.to_string(), "1.5 + 2.*I");
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Order, equality and hashing
 //!
 //! [`Ord`] is RFC 0001's user order: by value, and for equal values exact
-//! numbers first, then machine reals, then big reals by precision. `==` and
+//! numbers first, then machine reals, then big reals by precision. Complex
+//! numbers compare by real part, then by imaginary part, a real number
+//! having an exact 0 imaginary part: `-I < 0 < I`. `==` and
 //! hashing compare representations, so `1`, `1.` and ``1.`30`` are three
 //! different values. Hashes are for in-memory tables only and are not
 //! stable across versions.
@@ -126,6 +179,17 @@
 //!   value at the same precision, positional for decimal exponents from -5
 //!   to 5: ``0.00001`30.``, where Mathematica prints ``1.`30.*^-5``.
 //! - **Accuracy marks** (```1.5``30```) are rejected until Phase 3.
+//! - **Complex numbers sort by real part, then imaginary part** (`-I < 0 <
+//!   I`), where Mathematica's `Sort` compares the size of the imaginary part
+//!   first (`0, -I, I`).
+//! - **Machine complex results may differ in the last digit.** Ours come
+//!   from fixed IEEE formulas and are the same on every platform;
+//!   Mathematica's are not correctly rounded either. `(1. + 2. I)/(3. + 4.
+//!   I)` is `0.44 + 0.08 I` here, `0.44 + 0.07999999999999999 I` there.
+//! - For a complex `z` with big parts, **`z^0` keeps the precision of
+//!   `z`**, as for big reals: ``(1.5`30 + 2.5`30 I)^0`` is ``1.`30 + 0.`30
+//!   I``, where Mathematica gives the exact 1. With machine parts both give
+//!   `1. + 0. I`.
 //! - **Prime fields** use primes below `2^63`; Mathematica accepts any.
 //! - **Chinese remainders** take (residue, modulus) pairs, and a modulus
 //!   that is not positive or an empty system is an error, where
@@ -134,8 +198,13 @@
 //!
 //! # Not yet
 //!
-//! - Real exponents (`2^0.5`) and other elementary functions: Phase 3. Until
-//!   then [`Number::pow`] gives `Ok(None)` for them.
+//! - Real and complex exponents (`2^0.5`, `2^I`) and other elementary
+//!   functions: Phase 3. Until then [`Number::pow`] gives `Ok(None)` for
+//!   them, and for roots of degree 3 or more of inexact negative or complex
+//!   numbers (`(-8.)^(1/3)`).
+//! - Exact roots of degree 3 or more of complex numbers (`(2 + 11 I)^(1/3)`,
+//!   which Mathematica gives as `2 + I`): with Gaussian factorization, next
+//!   to the other deferred factorization work.
 //! - Ball arithmetic and accuracy marks: Phase 3.
 //! - Faster algorithms for very large numbers. GCDs use the backend's
 //!   Lehmer algorithm, quadratic; a half-GCD would be subquadratic.
@@ -152,6 +221,17 @@
 //! the raw backend. In short: small integers and fractions never allocate
 //! and are 2 to 3.5 times faster than the backend's; big integers cost what
 //! the backend costs; prime-field products use Montgomery form.
+//!
+//! Complex numbers (`cargo bench -p rtm-num --bench complex`, Apple
+//! Silicon): a machine complex sum, product or quotient takes about 5 ns
+//! without allocating, against 3 ns for machine reals. Exact Gaussian
+//! arithmetic costs 2 to 2.5 times the same work done by hand with
+//! [`Rational`]s. With big parts, correct rounding costs up to 3 times the
+//! textbook formulas on the backend at a few dozen digits and about the
+//! same at thousands; products beyond about 150 digits use three big
+//! multiplications instead of four and are faster than the textbook ones
+//! (a quarter less time at 3000 digits). At thousands of digits everything
+//! is bound by the backend's multiplication.
 //!
 //! The big-number backend (`dashu`) is an implementation detail: no backend
 //! type appears in this API, so it can change without breaking dependents.

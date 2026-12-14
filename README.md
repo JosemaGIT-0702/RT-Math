@@ -4,14 +4,15 @@ An open-source engine for **analytic (symbolic) and numerical computation**,
 written in Rust, aimed first at High Energy Physics and useful across the
 sciences.
 
-> **Status: Phase 1 done.** The design is settled in
+> **Status: Phase 1 done, Phase 2 under way.** The design is settled in
 > [`docs/rfcs/`](docs/rfcs/). Three libraries are done: the numbers
-> (`rtm-num`: integers, rationals, arbitrary-precision reals and prime
-> fields), the expression core (`rtm-core`: expressions, symbols,
-> attributes and the canonical order) and the language (`rtm-lang`: the
-> parser and the `FullForm`, `InputForm` and `TeXForm` printers). So is
-> the `rtm` command, a REPL that reads statements and writes them back,
-> but does not evaluate them yet. The evaluator (Phase 2) comes next.
+> (`rtm-num`: integers, rationals, arbitrary-precision reals, prime
+> fields and complex numbers), the expression core (`rtm-core`:
+> expressions, symbols, attributes and the canonical order) and the
+> language (`rtm-lang`: the parser and the `FullForm`, `InputForm` and
+> `TeXForm` printers). So is the `rtm` command, a REPL that reads
+> statements and writes them back, but does not evaluate them yet. The
+> evaluator ([RFC 0007](docs/rfcs/0007-evaluator.md)) is being built.
 
 ## Goals
 
