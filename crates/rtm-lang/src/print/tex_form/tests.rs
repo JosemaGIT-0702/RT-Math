@@ -132,6 +132,20 @@ const MATHEMATICA: &[(&str, &str, &str)] = &[
     (r#"Infinity"#, r#"\infty"#, r#"\infty"#),
     (r#"a b/c"#, r#"\frac{a b}{c}"#, r#"\frac{a b}{c}"#),
     (r#"1.5*^20"#, r#"1.5\times 10^{20}"#, r#"1.5\times 10^{20}"#),
+    // Sums where Mathematica adds no thin space either (see DEVIATIONS).
+    (r#"-1.5 + x"#, r#"-1.5+x"#, r#"-1.5+x"#),
+    (r#"x + 1.5"#, r#"x+1.5"#, r#"x+1.5"#),
+    (r#"1.5 x + y"#, r#"1.5 x+y"#, r#"1.5 x+y"#),
+    (
+        r#"2.5`20 + x"#,
+        r#"2.5000000000000000000+x"#,
+        r#"2.5000000000000000000+x"#,
+    ),
+    (
+        r#"1.5*^20 + x"#,
+        r#"1.5\times 10^{20}+x"#,
+        r#"1.5\times 10^{20}+x"#,
+    ),
     (
         r#"f[x/y]"#,
         r#"f\left(\frac{x}{y}\right)"#,
@@ -638,6 +652,17 @@ const DEVIATIONS: &[(&str, &str, &str)] = &[
     // Machine reals keep every digit (Mathematica: six).
     (r#"3.141592653589793"#, r#"3.141592653589793"#, r#"3.14159"#),
     (r#"123456.7"#, r#"123456.7"#, r#"123457."#),
+    // No thin space after a positive machine real followed by a sign in a
+    // sum (checked 2026-12-14; Mathematica adds none after a negative,
+    // arbitrary-precision or scientific real: `-1.5+x`, `1.5\times
+    // 10^{20}+x`). Complex numbers likewise: `COMPLEX_DEVIATIONS`.
+    (r#"1.5 + x"#, r#"1.5+x"#, r#"1.5\, +x"#),
+    (r#"1.5 - x"#, r#"1.5-x"#, r#"1.5\, -x"#),
+    (r#"1. + x"#, r#"1.+x"#, r#"1.\, +x"#),
+    (r#"x + 1.5 + y"#, r#"x+1.5+y"#, r#"x+1.5\, +y"#),
+    (r#"Plus[1.5, 2.5]"#, r#"1.5+2.5"#, r#"1.5\, +2.5"#),
+    (r#"f[1.5 + x]"#, r#"f(1.5+x)"#, r#"f(1.5\, +x)"#),
+    (r#"(1.5 + x) y"#, r#"(1.5+x) y"#, r#"(1.5\, +x) y"#),
     // Mathematica's text typesets as something else, or not at all.
     (r#"Times[2, 3.5]"#, r#"2\ 3.5"#, r#"2 3.5"#),
     (r#"2.5*10^3"#, r#"2.5\ 10^3"#, r#"2.5 10^3"#),
