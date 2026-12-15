@@ -140,6 +140,21 @@ impl<'s> Evaluator<'s> {
         self.stack.check()
     }
 
+    /// A check of the stack that does not borrow the evaluator, for
+    /// walks through an expression that evaluate as they go.
+    pub(crate) fn stack_guard(&self) -> impl Fn() -> Result<()> + use<> {
+        let stack = self.stack;
+        move || stack.check()
+    }
+
+    /// The check of the stack as rtm-pattern takes it
+    /// ([`Pattern::guarded`](rtm_pattern::Pattern::guarded)): whether there
+    /// is room to go one level deeper.
+    pub(crate) fn room(&self) -> impl Fn() -> bool + use<> {
+        let stack = self.stack;
+        move || stack.check().is_ok()
+    }
+
     /// Where the evaluation is in the source: the innermost expression
     /// being evaluated that was written there, else the statement.
     pub(crate) fn location(&self) -> Option<Expr> {

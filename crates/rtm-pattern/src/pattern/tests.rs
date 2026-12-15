@@ -328,3 +328,28 @@ fn orders() {
         Shortest
     );
 }
+
+/// A room check that allows `n` levels in all.
+pub(crate) fn budget(n: usize) -> impl Fn() -> bool {
+    let left = core::cell::Cell::new(n);
+    move || {
+        let l = left.get();
+        left.set(l.saturating_sub(1));
+        l > 0
+    }
+}
+
+#[test]
+fn deep_patterns_run_out_of_room() {
+    // A level for each part with a pattern in it: four calls and `_`.
+    let p = expr("f[f[f[f[_]]]]");
+    let e = Pattern::guarded(&p, &budget(4)).expect_err("too deep");
+    assert_eq!(e.kind(), PatternErrorKind::TooDeep);
+    assert_eq!(e.tag(), (system::General, "stack"));
+    assert!(Pattern::guarded(&p, &budget(5)).is_ok());
+    // Literal parts are not gone into.
+    assert!(Pattern::guarded(&expr("f[x_, g[g[g[g[a]]]]]"), &budget(3)).is_ok());
+    // A condition's test is a template.
+    let e = Pattern::guarded(&expr("x_ /; g[g[x]]"), &budget(3)).expect_err("too deep");
+    assert_eq!(e.kind(), PatternErrorKind::TooDeep);
+}

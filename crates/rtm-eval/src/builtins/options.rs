@@ -52,6 +52,20 @@ pub(super) fn options<const N: usize>(
     Ok(values)
 }
 
+/// Whether `e` is written as an option, `name -> value`, rather than as a
+/// positional argument such as a level specification.
+pub(super) fn is_option(e: &Expr) -> bool {
+    is_rule(e) && e.args()[0].as_symbol().is_some()
+}
+
+/// A non-negative integer, or `Infinity` (`u64::MAX`): a count limit.
+pub(super) fn limit(e: &Expr) -> Option<u64> {
+    if e.is_symbol(system::Infinity) {
+        return Some(u64::MAX);
+    }
+    e.as_number()?.as_integer()?.to_u64()
+}
+
 fn is_rule(e: &Expr) -> bool {
     (e.has_head(system::Rule) || e.has_head(system::RuleDelayed)) && e.args().len() == 2
 }

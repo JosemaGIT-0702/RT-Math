@@ -133,7 +133,8 @@ system_symbols! {
     DollarMessageFailures = "$MessageFailures", DollarMatchStepLimit = "$MatchStepLimit",
     Clear, ClearAll, Protect, Unprotect, OwnValues, DownValues, UpValues, SubValues,
     DefaultValues, Messages,
-    Replace, ReplaceList, MaxIterations, Heads, Warning,
+    Replace, ReplaceList, MaxIterations, Heads, Warning, Key, MatchQ, Cases, Position, Count,
+    FreeQ, MemberQ, DeleteCases,
 
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,

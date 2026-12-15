@@ -174,7 +174,15 @@ RT-Math's `General::stack` instead of a stack overflow. It compares the address 
 start of the statement, so it measures the stack really used, whatever the
 build profile or a built-in's frames cost, and stops 16 MiB before the end
 of the evaluation thread's stack; a 10⁵-deep expression without
-definitions evaluates.
+definitions evaluates. Every walk that recurses through an expression
+checks it too *(decided 2026-12-15)*: the level walks of `Replace` and
+the matching functions, and matching itself (each step, and each time the
+matcher goes on with the rest of a pattern). Analyzing a pattern, preparing
+a right side and ordering definitions run outside the evaluation proper:
+`rtm-pattern` takes the check as a closure (`Pattern::guarded`,
+`Template::guarded`), and a pattern or right side too deep for it fails as
+a malformed pattern does, with `General::stack`, as does a left side too
+deep to order a definition by; the definition is then not made.
 
 ### Definitions
 
@@ -405,6 +413,18 @@ last result with the warning `ReplaceRepeated::rrlim` (a warning, not an
 error, since the value is meaningful: it is logged as a `Warning`). `ReplaceList` gives every match of
 every rule, at most `n`. The operator forms (`ReplaceAll[rules]`) stay
 unevaluated until operator forms are designed.
+
+**Matching functions** *(checked against Mathematica 2026-12-15)*.
+`MatchQ`, and `Cases`, `Position`, `Count`, `FreeQ`, `MemberQ` and
+`DeleteCases`, which take `f[expr, pattern, levels, n, Heads -> …]` with
+Mathematica's defaults: level 1 without heads, but every level with heads
+for `Position` and `FreeQ`. As in Mathematica, the parts are visited depth
+first, each after its own parts and a head before the arguments, and an
+association's values are parts (`Position` writes `Key[k]`). `Cases` with
+a rule gives the right side for each part the left side matches.
+`DeleteCases` tests each part as it is in the expression, then deletes the
+first `n` that match with their own parts; a deleted head leaves its
+arguments as a `Sequence`, and the whole expression is never deleted.
 
 ### Scoping and contexts
 

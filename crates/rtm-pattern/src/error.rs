@@ -11,7 +11,8 @@ use core::fmt;
 use rtm_core::{Expr, SymbolId, system};
 
 /// A malformed pattern construct, found when a pattern is analyzed
-/// ([`Pattern::new`](crate::Pattern::new)).
+/// ([`Pattern::new`](crate::Pattern::new)), or a pattern or template too
+/// deep for the stack ([`TooDeep`](PatternErrorKind::TooDeep)).
 ///
 /// Mathematica prints a message for most of these and lets the pattern
 /// match nothing. RT-Math reports them instead (deviation 15): the evaluator
@@ -61,6 +62,11 @@ pub enum PatternErrorKind {
     /// `KeyValuePattern`, and `Longest` or `Shortest` with a priority
     /// (`unavail`, under the construct's head).
     Unavailable,
+    /// The pattern or template nests too deeply for the stack: the room
+    /// check given to [`Pattern::guarded`](crate::Pattern::guarded) or
+    /// [`Template::guarded`](crate::Template::guarded) failed
+    /// (`General::stack`).
+    TooDeep,
 }
 
 impl PatternError {
@@ -76,8 +82,10 @@ impl PatternError {
         self.kind
     }
 
-    /// The malformed construct, such as `Blank[1, 2]`, or for
-    /// [`MixedLength`](PatternErrorKind::MixedLength) the whole pattern.
+    /// The malformed construct, such as `Blank[1, 2]`; for
+    /// [`MixedLength`](PatternErrorKind::MixedLength) the whole pattern,
+    /// and for [`TooDeep`](PatternErrorKind::TooDeep) the part where the
+    /// room ran out or the whole template.
     pub fn construct(&self) -> &Expr {
         &self.construct
     }
@@ -114,6 +122,7 @@ impl PatternError {
             PatternErrorKind::OptionalPlacement => (system::General, "patop"),
             PatternErrorKind::MixedLength(_) => (system::Pattern, "patv"),
             PatternErrorKind::Unavailable => (head(), "unavail"),
+            PatternErrorKind::TooDeep => (system::General, "stack"),
         }
     }
 }
@@ -153,6 +162,7 @@ impl fmt::Display for PatternError {
                 name.name().short()
             ),
             PatternErrorKind::Unavailable => write!(f, "{head} is not available yet"),
+            PatternErrorKind::TooDeep => f.write_str("the pattern nests too deeply for the stack"),
         }
     }
 }

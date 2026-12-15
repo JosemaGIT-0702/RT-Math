@@ -110,7 +110,7 @@ const MARGIN: usize = 16 << 20;
 /// It compares the address of a local variable with the one it had when
 /// the statement started, so it measures the stack really used, whatever
 /// the frames of the evaluator, a built-in or the build profile cost.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct StackGuard {
     base: usize,
 }

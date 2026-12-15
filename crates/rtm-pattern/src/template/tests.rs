@@ -408,3 +408,24 @@ fn unmatched_names_stay() {
     // Names that are not the pattern's are left alone.
     assert_eq!(replaced("f[1]", "f[x_]", "g[x, z]"), expr("g[1, z]"));
 }
+
+#[test]
+fn deep_templates_run_out_of_room() {
+    use crate::PatternErrorKind;
+    use crate::pattern::tests::budget;
+
+    let p = Pattern::new(&expr("x_")).unwrap();
+    let rhs = expr("g[g[g[x]]]");
+    // Three levels to rename and three to analyze.
+    let e = Template::guarded(&rhs, p.names(), &budget(5)).expect_err("too deep");
+    assert_eq!(e.kind(), PatternErrorKind::TooDeep);
+    let t = Template::guarded(&rhs, p.names(), &budget(6)).unwrap();
+    // Three levels to fill in.
+    let flow = p.for_each_match(&expr("1"), &mut NoEvaluation, |b| {
+        assert_eq!(t.instantiate_guarded(b, &budget(2)), None);
+        Break(t.instantiate_guarded(b, &budget(3)))
+    });
+    assert_eq!(flow, Ok(Break(Some(expr("g[g[g[1]]]")))));
+    // Without names, nothing is gone into.
+    assert!(Template::guarded(&rhs, &[], &budget(0)).unwrap().is_fixed());
+}

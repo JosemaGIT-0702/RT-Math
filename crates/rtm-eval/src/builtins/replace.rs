@@ -21,10 +21,10 @@ use std::ops::ControlFlow::{Break, Continue};
 use rtm_core::Attribute::Protected;
 use rtm_core::{Expr, ExprKind, SymbolId, system};
 
-use super::options::options;
+use super::options::{is_option, limit, options};
 use super::{Builtin, MessageText, Outcome, error, warning};
 use crate::definitions::Rule;
-use crate::eval::{self, Evaluator};
+use crate::eval::{self, Evaluator, Stop};
 use crate::failure::{Failure, argument_range, count, pattern_failure};
 use crate::levels::Levels;
 
@@ -79,8 +79,8 @@ enum Replacements {
 }
 
 impl Replacements {
-    /// The rules `e` gives to `f`.
-    fn new(f: SymbolId, e: &Expr) -> Result<Replacements, Failure> {
+    /// The rules `e` gives to `f`; `room` is the evaluator's stack check.
+    fn new(f: SymbolId, e: &Expr, room: &dyn Fn() -> bool) -> Result<Replacements, Failure> {
         let reps = || {
             let shown = if e.has_head(system::List) {
                 e.clone()
@@ -90,11 +90,11 @@ impl Replacements {
             Failure::new(f, "reps", [shown])
         };
         if !e.has_head(system::List) {
-            return Ok(Replacements::One(rules(e).ok_or_else(reps)??));
+            return Ok(Replacements::One(rules(e, room).ok_or_else(reps)??));
         }
         let lists = e.args().iter().filter(|x| x.has_head(system::List)).count();
         if lists == 0 {
-            return Ok(Replacements::One(rules(e).ok_or_else(reps)??));
+            return Ok(Replacements::One(rules(e, room).ok_or_else(reps)??));
         }
         if lists < e.args().len() {
             return Err(Failure::new(f, "rmix", [e.clone()]));
@@ -102,7 +102,7 @@ impl Replacements {
         let mut many = Vec::new();
         for list in e.args() {
             let reps = || Failure::new(f, "reps", [list.clone()]);
-            many.push(rules(list).ok_or_else(reps)??);
+            many.push(rules(list, room).ok_or_else(reps)??);
         }
         Ok(Replacements::Many(many))
     }
@@ -132,7 +132,7 @@ impl Replacements {
 
 /// The rules of a rule, a list of rules or an association; `None` when it
 /// is none of these, a failure when a left side is malformed.
-fn rules(e: &Expr) -> Option<Result<Vec<Rule>, Failure>> {
+fn rules(e: &Expr, room: &dyn Fn() -> bool) -> Option<Result<Vec<Rule>, Failure>> {
     let items: Vec<&Expr> = if let Some(association) = e.as_association() {
         association.rules().iter().collect()
     } else if e.has_head(system::List) {
@@ -142,27 +142,34 @@ fn rules(e: &Expr) -> Option<Result<Vec<Rule>, Failure>> {
     };
     let mut rules = Vec::with_capacity(items.len());
     for item in items {
-        let [lhs, rhs] = item.args() else {
-            return None;
-        };
-        let rule = if item.has_head(system::Rule) {
-            Rule::new(lhs, rhs)
-        } else if item.has_head(system::RuleDelayed) {
-            match rhs.args() {
-                [value, test] if rhs.has_head(system::Condition) => {
-                    Rule::conditional(lhs.clone(), value, test)
-                }
-                _ => Rule::new(lhs, rhs),
-            }
-        } else {
-            return None;
-        };
-        match rule {
+        match rule(item, room)? {
             Ok(rule) => rules.push(rule),
-            Err(error) => return Some(Err(pattern_failure(&error))),
+            Err(failure) => return Some(Err(failure)),
         }
     }
     Some(Ok(rules))
+}
+
+/// The rule `e` is, `lhs -> rhs` or `lhs :> rhs` (with `:> rhs /; test` a
+/// condition); `None` when it is not a rule, a failure when its left side
+/// is malformed or too deep for the stack (`room`).
+pub(super) fn rule(e: &Expr, room: &dyn Fn() -> bool) -> Option<Result<Rule, Failure>> {
+    let [lhs, rhs] = e.args() else {
+        return None;
+    };
+    let rule = if e.has_head(system::Rule) {
+        Rule::new(lhs, rhs, room)
+    } else if e.has_head(system::RuleDelayed) {
+        match rhs.args() {
+            [value, test] if rhs.has_head(system::Condition) => {
+                Rule::conditional(lhs.clone(), value, test, room)
+            }
+            _ => Rule::new(lhs, rhs, room),
+        }
+    } else {
+        return None;
+    };
+    Some(rule.map_err(|error| pattern_failure(&error)))
 }
 
 /// The result of the first of `rules` that matches `e`, if any.
@@ -174,8 +181,7 @@ fn first(ev: &mut Evaluator<'_>, rules: &[Rule], e: &Expr) -> eval::Result<Optio
             }
             continue;
         }
-        let found = ev.for_each_match(&rule.pattern, e, |b| Break(rule.rhs.instantiate(b)))?;
-        if let Break(value) = found {
+        if let Some(value) = ev.apply_rule(rule, e)? {
             return Ok(Some(value));
         }
     }
@@ -193,7 +199,7 @@ fn replace_all(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
             n => argument_range(system::ReplaceAll, n, 1, 2).into(),
         });
     };
-    let replacements = match Replacements::new(system::ReplaceAll, rules) {
+    let replacements = match Replacements::new(system::ReplaceAll, rules, &ev.room()) {
         Ok(r) => r,
         Err(failure) => return Ok(failure.into()),
     };
@@ -279,28 +285,19 @@ fn replace(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
             None => return Ok(Failure::new(f, "level", [spec.clone()]).into()),
         },
     };
-    let replacements = match Replacements::new(f, rules) {
+    let replacements = match Replacements::new(f, rules, &ev.room()) {
         Ok(r) => r,
         Err(failure) => return Ok(failure.into()),
     };
     replacements.each(|rules| {
+        let guard = ev.stack_guard();
         let mut replace = |part: &Expr| {
             ev.check_abort()?;
             first(ev, rules, part)
         };
-        Ok(Ok(levels
-            .map(x, &mut replace)?
-            .unwrap_or_else(|| x.clone())))
+        let new = levels.map(x, &guard, &mut replace)?;
+        Ok(Ok(new.unwrap_or_else(|| x.clone())))
     })
-}
-
-/// Whether `e` is written as an option, `name -> value`, rather than as a
-/// level specification.
-fn is_option(e: &Expr) -> bool {
-    (e.has_head(system::Rule) || e.has_head(system::RuleDelayed))
-        && e.args()
-            .first()
-            .is_some_and(|name| name.as_symbol().is_some())
 }
 
 /// `expr //. rules`: `expr /. rules`, evaluated, again and again until it
@@ -330,7 +327,7 @@ fn replace_repeated(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
             }
         },
     };
-    let replacements = match Replacements::new(f, rules) {
+    let replacements = match Replacements::new(f, rules, &ev.room()) {
         Ok(r) => r,
         Err(failure) => return Ok(failure.into()),
     };
@@ -355,14 +352,6 @@ fn replace_repeated(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     })
 }
 
-/// A non-negative integer, or `Infinity` (`u64::MAX`).
-fn limit(e: &Expr) -> Option<u64> {
-    if e.is_symbol(system::Infinity) {
-        return Some(u64::MAX);
-    }
-    e.as_number()?.as_integer()?.to_u64()
-}
-
 /// `ReplaceList[expr, rules]`: the results of every rule that matches
 /// `expr`, each in every way it matches, in order; `ReplaceList[expr,
 /// rules, n]` at most `n` of them.
@@ -377,7 +366,7 @@ fn replace_list(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         },
         args => return Ok(argument_range(f, args.len(), 2, 3).into()),
     };
-    let replacements = match Replacements::new(f, rules) {
+    let replacements = match Replacements::new(f, rules, &ev.room()) {
         Ok(r) => r,
         Err(failure) => return Ok(failure.into()),
     };
@@ -393,14 +382,23 @@ fn replace_list(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
                 }
                 continue;
             }
+            let room = ev.room();
+            let mut deep = false;
             let full = ev.for_each_match(&rule.pattern, x, |b| {
-                results.push(rule.rhs.instantiate(b));
+                let Some(result) = rule.rhs.instantiate_guarded(b, &room) else {
+                    deep = true;
+                    return Break(());
+                };
+                results.push(result);
                 if results.len() as u64 >= n {
                     Break(())
                 } else {
                     Continue(())
                 }
             })?;
+            if deep {
+                return Err(Stop::StackLimit);
+            }
             if full.is_break() {
                 break;
             }

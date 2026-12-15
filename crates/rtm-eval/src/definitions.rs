@@ -24,7 +24,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rtm_core::{Expr, system};
-use rtm_pattern::{Pattern, PatternError, Template};
+use rtm_pattern::{Pattern, PatternError, PatternErrorKind, Template};
+
+/// A left side too deep for the stack to order definitions by: the
+/// `General::stack` failure of the assignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooDeep;
 
 /// A rule: a left side, analyzed, and a right side ready to take the
 /// values of a match.
@@ -38,14 +43,20 @@ pub(crate) struct Rule {
 }
 
 impl Rule {
-    /// The rule `lhs -> rhs`.
+    /// The rule `lhs -> rhs`. `room` is the evaluator's stack check
+    /// ([`Pattern::guarded`]).
     ///
     /// # Errors
     ///
-    /// When `lhs` is a malformed pattern.
-    pub(crate) fn new(lhs: &Expr, rhs: &Expr) -> Result<Rule, PatternError> {
-        let pattern = Pattern::new(lhs)?;
-        let rhs = Template::new(rhs, pattern.names());
+    /// When `lhs` is a malformed pattern, or either side is too deep for
+    /// the stack.
+    pub(crate) fn new(
+        lhs: &Expr,
+        rhs: &Expr,
+        room: &dyn Fn() -> bool,
+    ) -> Result<Rule, PatternError> {
+        let pattern = Pattern::guarded(lhs, room)?;
+        let rhs = Template::guarded(rhs, pattern.names(), room)?;
         Ok(Rule {
             pattern,
             rhs,
@@ -57,10 +68,15 @@ impl Rule {
     ///
     /// # Errors
     ///
-    /// When `lhs` is a malformed pattern.
-    pub(crate) fn conditional(lhs: Expr, rhs: &Expr, test: &Expr) -> Result<Rule, PatternError> {
+    /// As [`new`](Self::new).
+    pub(crate) fn conditional(
+        lhs: Expr,
+        rhs: &Expr,
+        test: &Expr,
+        room: &dyn Fn() -> bool,
+    ) -> Result<Rule, PatternError> {
         let lhs = Expr::normal(system::Condition, [lhs, test.clone()]);
-        let mut rule = Rule::new(&lhs, rhs)?;
+        let mut rule = Rule::new(&lhs, rhs, room)?;
         rule.condition_on_right = true;
         Ok(rule)
     }
@@ -172,8 +188,13 @@ pub(crate) struct Rules {
 }
 
 impl Rules {
-    /// Adds `rule`, or replaces the rule with the same left side.
-    pub(crate) fn insert(&mut self, rule: Rule) {
+    /// Adds `rule`, or replaces the rule with the same left side. `room`
+    /// is the evaluator's stack check, for comparing left sides.
+    ///
+    /// # Errors
+    ///
+    /// When the left sides are too deep to compare; nothing is added.
+    pub(crate) fn insert(&mut self, rule: Rule, room: &dyn Fn() -> bool) -> Result<(), TooDeep> {
         let rule = Rc::new(rule);
         if let Some(key) = rule.pattern.literal() {
             match self.index.get(key) {
@@ -183,52 +204,66 @@ impl Rules {
                     self.literal.push(rule);
                 }
             }
-            return;
+            return Ok(());
         }
         let lhs = rule.lhs();
-        if let Some(i) = self
-            .patterns
-            .iter()
-            .position(|r| order::same_lhs(r.lhs(), lhs))
-        {
+        if let Some(i) = self.same(lhs, room)? {
             self.patterns[i] = rule;
-            return;
+            return Ok(());
         }
-        let at = self
-            .patterns
-            .iter()
-            .position(|r| order::more_specific(lhs, r.lhs()))
-            .unwrap_or(self.patterns.len());
+        let mut at = self.patterns.len();
+        for (i, r) in self.patterns.iter().enumerate() {
+            if order::more_specific(lhs, r.lhs(), room)? {
+                at = i;
+                break;
+            }
+        }
         self.patterns.insert(at, rule);
+        Ok(())
+    }
+
+    /// Where the pattern rule with the same left side as `lhs` is.
+    fn same(&self, lhs: &Expr, room: &dyn Fn() -> bool) -> Result<Option<usize>, TooDeep> {
+        for (i, r) in self.patterns.iter().enumerate() {
+            if order::same_lhs(r.lhs(), lhs, room)? {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
     }
 
     /// Adds `rule` after the others, or replaces the rule with the same left
     /// side: the order `DownValues[f] = {…}` gives.
-    pub(crate) fn push(&mut self, rule: Rule) {
-        let lhs = rule.lhs();
-        if rule.pattern.literal().is_none()
-            && let Some(i) = self
-                .patterns
-                .iter()
-                .position(|r| order::same_lhs(r.lhs(), lhs))
-        {
-            self.patterns[i] = Rc::new(rule);
-        } else if rule.pattern.literal().is_some() {
-            self.insert(rule);
-        } else {
-            self.patterns.push(Rc::new(rule));
+    ///
+    /// # Errors
+    ///
+    /// As [`insert`](Self::insert).
+    pub(crate) fn push(&mut self, rule: Rule, room: &dyn Fn() -> bool) -> Result<(), TooDeep> {
+        if rule.pattern.literal().is_some() {
+            return self.insert(rule, room);
         }
+        match self.same(rule.lhs(), room)? {
+            Some(i) => self.patterns[i] = Rc::new(rule),
+            None => self.patterns.push(Rc::new(rule)),
+        }
+        Ok(())
     }
 
     /// Removes the rule whose left side is the same as `lhs`; whether there
     /// was one.
-    pub(crate) fn remove(&mut self, lhs: &Expr) -> bool {
-        let Ok(pattern) = Pattern::new(lhs) else {
-            return false;
+    ///
+    /// # Errors
+    ///
+    /// As [`insert`](Self::insert).
+    pub(crate) fn remove(&mut self, lhs: &Expr, room: &dyn Fn() -> bool) -> Result<bool, TooDeep> {
+        let pattern = match Pattern::guarded(lhs, room) {
+            Ok(pattern) => pattern,
+            Err(error) if error.kind() == PatternErrorKind::TooDeep => return Err(TooDeep),
+            Err(_) => return Ok(false),
         };
         if let Some(key) = pattern.literal() {
             let Some(i) = self.index.remove(key) else {
-                return false;
+                return Ok(false);
             };
             self.literal.remove(i);
             for at in self.index.values_mut() {
@@ -236,19 +271,15 @@ impl Rules {
                     *at -= 1;
                 }
             }
-            return true;
+            return Ok(true);
         }
-        match self
-            .patterns
-            .iter()
-            .position(|r| order::same_lhs(r.lhs(), lhs))
-        {
+        Ok(match self.same(lhs, room)? {
             Some(i) => {
                 self.patterns.remove(i);
                 true
             }
             None => false,
-        }
+        })
     }
 
     /// Whether there are no rules.

@@ -29,49 +29,89 @@
 //!   same pattern and repeats its names at least where `q` does.
 //!
 //! The order this gives was checked against Mathematica's `DownValues`.
+//!
+//! The comparisons recurse through the left sides, so they take the
+//! evaluator's stack check, `room`, and give [`TooDeep`] when it fails.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use rtm_core::{Expr, ExprKind, SymbolId, system};
-use rtm_pattern::{NoEvaluation, Pattern};
+use rtm_pattern::{Bindings, Host, Pattern, Template};
+
+use super::TooDeep;
+
+/// The stack check of a comparison. Once it fails, every step of the
+/// comparison answers at once, and the answer is thrown away.
+struct Room<'r> {
+    check: &'r dyn Fn() -> bool,
+    out: Cell<bool>,
+}
+
+impl Room<'_> {
+    /// Whether there is no room to go one level deeper.
+    fn out(&self) -> bool {
+        if !self.out.get() && !(self.check)() {
+            self.out.set(true);
+        }
+        self.out.get()
+    }
+}
+
+/// `compare` run with the stack check `room`.
+fn guarded<T>(room: &dyn Fn() -> bool, compare: impl FnOnce(&Room<'_>) -> T) -> Result<T, TooDeep> {
+    let room = Room {
+        check: room,
+        out: Cell::new(false),
+    };
+    let answer = compare(&room);
+    if room.out.get() {
+        Err(TooDeep)
+    } else {
+        Ok(answer)
+    }
+}
 
 /// Whether a definition with left side `p` goes before one with `q`.
-pub(crate) fn more_specific(p: &Expr, q: &Expr) -> bool {
-    within(p, q) && !within(q, p)
+pub(crate) fn more_specific(p: &Expr, q: &Expr, room: &dyn Fn() -> bool) -> Result<bool, TooDeep> {
+    guarded(room, |room| within(p, q, room) && !within(q, p, room))
 }
 
 /// Whether everything `p` matches is matched by `q`, as far as the rules
 /// show.
-fn within(p: &Expr, q: &Expr) -> bool {
-    let repeated = repeated_names(q);
+fn within(p: &Expr, q: &Expr, room: &Room<'_>) -> bool {
+    let repeated = repeated_names(q, room);
     if repeated.is_empty() {
-        return one(p, q);
+        return one(p, q, room);
     }
     // `q` asks for equal parts: only the same pattern can be shown to.
-    same_up_to_names(p, q) && repeats_at_least(p, q)
+    same_up_to_names(p, q, room) && repeats_at_least(p, q, room)
 }
 
 /// Whether the single element `p` is within the single element `q`.
-fn one(p: &Expr, q: &Expr) -> bool {
+fn one(p: &Expr, q: &Expr, room: &Room<'_>) -> bool {
+    if room.out() {
+        return false;
+    }
     let (p, q) = (unwrap(p), unwrap(q));
-    if same_up_to_names(p, q) {
+    if same_up_to_names(p, q, room) {
         return true;
     }
     if !p.contains_pattern() {
-        return matches_literal(q, p);
+        return matches_literal(q, p, room);
     }
     match construct(p) {
         Some(system::Condition | system::PatternTest) if p.args().len() == 2 => {
-            return one(&p.args()[0], q);
+            return one(&p.args()[0], q, room);
         }
-        Some(system::Alternatives) => return p.args().iter().all(|a| one(a, q)),
+        Some(system::Alternatives) => return p.args().iter().all(|a| one(a, q, room)),
         _ => {}
     }
     match construct(q) {
-        Some(system::Alternatives) => q.args().iter().any(|b| one(p, b)),
+        Some(system::Alternatives) => q.args().iter().any(|b| one(p, b, room)),
         Some(system::Blank) => match q.args() {
-            [] => is_single(p),
-            [h] => has_head(p, h),
+            [] => is_single(p, room),
+            [h] => has_head(p, h, room),
             _ => false,
         },
         Some(_) => false,
@@ -80,20 +120,23 @@ fn one(p: &Expr, q: &Expr) -> bool {
             construct(p).is_none()
                 && !p.is_atom()
                 && !q.is_atom()
-                && one(p.head().expect("a call"), q.head().expect("a call"))
-                && sequence(p.args(), q.args())
+                && one(p.head().expect("a call"), q.head().expect("a call"), room)
+                && sequence(p.args(), q.args(), room)
         }
     }
 }
 
 /// Whether the single element `p` has head `h` whatever it matches.
-fn has_head(p: &Expr, h: &Expr) -> bool {
+fn has_head(p: &Expr, h: &Expr, room: &Room<'_>) -> bool {
+    if room.out() {
+        return false;
+    }
     match construct(p) {
         Some(system::Blank) => p.args().first() == Some(h),
         Some(system::Condition | system::PatternTest) if p.args().len() == 2 => {
-            has_head(unwrap(&p.args()[0]), h)
+            has_head(unwrap(&p.args()[0]), h, room)
         }
-        Some(system::Alternatives) => p.args().iter().all(|a| has_head(unwrap(a), h)),
+        Some(system::Alternatives) => p.args().iter().all(|a| has_head(unwrap(a), h, room)),
         Some(_) => false,
         None => match p.head() {
             Some(head) => !head.contains_pattern() && head == h,
@@ -103,14 +146,48 @@ fn has_head(p: &Expr, h: &Expr) -> bool {
 }
 
 /// Whether `p` stands for exactly one element.
-fn is_single(p: &Expr) -> bool {
-    matches!(item(p), Item::One(_))
+fn is_single(p: &Expr, room: &Room<'_>) -> bool {
+    matches!(item(p, room), Item::One(_))
 }
 
 /// Whether the pattern `q` matches the literal expression `p`, evaluating
 /// nothing.
-fn matches_literal(q: &Expr, p: &Expr) -> bool {
-    Pattern::new(q).is_ok_and(|q| q.matches(p, &mut NoEvaluation) == Ok(true))
+fn matches_literal(q: &Expr, p: &Expr, room: &Room<'_>) -> bool {
+    match Pattern::guarded(q, room.check) {
+        Ok(q) => q.matches(p, &mut Literal(room)) == Ok(true),
+        Err(_) => {
+            room.out();
+            false
+        }
+    }
+}
+
+/// A [`Host`] that evaluates nothing, as [`rtm_pattern::NoEvaluation`],
+/// and stops when out of room.
+struct Literal<'a, 'r>(&'a Room<'r>);
+
+impl Host for Literal<'_, '_> {
+    type Error = TooDeep;
+
+    fn condition(&mut self, test: &Template, _: &Bindings<'_>) -> Result<bool, TooDeep> {
+        Ok(test.expr().is_symbol(system::True))
+    }
+
+    fn test(&mut self, _: &Expr, _: &Expr) -> Result<bool, TooDeep> {
+        Ok(false)
+    }
+
+    fn default_value(&mut self, _: SymbolId, _: usize, _: usize) -> Result<Option<Expr>, TooDeep> {
+        Ok(None)
+    }
+
+    fn step(&mut self) -> Result<(), TooDeep> {
+        self.deeper()
+    }
+
+    fn deeper(&mut self) -> Result<(), TooDeep> {
+        if self.0.out() { Err(TooDeep) } else { Ok(()) }
+    }
 }
 
 /// An element of an argument sequence, for aligning sequences.
@@ -150,7 +227,10 @@ impl<'e> Item<'e> {
 }
 
 /// `e` as an element of an argument sequence.
-fn item(written: &Expr) -> Item<'_> {
+fn item<'e>(written: &'e Expr, room: &Room<'_>) -> Item<'e> {
+    if room.out() {
+        return Item::Opaque(written);
+    }
     let e = unwrap(written);
     let args = e.args();
     let run = |min, max, each| Item::Run {
@@ -159,7 +239,7 @@ fn item(written: &Expr) -> Item<'_> {
         max,
         each,
     };
-    let single = |p: &Expr| match item(p) {
+    let single = |p: &Expr| match item(p, room) {
         Item::One(each) => Some(each.clone()),
         _ => None,
     };
@@ -185,11 +265,13 @@ fn item(written: &Expr) -> Item<'_> {
             }
             None => Item::Opaque(written),
         },
-        (Some(system::Condition | system::PatternTest), [p, _]) => match item(p) {
+        (Some(system::Condition | system::PatternTest), [p, _]) => match item(p, room) {
             Item::One(_) => Item::One(e),
             _ => Item::Opaque(written),
         },
-        (Some(system::Alternatives), _) if args.iter().all(|a| matches!(item(a), Item::One(_))) => {
+        (Some(system::Alternatives), _)
+            if args.iter().all(|a| matches!(item(a, room), Item::One(_))) =>
+        {
             Item::One(e)
         }
         (
@@ -213,24 +295,27 @@ fn item(written: &Expr) -> Item<'_> {
 }
 
 /// The items of an argument sequence, `PatternSequence`s spread out.
-fn items(es: &[Expr]) -> Vec<Item<'_>> {
+fn items<'e>(es: &'e [Expr], room: &Room<'_>) -> Vec<Item<'e>> {
+    if room.out() {
+        return Vec::new();
+    }
     let mut out = Vec::with_capacity(es.len());
     for e in es {
         let bare = unwrap(e);
         if construct(bare) == Some(system::PatternSequence) {
-            out.extend(items(bare.args()));
+            out.extend(items(bare.args(), room));
         } else {
-            out.push(item(e));
+            out.push(item(e, room));
         }
     }
     out
 }
 
 /// Whether every sequence the arguments `ps` match is matched by `qs`.
-fn sequence(ps: &[Expr], qs: &[Expr]) -> bool {
-    let (ps, qs) = (items(ps), items(qs));
+fn sequence(ps: &[Expr], qs: &[Expr], room: &Room<'_>) -> bool {
+    let (ps, qs) = (items(ps, room), items(qs, room));
     let mut memo = HashMap::new();
-    aligned(&ps, &qs, 0, 0, &mut memo)
+    aligned(&ps, &qs, 0, 0, &mut memo, room)
 }
 
 /// Whether `ps[i..]` is within `qs[j..]`.
@@ -240,19 +325,24 @@ fn aligned(
     i: usize,
     j: usize,
     memo: &mut HashMap<(usize, usize), bool>,
+    room: &Room<'_>,
 ) -> bool {
+    if room.out() {
+        return false;
+    }
     if let Some(&known) = memo.get(&(i, j)) {
         return known;
     }
     let result = match qs.get(j) {
         None => i == ps.len(),
         Some(Item::One(q)) => {
-            matches!(ps.get(i), Some(Item::One(p)) if one(p, q))
-                && aligned(ps, qs, i + 1, j + 1, memo)
+            matches!(ps.get(i), Some(Item::One(p)) if one(p, q, room))
+                && aligned(ps, qs, i + 1, j + 1, memo, room)
         }
         Some(Item::Opaque(q)) => {
-            ps.get(i).is_some_and(|p| same_up_to_names(p.written(), q))
-                && aligned(ps, qs, i + 1, j + 1, memo)
+            ps.get(i)
+                .is_some_and(|p| same_up_to_names(p.written(), q, room))
+                && aligned(ps, qs, i + 1, j + 1, memo, room)
         }
         Some(Item::Run { min, max, each, .. }) => {
             // A run of p's items, of a length q's item allows, each within
@@ -261,7 +351,7 @@ fn aligned(
             let (mut lo, mut hi) = (0usize, 0usize);
             let mut k = i;
             loop {
-                if lo >= min && hi <= max && aligned(ps, qs, k, j + 1, memo) {
+                if lo >= min && hi <= max && aligned(ps, qs, k, j + 1, memo, room) {
                     break true;
                 }
                 let Some((pmin, pmax, p)) = ps.get(k).and_then(Item::run) else {
@@ -269,7 +359,7 @@ fn aligned(
                 };
                 lo = lo.saturating_add(pmin);
                 hi = hi.saturating_add(pmax);
-                if lo > max || !one(&p, each) {
+                if lo > max || !one(&p, each, room) {
                     break false;
                 }
                 k += 1;
@@ -334,16 +424,17 @@ pub(super) fn atom_head(e: &Expr) -> Option<SymbolId> {
 }
 
 /// Whether `a` and `b` are the same pattern when names are left out.
-fn same_up_to_names(a: &Expr, b: &Expr) -> bool {
+fn same_up_to_names(a: &Expr, b: &Expr, room: &Room<'_>) -> bool {
     let (a, b) = (strip_name(a), strip_name(b));
     if Expr::ptr_eq(a, b) {
         return true;
     }
     match (a.kind(), b.kind()) {
         (ExprKind::Normal { head: ha, args: xa }, ExprKind::Normal { head: hb, args: xb }) => {
-            xa.len() == xb.len()
-                && same_up_to_names(ha, hb)
-                && xa.iter().zip(xb).all(|(x, y)| same_up_to_names(x, y))
+            !room.out()
+                && xa.len() == xb.len()
+                && same_up_to_names(ha, hb, room)
+                && xa.iter().zip(xb).all(|(x, y)| same_up_to_names(x, y, room))
         }
         _ => a == b,
     }
@@ -358,12 +449,13 @@ fn strip_name(mut e: &Expr) -> &Expr {
 }
 
 /// The names `e` uses more than once.
-fn repeated_names(e: &Expr) -> Vec<SymbolId> {
+fn repeated_names(e: &Expr, room: &Room<'_>) -> Vec<SymbolId> {
     let mut counts: HashMap<SymbolId, usize> = HashMap::new();
     visit_names(
         e,
         &mut |name, _| *counts.entry(name).or_default() += 1,
         &mut Vec::new(),
+        room,
     );
     counts
         .into_iter()
@@ -373,35 +465,44 @@ fn repeated_names(e: &Expr) -> Vec<SymbolId> {
 
 /// Calls `f` with each name of `e` and where it is (the path of argument
 /// positions, a head being position 0), in order.
-fn visit_names(e: &Expr, f: &mut impl FnMut(SymbolId, &[usize]), path: &mut Vec<usize>) {
+fn visit_names(
+    e: &Expr,
+    f: &mut impl FnMut(SymbolId, &[usize]),
+    path: &mut Vec<usize>,
+    room: &Room<'_>,
+) {
     let ExprKind::Normal { head, args } = e.kind() else {
         return;
     };
+    if room.out() {
+        return;
+    }
     if let (Some(system::Pattern), [name, p]) = (construct(e), args)
         && let Some(id) = name.as_symbol()
     {
         f(id, path);
         // The pattern it names is at the same place, for comparing.
-        return visit_names(p, f, path);
+        return visit_names(p, f, path, room);
     }
     path.push(0);
-    visit_names(head, f, path);
+    visit_names(head, f, path, room);
     for (i, a) in args.iter().enumerate() {
         *path.last_mut().expect("pushed") = i + 1;
-        visit_names(a, f, path);
+        visit_names(a, f, path, room);
     }
     path.pop();
 }
 
 /// For `p` and `q` the same pattern up to names: whether `p` names the same
 /// at every two places where `q` does.
-fn repeats_at_least(p: &Expr, q: &Expr) -> bool {
+fn repeats_at_least(p: &Expr, q: &Expr, room: &Room<'_>) -> bool {
     let places = |e: &Expr| {
         let mut out: Vec<(Vec<usize>, SymbolId)> = Vec::new();
         visit_names(
             e,
             &mut |name, path| out.push((path.to_vec(), name)),
             &mut Vec::new(),
+            room,
         );
         out
     };
@@ -425,29 +526,33 @@ fn repeats_at_least(p: &Expr, q: &Expr) -> bool {
 /// `b` replaces one for `a`: as in Mathematica, the same up to a renaming
 /// of their names (conditions included), a name used only once counting as
 /// none (`x_g` and `_g` are the same), and `HoldPattern` as nothing.
-pub(crate) fn same_lhs(a: &Expr, b: &Expr) -> bool {
-    let (sa, sb) = (significant(a), significant(b));
-    let mut renaming = Renaming::default();
-    renaming.same(a, b, &sa, &sb)
+pub(crate) fn same_lhs(a: &Expr, b: &Expr, room: &dyn Fn() -> bool) -> Result<bool, TooDeep> {
+    guarded(room, |room| {
+        let (sa, sb) = (significant(a, room), significant(b, room));
+        let mut renaming = Renaming::default();
+        renaming.same(a, b, &sa, &sb, room)
+    })
 }
 
 /// The names of a left side that matter for sameness: those that occur
 /// more than once, as names or in conditions.
-fn significant(e: &Expr) -> Vec<SymbolId> {
+fn significant(e: &Expr, room: &Room<'_>) -> Vec<SymbolId> {
     let mut names = Vec::new();
-    visit_names(e, &mut |name, _| names.push(name), &mut Vec::new());
+    visit_names(e, &mut |name, _| names.push(name), &mut Vec::new(), room);
     names.sort_unstable_by_key(|n| n.index());
     names.dedup();
-    names.retain(|&name| occurrences(e, name) > 1);
+    names.retain(|&name| occurrences(e, name, room) > 1);
     names
 }
 
 /// How many times the symbol `id` occurs in `e`.
-fn occurrences(e: &Expr, id: SymbolId) -> usize {
+fn occurrences(e: &Expr, id: SymbolId, room: &Room<'_>) -> usize {
     match e.kind() {
         ExprKind::Symbol(s) if s == id => 1,
+        ExprKind::Normal { .. } if room.out() => 0,
         ExprKind::Normal { head, args } => {
-            occurrences(head, id) + args.iter().map(|a| occurrences(a, id)).sum::<usize>()
+            occurrences(head, id, room)
+                + args.iter().map(|a| occurrences(a, id, room)).sum::<usize>()
         }
         _ => 0,
     }
@@ -461,13 +566,24 @@ struct Renaming {
 }
 
 impl Renaming {
-    fn same(&mut self, a: &Expr, b: &Expr, sa: &[SymbolId], sb: &[SymbolId]) -> bool {
+    fn same(
+        &mut self,
+        a: &Expr,
+        b: &Expr,
+        sa: &[SymbolId],
+        sb: &[SymbolId],
+        room: &Room<'_>,
+    ) -> bool {
         let (a, b) = (self.bare(a, sa), self.bare(b, sb));
         match (a.kind(), b.kind()) {
             (ExprKind::Normal { head: ha, args: xa }, ExprKind::Normal { head: hb, args: xb }) => {
-                xa.len() == xb.len()
-                    && self.same(ha, hb, sa, sb)
-                    && xa.iter().zip(xb).all(|(x, y)| self.same(x, y, sa, sb))
+                !room.out()
+                    && xa.len() == xb.len()
+                    && self.same(ha, hb, sa, sb, room)
+                    && xa
+                        .iter()
+                        .zip(xb)
+                        .all(|(x, y)| self.same(x, y, sa, sb, room))
             }
             (ExprKind::Symbol(x), ExprKind::Symbol(y)) => {
                 match (sa.contains(&x), sb.contains(&y)) {

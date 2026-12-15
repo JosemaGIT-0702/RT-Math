@@ -227,6 +227,18 @@ pub trait Host {
     ///
     /// Stops matching.
     fn step(&mut self) -> Result<(), Self::Error>;
+
+    /// Called each time the matcher goes on with the rest of the pattern
+    /// after a part matched, which nests as deeply as the parts did: a
+    /// host whose stack is limited checks it here and in
+    /// [`step`](Self::step). Nothing by default.
+    ///
+    /// # Errors
+    ///
+    /// Stops matching.
+    fn deeper(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// A [`Host`] that evaluates nothing, for matching without an evaluator: a
@@ -344,13 +356,19 @@ impl<'p, H: Host> Matcher<'p, H> {
         }
     }
 
+    /// Goes on with the rest of the pattern, `next`, after a part matched.
+    fn go<B>(&mut self, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
+        host(self.host.deeper())?;
+        next(self)
+    }
+
     /// Matches `p` against all of `s`, calling `next` for each way.
     fn span<B>(&mut self, p: &Node, s: Span<'_>, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
         host(self.host.step())?;
         match p {
             Node::Literal(literal) => {
                 if matches!(s.items, [e] if e == literal) {
-                    next(self)
+                    self.go(&mut *next)
                 } else {
                     Continue(())
                 }
@@ -365,7 +383,7 @@ impl<'p, H: Host> Matcher<'p, H> {
                     .as_ref()
                     .is_none_or(|h| s.items.iter().all(|e| has_head(e, h)));
                 if fits && heads {
-                    next(self)
+                    self.go(&mut *next)
                 } else {
                     Continue(())
                 }
@@ -412,7 +430,7 @@ impl<'p, H: Host> Matcher<'p, H> {
                         let mut matched = false;
                         self.span(alt, s, &mut |m| {
                             matched = true;
-                            next(m)
+                            m.go(&mut *next)
                         })?;
                         if matched {
                             break;
@@ -427,7 +445,7 @@ impl<'p, H: Host> Matcher<'p, H> {
                 }
                 match pattern {
                     Some(p) => self.span(p, s, next),
-                    None => next(self),
+                    None => self.go(&mut *next),
                 }
             }
             Node::Sequence(items) => self.seq(items, s, next),
@@ -447,7 +465,7 @@ impl<'p, H: Host> Matcher<'p, H> {
                         return Continue(());
                     }
                 }
-                next(m)
+                m.go(&mut *next)
             }),
             Node::PatternTest { pattern, test } => self.span(pattern, s, &mut |m| {
                 if m.relaxed == 0 {
@@ -457,7 +475,7 @@ impl<'p, H: Host> Matcher<'p, H> {
                         }
                     }
                 }
-                next(m)
+                m.go(&mut *next)
             }),
             Node::Optional { pattern, default } => {
                 if !s.items.is_empty() {
@@ -501,11 +519,11 @@ impl<'p, H: Host> Matcher<'p, H> {
     /// the value it has.
     fn bind<B>(&mut self, slot: usize, v: Value, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
         match &self.values[slot] {
-            Some(old) if old.as_slice() == v.as_slice() => next(self),
+            Some(old) if old.as_slice() == v.as_slice() => self.go(&mut *next),
             Some(_) => Continue(()),
             None => {
                 self.values[slot] = Some(v);
-                let flow = next(self);
+                let flow = self.go(&mut *next);
                 self.values[slot] = None;
                 flow
             }
@@ -535,7 +553,7 @@ impl<'p, H: Host> Matcher<'p, H> {
                         return Continue(());
                     }
                     m.relaxed -= 1;
-                    let flow = next(m);
+                    let flow = m.go(&mut *next);
                     m.relaxed += 1;
                     flow
                 });
@@ -606,7 +624,7 @@ impl<'p, H: Host> Matcher<'p, H> {
         }
         let Some((first, rest)) = items.split_first() else {
             return if s.items.is_empty() {
-                next(self)
+                self.go(&mut *next)
             } else {
                 Continue(())
             };
@@ -670,7 +688,7 @@ impl<'p, H: Host> Matcher<'p, H> {
         let n = s.items.len();
         if n == 0 {
             if done >= min {
-                return next(self);
+                return self.go(&mut *next);
             }
             // One empty repetition stands for all that are missing:
             // `Repeated[___, {3}]` matches `f[]`.
@@ -690,7 +708,7 @@ impl<'p, H: Host> Matcher<'p, H> {
                 }
             }
             return if (min..=max).contains(&n) {
-                next(self)
+                self.go(&mut *next)
             } else {
                 Continue(())
             };
@@ -710,7 +728,7 @@ impl<'p, H: Host> Matcher<'p, H> {
             self.span(p, s.sub(0, k), &mut |m| {
                 m.repeat(r, s.sub(k, n), done + 1, &mut |m| {
                     matched = true;
-                    next(m)
+                    m.go(&mut *next)
                 })
             })?;
             if matched && !named {

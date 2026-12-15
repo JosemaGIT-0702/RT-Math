@@ -41,7 +41,9 @@ pub(crate) fn test_rules(ev: &mut Evaluator<'_>, e: &Expr) -> Result<Outcome> {
         let [lhs, rhs] = r.args() else {
             panic!("{r:?}")
         };
-        rules.insert(Rule::new(lhs, rhs).unwrap());
+        rules
+            .insert(Rule::new(lhs, rhs, &|| true).unwrap(), &|| true)
+            .unwrap();
     }
     let value = ev.apply_rules(&rules, x)?;
     let none = || Expr::symbol(SymbolId::intern("Global`noRule").unwrap());

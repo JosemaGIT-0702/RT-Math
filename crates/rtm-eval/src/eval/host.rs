@@ -8,13 +8,13 @@
 //! pattern tests, gives `Default` values, and counts the steps of a match
 //! against `$MatchStepLimit` (RFC 0007, "Pattern matching").
 
-use std::ops::ControlFlow::{self, Break};
+use std::ops::ControlFlow::{self, Break, Continue};
 
 use rtm_core::{Expr, SymbolId, system};
 use rtm_pattern::{Bindings, Host, Pattern, Template};
 
 use super::{Evaluator, Result, Stop};
-use crate::definitions::{Place, Rules};
+use crate::definitions::{Place, Rule, Rules};
 
 /// How often, in steps, a match checks the abort flag.
 const ABORT_CHECKS: u64 = 1 << 12;
@@ -23,7 +23,9 @@ impl Host for Evaluator<'_> {
     type Error = Stop;
 
     fn condition(&mut self, test: &Template, bindings: &Bindings<'_>) -> Result<bool> {
-        let test = test.instantiate(bindings);
+        let test = test
+            .instantiate_guarded(bindings, &self.room())
+            .ok_or(Stop::StackLimit)?;
         Ok(self.evaluate_nested(&test)?.is_symbol(system::True))
     }
 
@@ -66,6 +68,8 @@ impl Host for Evaluator<'_> {
     }
 
     fn step(&mut self) -> Result<()> {
+        // A step is a level of the matcher's recursion.
+        self.check_stack()?;
         self.match_steps += 1;
         if self.match_steps > self.session.settings.match_step_limit {
             return Err(Stop::MatchStepLimit);
@@ -74,6 +78,10 @@ impl Host for Evaluator<'_> {
             self.check_abort()?;
         }
         Ok(())
+    }
+
+    fn deeper(&mut self) -> Result<()> {
+        self.check_stack()
     }
 }
 
@@ -95,7 +103,6 @@ impl Evaluator<'_> {
     }
 
     /// Whether `pattern` matches `e`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "MatchQ comes in step 6e"))]
     pub(crate) fn matches(&mut self, pattern: &Pattern, e: &Expr) -> Result<bool> {
         Ok(self.for_each_match(pattern, e, |_| Break(()))?.is_break())
     }
@@ -108,13 +115,24 @@ impl Evaluator<'_> {
             return Ok(Some(rule.rhs.expr().clone()));
         }
         for rule in rules.patterns() {
-            let found =
-                self.for_each_match(&rule.pattern, e, |b| Break(rule.rhs.instantiate(b)))?;
-            if let Break(value) = found {
+            if let Some(value) = self.apply_rule(rule, e)? {
                 return Ok(Some(value));
             }
         }
         Ok(None)
+    }
+
+    /// The right side of `rule` given the values of its first match
+    /// against `e`, if it matches.
+    pub(crate) fn apply_rule(&mut self, rule: &Rule, e: &Expr) -> Result<Option<Expr>> {
+        let room = self.room();
+        let found = self.for_each_match(&rule.pattern, e, |b| {
+            Break(rule.rhs.instantiate_guarded(b, &room))
+        })?;
+        match found {
+            Break(value) => value.map(Some).ok_or(Stop::StackLimit),
+            Continue(()) => Ok(None),
+        }
     }
 }
 

@@ -40,8 +40,10 @@ impl Symbols {
             let mut lhs = vec![Expr::symbol(f)];
             lhs.extend(position.map(Expr::from));
             let lhs = Expr::normal(system::Default, lhs);
-            let rule = Rule::new(&lhs, &Expr::from(value)).expect("a literal left side");
-            symbols.rules_mut(f, Place::Default).insert(rule);
+            // Literal and shallow: no stack check needed.
+            let rule = Rule::new(&lhs, &Expr::from(value), &|| true).expect("a literal left side");
+            let rules = symbols.rules_mut(f, Place::Default);
+            rules.insert(rule, &|| true).expect("a literal left side");
         }
         symbols
     }

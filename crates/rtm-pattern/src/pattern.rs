@@ -287,7 +287,32 @@ impl Pattern {
     /// [`PatternError`] for the first malformed construct found, such as
     /// `Blank[1, 2]` or `Pattern[f[x], _]`.
     pub fn new(pattern: &Expr) -> Result<Pattern, PatternError> {
-        let mut analysis = Analysis::default();
+        Pattern::guarded(pattern, &|| true)
+    }
+
+    /// Analyzes `pattern`, as [`new`](Self::new) does, calling `room`
+    /// before going one level deeper into it: `room` tells whether the
+    /// stack has room for that, as the evaluator's stack check does. The
+    /// analysis recurses once per level of the pattern (its literal parts
+    /// excepted), so a pattern built deeper than the parser allows needs
+    /// this.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new), and [`TooDeep`](PatternErrorKind::TooDeep)
+    /// when `room` says no.
+    pub fn guarded<R: Fn() -> bool + ?Sized>(
+        pattern: &Expr,
+        room: &R,
+    ) -> Result<Pattern, PatternError> {
+        let mut analysis = Analysis {
+            room,
+            names: Vec::new(),
+            mixed: Vec::new(),
+            patterns: 0,
+            trace: Vec::new(),
+            scope: None,
+        };
         // Mathematica warns that a default at the top cannot be used
         // (`Optional::optloose`) and matches without it.
         let root = plain(analysis.node(pattern)?);
@@ -342,8 +367,9 @@ enum Shape {
     Sequence,
 }
 
-#[derive(Default)]
-struct Analysis {
+struct Analysis<'r, R: ?Sized> {
+    /// Whether the stack has room for one more level.
+    room: &'r R,
     /// Each name with the shape of the plain blanks it was seen with.
     names: Vec<(SymbolId, Shape)>,
     /// Names seen with both shapes.
@@ -362,10 +388,13 @@ struct Analysis {
 // as deep as the parser allows (`rtm_lang::MAX_DEPTH`) must fit a 2 MiB
 // thread in debug builds. `node` only dispatches, each construct has its
 // own function, and sequences are analyzed by a plain loop.
-impl Analysis {
+impl<R: Fn() -> bool + ?Sized> Analysis<'_, R> {
     fn node(&mut self, e: &Expr) -> Result<Node, PatternError> {
         if !e.contains_pattern() {
             return Ok(Node::Literal(e.clone()));
+        }
+        if !(self.room)() {
+            return Err(too_deep(e));
         }
         match e.kind() {
             ExprKind::Normal { head, args } => match head.as_symbol() {
@@ -494,7 +523,7 @@ impl Analysis {
             let names: Vec<SymbolId> = slots.iter().map(|&s| self.names[s].0).collect();
             Node::Condition {
                 pattern,
-                test: Template::new(&test, &names),
+                test: Template::guarded(&test, &names, self.room)?,
                 slots: slots.into_boxed_slice(),
             }
         } else {
@@ -598,6 +627,14 @@ impl Analysis {
             self.names.len() - 1
         }
     }
+}
+
+/// The error for running out of room at `e`, out of the way of the
+/// analysis' frames.
+#[cold]
+#[inline(never)]
+fn too_deep(e: &Expr) -> PatternError {
+    PatternError::new(PatternErrorKind::TooDeep, e)
 }
 
 /// Whether `id[...]` is a pattern construct, analyzed by
@@ -723,4 +760,4 @@ fn is_infinity(e: &Expr) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

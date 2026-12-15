@@ -165,12 +165,13 @@ pub(crate) fn argument_count(f: SymbolId, given: usize, expected: usize) -> Fail
     }
 }
 
-/// The failure for a call of `f` with `given` arguments when `min` or
-/// `max = min + 1` are expected: Mathematica's `argt`.
+/// The failure for a call of `f` with `given` arguments when `min` to
+/// `max` are expected: Mathematica's `argt` (`min` or `max`) or `argb`
+/// (between `min` and `max`).
 pub(crate) fn argument_range(f: SymbolId, given: usize, min: usize, max: usize) -> Failure {
-    debug_assert_eq!(min + 1, max, "argt names two counts");
+    let tag = if min + 1 == max { "argt" } else { "argb" };
     let params = [Expr::symbol(f), count(given), count(min), count(max)];
-    Failure::new(f, "argt", params)
+    Failure::new(f, tag, params)
 }
 
 /// The messages of malformed patterns, Mathematica's, under the symbols
@@ -228,9 +229,18 @@ pub(crate) fn pattern_failure(error: &PatternError) -> Failure {
         },
         PatternErrorKind::RepeatedRange => vec![count(2), construct],
         PatternErrorKind::MixedLength(name) => vec![Expr::symbol(name)],
+        PatternErrorKind::TooDeep => vec![],
         _ => vec![construct],
     };
     Failure::new(symbol, tag, params)
+}
+
+/// A left side too deep to order definitions by fails as a pattern too
+/// deep to analyze does.
+impl From<crate::definitions::TooDeep> for Failure {
+    fn from(_: crate::definitions::TooDeep) -> Failure {
+        Failure::new(system::General, "stack", [])
+    }
 }
 
 /// `n` as an expression.

@@ -296,18 +296,22 @@ fn assign(
         && rhs.has_head(system::Condition)
         && rhs.args().len() == 2
         && !matches!(places[0].1, Place::Default | Place::Message);
+    let room = ev.room();
     for (id, place) in places {
         let rule = if conditional {
             let [value, test] = rhs.args() else {
                 unreachable!("two arguments")
             };
-            Rule::conditional(lhs.clone(), value, test)
+            Rule::conditional(lhs.clone(), value, test, &room)
         } else {
-            Rule::new(&lhs, rhs)
+            Rule::new(&lhs, rhs, &room)
         };
-        match rule {
-            Ok(rule) => ev.session.define(id, place, rule),
+        let defined = match rule {
+            Ok(rule) => ev.session.define(id, place, rule, &room),
             Err(error) => return Ok(Err(pattern_failure(&error))),
+        };
+        if let Err(deep) = defined {
+            return Ok(Err(deep.into()));
         }
     }
     Ok(Ok(()))
@@ -351,6 +355,7 @@ fn set_values(
     if !value.has_head(system::List) {
         return Err(vlist());
     }
+    let room = ev.room();
     let mut rules = Rules::default();
     for rule in value.args() {
         let [l, r] = rule.args() else {
@@ -364,7 +369,8 @@ fn set_values(
             [inner] if l.has_head(system::HoldPattern) => inner,
             _ => l,
         };
-        rules.push(Rule::new(l, r).map_err(|e| pattern_failure(&e))?);
+        let rule = Rule::new(l, r, &room).map_err(|e| pattern_failure(&e))?;
+        rules.push(rule, &room)?;
     }
     ev.session.set_rules(id, place, rules);
     Ok(())
@@ -426,8 +432,13 @@ fn remove(ev: &mut Evaluator<'_>, lhs: &Expr, how: How) -> eval::Result<Result<(
         Target::Limit(limit) => limit.reset(&mut ev.session.settings),
         Target::Values(id, place) => ev.session.clear(id, &[place]),
         Target::Rules(places) => {
+            let room = ev.room();
             for (id, place) in places {
-                if !ev.session.undefine(id, place, &lhs) && place != Place::Own {
+                let removed = match ev.session.undefine(id, place, &lhs, &room) {
+                    Ok(removed) => removed,
+                    Err(deep) => return Ok(Err(deep.into())),
+                };
+                if !removed && place != Place::Own {
                     let failure = Failure::new(how.f, "norep", [lhs.clone(), Expr::symbol(id)]);
                     return Ok(Err(failure));
                 }

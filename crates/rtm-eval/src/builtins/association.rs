@@ -14,13 +14,24 @@ use rtm_core::{Expr, system};
 use super::{Builtin, Outcome};
 use crate::eval::{self, Evaluator};
 
-pub(super) const BUILTINS: &[Builtin] = &[Builtin {
-    symbol: system::Association,
-    attributes: &[HoldAllComplete, Protected],
-    messages: &[],
-    function: Some(association),
-    value: None,
-}];
+pub(super) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        symbol: system::Association,
+        attributes: &[HoldAllComplete, Protected],
+        messages: &[],
+        function: Some(association),
+        value: None,
+    },
+    // How `Position` writes the place of a value; looking values up with
+    // it comes with the functions on associations.
+    Builtin {
+        symbol: system::Key,
+        attributes: &[Protected],
+        messages: &[],
+        function: None,
+        value: None,
+    },
+];
 
 /// `Association[rules…]`, as in Mathematica: it evaluates its arguments
 /// itself, splicing sequences and flattening lists and associations into

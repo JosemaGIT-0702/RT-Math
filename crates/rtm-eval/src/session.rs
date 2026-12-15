@@ -15,7 +15,7 @@ use std::sync::mpsc::Sender;
 use rtm_core::{EvalStamp, system};
 use rtm_lang::{Contexts, Parsed, Parser, Warning};
 
-use crate::definitions::{Place, Rule, Rules};
+use crate::definitions::{Place, Rule, Rules, TooDeep};
 use crate::eval::{Evaluator, Source};
 use crate::failure::{Failure, Severity, location};
 use crate::kernel::{AbortHandle, Event, Input, Request};
@@ -147,25 +147,41 @@ impl Session {
 
     /// Adds `rule` to the definitions of `id` at `place`, replacing the one
     /// with the same left side. Expressions evaluated before are evaluated
-    /// again.
-    pub(crate) fn define(&mut self, id: rtm_core::SymbolId, place: Place, rule: Rule) {
-        self.symbols.rules_mut(id, place).insert(rule);
+    /// again. `room` is the evaluator's stack check.
+    ///
+    /// # Errors
+    ///
+    /// When the left sides are too deep to compare.
+    pub(crate) fn define(
+        &mut self,
+        id: rtm_core::SymbolId,
+        place: Place,
+        rule: Rule,
+        room: &dyn Fn() -> bool,
+    ) -> Result<(), TooDeep> {
+        self.symbols.rules_mut(id, place).insert(rule, room)?;
         self.stamp = EvalStamp::fresh();
+        Ok(())
     }
 
     /// Removes the definition of `id` at `place` whose left side is the
     /// same as `lhs`; whether there was one.
+    ///
+    /// # Errors
+    ///
+    /// As [`define`](Self::define).
     pub(crate) fn undefine(
         &mut self,
         id: rtm_core::SymbolId,
         place: Place,
         lhs: &rtm_core::Expr,
-    ) -> bool {
-        let removed = self.symbols.rules_mut(id, place).remove(lhs);
+        room: &dyn Fn() -> bool,
+    ) -> Result<bool, TooDeep> {
+        let removed = self.symbols.rules_mut(id, place).remove(lhs, room)?;
         if removed {
             self.stamp = EvalStamp::fresh();
         }
-        removed
+        Ok(removed)
     }
 
     /// Replaces the definitions of `id` at `place` with `rules`.

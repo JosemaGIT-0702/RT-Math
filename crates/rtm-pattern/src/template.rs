@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use rtm_core::{Expr, ExprKind, SymbolId, system};
 
 use crate::Bindings;
+use crate::error::{PatternError, PatternErrorKind};
 
 /// An expression with pattern names to replace by their values, prepared
 /// once, such as the right side of a rule `lhs :> rhs` for the names of
@@ -66,12 +67,38 @@ impl Template {
     /// Prepares `expr` for putting in the values of `names`, the names of
     /// a pattern ([`Pattern::names`](crate::Pattern::names)).
     pub fn new(expr: &Expr, names: &[SymbolId]) -> Template {
-        let renamed = renamed(expr, names);
-        Template {
+        Template::guarded(expr, names, &|| true).expect("room without limit")
+    }
+
+    /// Prepares `expr` as [`new`](Self::new) does, calling `room` before
+    /// going one level deeper into it (see
+    /// [`Pattern::guarded`](crate::Pattern::guarded)).
+    ///
+    /// # Errors
+    ///
+    /// [`TooDeep`](PatternErrorKind::TooDeep), about `expr`, when `room`
+    /// says no.
+    pub fn guarded<R: Fn() -> bool + ?Sized>(
+        expr: &Expr,
+        names: &[SymbolId],
+        room: &R,
+    ) -> Result<Template, PatternError> {
+        if names.is_empty() {
+            return Ok(Template {
+                expr: expr.clone(),
+                names: Box::new([]),
+                root: Node::Fixed(expr.clone()),
+            });
+        }
+        let deep = |_| PatternError::new(PatternErrorKind::TooDeep, expr);
+        let renamed = renamed(expr, names, room)
+            .map_err(deep)?
+            .unwrap_or_else(|| expr.clone());
+        Ok(Template {
             expr: expr.clone(),
             names: names.iter().map(|&n| Expr::symbol(n)).collect(),
-            root: node(&renamed, names),
-        }
+            root: node(&renamed, names, room).map_err(deep)?,
+        })
     }
 
     /// The expression the template was made from.
@@ -84,6 +111,20 @@ impl Template {
     /// `bindings` normally come from matching the pattern whose names the
     /// template was made for.
     pub fn instantiate(&self, bindings: &Bindings<'_>) -> Expr {
+        self.instantiate_guarded(bindings, &|| true)
+            .expect("room without limit")
+    }
+
+    /// The expression with the values of `bindings` put in, as
+    /// [`instantiate`](Self::instantiate) gives it, calling `room` before
+    /// going one level deeper (see
+    /// [`Pattern::guarded`](crate::Pattern::guarded)); `None` when `room`
+    /// says no.
+    pub fn instantiate_guarded<R: Fn() -> bool + ?Sized>(
+        &self,
+        bindings: &Bindings<'_>,
+        room: &R,
+    ) -> Option<Expr> {
         let value = |slot: usize| -> &[Expr] {
             let name = &self.names[slot];
             match bindings.lookup(name.as_symbol().expect("a name is a symbol")) {
@@ -91,7 +132,7 @@ impl Template {
                 None => std::slice::from_ref(name),
             }
         };
-        whole(&self.root, &value)
+        whole(&self.root, &value, room).ok()
     }
 
     /// Whether the template has no pattern names, so that instantiating
@@ -108,16 +149,36 @@ pub fn substitute(expr: &Expr, bindings: &Bindings<'_>) -> Expr {
     Template::new(expr, &names).instantiate(bindings)
 }
 
+/// Ran out of room on the stack.
+#[derive(Debug)]
+struct Deep;
+
+/// `f` of each of `xs`, in a vector of the exact size (collecting into a
+/// `Result` would not know it).
+fn each<T>(xs: &[Expr], mut f: impl FnMut(&Expr) -> Result<T, Deep>) -> Result<Vec<T>, Deep> {
+    let mut out = Vec::with_capacity(xs.len());
+    for x in xs {
+        out.push(f(x)?);
+    }
+    Ok(out)
+}
+
+/// Checks `room` before going one level deeper.
+fn enter<R: Fn() -> bool + ?Sized>(room: &R) -> Result<(), Deep> {
+    if room() { Ok(()) } else { Err(Deep) }
+}
+
 /// The template node of `e`, for the names `names`.
-fn node(e: &Expr, names: &[SymbolId]) -> Node {
-    match e.kind() {
+fn node<R: Fn() -> bool + ?Sized>(e: &Expr, names: &[SymbolId], room: &R) -> Result<Node, Deep> {
+    Ok(match e.kind() {
         ExprKind::Symbol(id) => match names.iter().position(|&n| n == id) {
             Some(slot) => Node::Name(slot),
             None => Node::Fixed(e.clone()),
         },
         ExprKind::Normal { head, args } => {
-            let head = node(head, names);
-            let args: Box<[Node]> = args.iter().map(|a| node(a, names)).collect();
+            enter(room)?;
+            let head = node(head, names, room)?;
+            let args = each(args, |a| node(a, names, room))?.into_boxed_slice();
             if matches!(head, Node::Fixed(_)) && args.iter().all(|a| matches!(a, Node::Fixed(_))) {
                 Node::Fixed(e.clone())
             } else {
@@ -128,7 +189,8 @@ fn node(e: &Expr, names: &[SymbolId]) -> Node {
             }
         }
         ExprKind::Association(a) => {
-            let rules: Box<[Node]> = a.rules().iter().map(|r| node(r, names)).collect();
+            enter(room)?;
+            let rules = each(a.rules(), |r| node(r, names, room))?.into_boxed_slice();
             if rules.iter().all(|r| matches!(r, Node::Fixed(_))) {
                 Node::Fixed(e.clone())
             } else {
@@ -136,43 +198,54 @@ fn node(e: &Expr, names: &[SymbolId]) -> Node {
             }
         }
         ExprKind::Number(_) | ExprKind::String(_) => Node::Fixed(e.clone()),
-    }
+    })
 }
 
 /// `node` with values put in, where it stands alone: the whole template or
 /// a head.
-fn whole<'v>(node: &Node, value: &impl Fn(usize) -> &'v [Expr]) -> Expr {
-    match node {
+fn whole<'v, R: Fn() -> bool + ?Sized>(
+    node: &Node,
+    value: &impl Fn(usize) -> &'v [Expr],
+    room: &R,
+) -> Result<Expr, Deep> {
+    Ok(match node {
         Node::Name(slot) => match value(*slot) {
             [one] => one.clone(),
             many => Expr::normal(system::Sequence, many.iter().cloned()),
         },
         _ => {
             let mut out = Vec::with_capacity(1);
-            spliced(node, value, &mut out);
+            spliced(node, value, &mut out, room)?;
             out.pop()
                 .unwrap_or_else(|| Expr::normal(system::Sequence, []))
         }
-    }
+    })
 }
 
 /// Pushes `node` with values put in onto `out`, splicing sequences.
-fn spliced<'v>(node: &Node, value: &impl Fn(usize) -> &'v [Expr], out: &mut Vec<Expr>) {
+fn spliced<'v, R: Fn() -> bool + ?Sized>(
+    node: &Node,
+    value: &impl Fn(usize) -> &'v [Expr],
+    out: &mut Vec<Expr>,
+    room: &R,
+) -> Result<(), Deep> {
     match node {
         Node::Fixed(e) => out.push(e.clone()),
         Node::Name(slot) => out.extend(value(*slot).iter().cloned()),
         Node::Call { head, args } => {
-            let head = whole(head, value);
+            enter(room)?;
+            let head = whole(head, value, room)?;
             let mut items = Vec::with_capacity(args.len());
             for a in args {
-                spliced(a, value, &mut items);
+                spliced(a, value, &mut items, room)?;
             }
             out.push(Expr::normal(head, items));
         }
         Node::Association(rules) => {
+            enter(room)?;
             let mut items = Vec::with_capacity(rules.len());
             for r in rules {
-                spliced(r, value, &mut items);
+                spliced(r, value, &mut items, room)?;
             }
             // A value that is not a rule leaves the call unevaluated.
             let a = Expr::association(items.iter().cloned())
@@ -180,51 +253,92 @@ fn spliced<'v>(node: &Node, value: &impl Fn(usize) -> &'v [Expr], out: &mut Vec<
             out.push(a);
         }
     }
+    Ok(())
 }
 
 /// `e` with the local variables of its scoping constructs renamed where
-/// their body contains one of `names` (see [`Template`]).
-fn renamed(e: &Expr, names: &[SymbolId]) -> Expr {
-    if !mentions(e, names) {
-        return e.clone();
-    }
+/// their body contains one of `names` (see [`Template`]); `None` when
+/// nothing is renamed. Only the bodies of scoping constructs are searched
+/// for `names`, so that the walk stays linear.
+fn renamed<R: Fn() -> bool + ?Sized>(
+    e: &Expr,
+    names: &[SymbolId],
+    room: &R,
+) -> Result<Option<Expr>, Deep> {
     let (head, args) = match e.kind() {
         ExprKind::Normal { head, args } => (head, args),
         ExprKind::Association(a) => {
-            let rules: Vec<Expr> = a.rules().iter().map(|r| renamed(r, names)).collect();
-            return Expr::association(rules).unwrap_or_else(|_| e.clone());
+            enter(room)?;
+            let Some(rules) = each_renamed(a.rules(), names, room)? else {
+                return Ok(None);
+            };
+            return Ok(Some(Expr::association(rules).unwrap_or_else(|_| e.clone())));
         }
-        _ => return e.clone(),
+        _ => return Ok(None),
     };
+    enter(room)?;
     // Rename this construct's variables first, then look inside, where
     // nested constructs may rename their own.
     if let Some(id) = head.as_symbol()
-        && let Some((vars, bodies)) = locals(id, args)
+        && let Some((vars, bodies)) = locals(id, args, room)?
     {
         let vars: Vec<SymbolId> = vars.into_iter().filter(|v| !names.contains(v)).collect();
-        if !vars.is_empty() && bodies.iter().any(|b| mentions(b, names)) {
+        if !vars.is_empty() && any_mentions(&bodies, names, room)? {
             let map: HashMap<SymbolId, Expr> = vars
                 .into_iter()
                 .filter_map(|v| Some((v, Expr::symbol(dollar(v)?))))
                 .collect();
-            let e = replaced(e, &map);
-            return children_renamed(&e, names);
+            let e = replaced(e, &map, room)?;
+            return Ok(Some(children_renamed(&e, names, room)?.unwrap_or(e)));
         }
     }
-    children_renamed(e, names)
+    children_renamed(e, names, room)
 }
 
-fn children_renamed(e: &Expr, names: &[SymbolId]) -> Expr {
+/// `e` with its head and arguments [`renamed`]; `None` when nothing is.
+fn children_renamed<R: Fn() -> bool + ?Sized>(
+    e: &Expr,
+    names: &[SymbolId],
+    room: &R,
+) -> Result<Option<Expr>, Deep> {
     let (Some(head), args) = (e.head(), e.args()) else {
-        return e.clone();
+        return Ok(None);
     };
-    Expr::normal(renamed(head, names), args.iter().map(|a| renamed(a, names)))
+    let new_head = renamed(head, names, room)?;
+    let new_args = each_renamed(args, names, room)?;
+    if new_head.is_none() && new_args.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Expr::normal(
+        new_head.unwrap_or_else(|| head.clone()),
+        new_args.unwrap_or_else(|| args.to_vec()),
+    )))
+}
+
+/// `es`, each [`renamed`]; `None` when none is.
+fn each_renamed<R: Fn() -> bool + ?Sized>(
+    es: &[Expr],
+    names: &[SymbolId],
+    room: &R,
+) -> Result<Option<Vec<Expr>>, Deep> {
+    let mut out: Option<Vec<Expr>> = None;
+    for (i, e) in es.iter().enumerate() {
+        if let Some(new) = renamed(e, names, room)? {
+            out.get_or_insert_with(|| es.to_vec())[i] = new;
+        }
+    }
+    Ok(out)
 }
 
 /// The local variables and the bodies of the scoping construct `id[args]`;
 /// `None` if it is not one.
-fn locals(id: SymbolId, args: &[Expr]) -> Option<(Vec<SymbolId>, Vec<&Expr>)> {
-    match (id, args) {
+#[expect(clippy::type_complexity, reason = "a private helper")]
+fn locals<'e, R: Fn() -> bool + ?Sized>(
+    id: SymbolId,
+    args: &'e [Expr],
+    room: &R,
+) -> Result<Option<(Vec<SymbolId>, Vec<&'e Expr>)>, Deep> {
+    Ok(match (id, args) {
         (system::Function, [vars, body, ..]) => {
             // `Function[Null, body, attributes]` has only slots.
             let vars = if vars.has_head(system::List) {
@@ -265,20 +379,30 @@ fn locals(id: SymbolId, args: &[Expr]) -> Option<(Vec<SymbolId>, Vec<&Expr>)> {
         )
         | (system::TagSet | system::TagSetDelayed, [_, lhs, rhs]) => {
             let mut vars = Vec::new();
-            let mut bodies = vec![rhs];
-            pattern_parts(lhs, &mut vars, &mut bodies);
+            let mut bodies = Vec::new();
+            pattern_parts(lhs, &mut vars, &mut bodies, room)?;
+            // Without variables the bodies do not matter.
+            if !vars.is_empty() {
+                bodies.push(rhs);
+            }
             Some((vars, bodies))
         }
         _ => None,
-    }
+    })
 }
 
 /// Collects the pattern names in `lhs` into `vars` and the tests of its
 /// conditions into `bodies`.
-fn pattern_parts<'e>(lhs: &'e Expr, vars: &mut Vec<SymbolId>, bodies: &mut Vec<&'e Expr>) {
+fn pattern_parts<'e, R: Fn() -> bool + ?Sized>(
+    lhs: &'e Expr,
+    vars: &mut Vec<SymbolId>,
+    bodies: &mut Vec<&'e Expr>,
+    room: &R,
+) -> Result<(), Deep> {
     let ExprKind::Normal { head, args } = lhs.kind() else {
-        return;
+        return Ok(());
     };
+    enter(room)?;
     if head.is_symbol(system::Pattern)
         && let Some(name) = args.first().and_then(Expr::as_symbol)
         && !vars.contains(&name)
@@ -289,40 +413,70 @@ fn pattern_parts<'e>(lhs: &'e Expr, vars: &mut Vec<SymbolId>, bodies: &mut Vec<&
         && let [p, test] = args
     {
         bodies.push(test);
-        pattern_parts(p, vars, bodies);
-        return;
+        return pattern_parts(p, vars, bodies, room);
     }
-    pattern_parts(head, vars, bodies);
+    pattern_parts(head, vars, bodies, room)?;
     for a in args {
-        pattern_parts(a, vars, bodies);
+        pattern_parts(a, vars, bodies, room)?;
     }
+    Ok(())
 }
 
 /// Whether one of `names` appears in `e`, heads included.
-fn mentions(e: &Expr, names: &[SymbolId]) -> bool {
-    match e.kind() {
+fn mentions<R: Fn() -> bool + ?Sized>(
+    e: &Expr,
+    names: &[SymbolId],
+    room: &R,
+) -> Result<bool, Deep> {
+    Ok(match e.kind() {
         ExprKind::Symbol(id) => names.contains(&id),
         ExprKind::Normal { head, args } => {
-            mentions(head, names) || args.iter().any(|a| mentions(a, names))
+            enter(room)?;
+            mentions(head, names, room)? || any_mentions(args, names, room)?
         }
-        ExprKind::Association(a) => a.rules().iter().any(|r| mentions(r, names)),
+        ExprKind::Association(a) => {
+            enter(room)?;
+            any_mentions(a.rules(), names, room)?
+        }
         ExprKind::Number(_) | ExprKind::String(_) => false,
+    })
+}
+
+/// Whether one of `names` appears in one of `es`.
+fn any_mentions<R: Fn() -> bool + ?Sized>(
+    es: &[impl core::borrow::Borrow<Expr>],
+    names: &[SymbolId],
+    room: &R,
+) -> Result<bool, Deep> {
+    for e in es {
+        if mentions(e.borrow(), names, room)? {
+            return Ok(true);
+        }
     }
+    Ok(false)
 }
 
 /// `e` with each symbol in `map` replaced, everywhere.
-fn replaced(e: &Expr, map: &HashMap<SymbolId, Expr>) -> Expr {
-    match e.kind() {
+fn replaced<R: Fn() -> bool + ?Sized>(
+    e: &Expr,
+    map: &HashMap<SymbolId, Expr>,
+    room: &R,
+) -> Result<Expr, Deep> {
+    Ok(match e.kind() {
         ExprKind::Symbol(id) => map.get(&id).cloned().unwrap_or_else(|| e.clone()),
         ExprKind::Normal { head, args } => {
-            Expr::normal(replaced(head, map), args.iter().map(|a| replaced(a, map)))
+            enter(room)?;
+            let head = replaced(head, map, room)?;
+            let args = each(args, |a| replaced(a, map, room))?;
+            Expr::normal(head, args)
         }
         ExprKind::Association(a) => {
-            let rules: Vec<Expr> = a.rules().iter().map(|r| replaced(r, map)).collect();
+            enter(room)?;
+            let rules = each(a.rules(), |r| replaced(r, map, room))?;
             Expr::association(rules).unwrap_or_else(|_| e.clone())
         }
         ExprKind::Number(_) | ExprKind::String(_) => e.clone(),
-    }
+    })
 }
 
 /// `v` renamed for a scoping construct: `y` becomes `y$` in the same

@@ -60,10 +60,10 @@
 //! `DownValues`, `UpValues`, `SubValues`, `DefaultValues` and `Messages`:
 //! definitions apply in the order of RFC 0007 ("Definitions"), message
 //! texts defined by programs are used, and the limits are assigned as
-//! variables; and `ReplaceAll`, `Replace` (with levels), `ReplaceRepeated`
-//! and `ReplaceList`. The matching functions (`MatchQ`, `Cases` …) come
-//! with the rest of step 6, operator forms (`ReplaceAll[rules]`) later;
-//! `Off`, `On`, `Quiet` and `Check` with step 10.
+//! variables; `ReplaceAll`, `Replace` (with levels), `ReplaceRepeated` and
+//! `ReplaceList`; and `MatchQ`, `Cases`, `Position`, `Count`, `FreeQ`,
+//! `MemberQ` and `DeleteCases`. Operator forms (`ReplaceAll[rules]`) come
+//! later, `Off`, `On`, `Quiet` and `Check` with step 10.
 
 mod attributes;
 mod builtins;

@@ -20,6 +20,7 @@ mod assignment;
 mod association;
 mod attributes;
 mod control;
+mod matching;
 mod messages;
 mod options;
 mod replace;
@@ -98,6 +99,7 @@ const TABLE: &[&[Builtin]] = &[
     symbols::BUILTINS,
     values::BUILTINS,
     replace::BUILTINS,
+    matching::BUILTINS,
 ];
 
 /// The messages of the evaluator itself, by symbol, whether the symbol is
@@ -152,6 +154,10 @@ const GENERAL: &[MessageText] = &[
         "Level specification `1` is not of the form n, {n} or {m, n}.",
     ),
     error("optx", "Unknown option `1` in `2`."),
+    error(
+        "argb",
+        "`1` called with `2` arguments; between `3` and `4` arguments are expected.",
+    ),
     error(
         "nonopt",
         "Options expected (instead of `1`) beyond position `2` in `3`. An option must be a rule or a list of rules.",

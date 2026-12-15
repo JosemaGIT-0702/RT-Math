@@ -8,7 +8,7 @@ use rtm_core::Expr;
 use rtm_lang::{Contexts, parse};
 
 use super::order::{more_specific, same_lhs};
-use super::{Rule, Rules};
+use super::{Rule, Rules, TooDeep};
 
 fn expr(src: &str) -> Expr {
     parse(src, &Contexts::default()).unwrap()
@@ -21,7 +21,8 @@ fn order(lhs: &[&str]) -> Vec<i64> {
     let mut rules = Rules::default();
     for (i, l) in lhs.iter().enumerate() {
         let n = i64::try_from(i + 1).unwrap();
-        rules.insert(Rule::new(&expr(l), &Expr::from(n)).unwrap());
+        let rule = Rule::new(&expr(l), &Expr::from(n), &|| true).unwrap();
+        rules.insert(rule, &|| true).unwrap();
     }
     rules
         .iter()
@@ -123,7 +124,7 @@ fn definitions_are_in_mathematicas_order() {
 
 #[test]
 fn specificity() {
-    let more = |p: &str, q: &str| more_specific(&expr(p), &expr(q));
+    let more = |p: &str, q: &str| more_specific(&expr(p), &expr(q), &|| true).unwrap();
     // Strict: nothing is more specific than itself.
     assert!(!more("f[x_]", "f[y_]"));
     assert!(more("f[1, x_]", "f[_, x_]"));
@@ -143,7 +144,7 @@ fn specificity() {
 
 #[test]
 fn sameness() {
-    let same = |a: &str, b: &str| same_lhs(&expr(a), &expr(b));
+    let same = |a: &str, b: &str| same_lhs(&expr(a), &expr(b), &|| true).unwrap();
     assert!(same("f[x_, y_]", "f[a_, b_]"));
     assert!(same("f[x_, x_]", "f[y_, y_]"));
     assert!(!same("f[x_, x_]", "f[x_, y_]"));
@@ -152,4 +153,23 @@ fn sameness() {
     assert!(same("f[x_g]", "f[_g]"));
     assert!(same("f[x_, y_]", "f[y_, x_]"));
     assert!(!same("f[x_]", "g[x_]"));
+}
+
+#[test]
+fn deep_left_sides_run_out_of_room() {
+    let (p, q) = (expr("f[x_, g[g[a]]]"), expr("f[y_, g[g[b]]]"));
+    let none = &|| false;
+    assert_eq!(more_specific(&p, &q, none), Err(TooDeep));
+    assert_eq!(same_lhs(&p, &q, none), Err(TooDeep));
+    assert_eq!(more_specific(&p, &q, &|| true), Ok(false));
+    // A definition that cannot be ordered is not added.
+    let mut rules = Rules::default();
+    let all = &|| true;
+    rules
+        .insert(Rule::new(&p, &Expr::from(1), all).unwrap(), all)
+        .unwrap();
+    let rule = Rule::new(&q, &Expr::from(2), all).unwrap();
+    assert_eq!(rules.insert(rule, none), Err(TooDeep));
+    assert_eq!(rules.remove(&p, none), Err(TooDeep));
+    assert_eq!(rules.iter().count(), 1);
 }
