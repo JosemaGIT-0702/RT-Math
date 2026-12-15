@@ -92,7 +92,7 @@ system_symbols! {
 
     // Functions and parts.
     Function, Slot, SlotSequence, Map, MapAll, Apply, MapApply, Composition,
-    RightComposition, Part, Span, All, Out, MessageName, Get, Put, PutAppend,
+    RightComposition, Part, Span, All, Out, MessageName, General, Get, Put, PutAppend,
 
     // Output forms and the session (the REPL recognizes these).
     FullForm, InputForm, TeXForm, Quit, Exit,

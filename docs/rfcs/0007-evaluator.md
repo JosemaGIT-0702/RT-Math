@@ -84,7 +84,8 @@ A **session** holds everything a running RT-Math program changes:
   the failures logged for the last input), `Off`/`On` state and message
   texts;
 - settings: `$RecursionLimit` (1024), `$IterationLimit` (4096),
-  `$MaxResultSize` (see "Resource limits");
+  `$MatchStepLimit` (10⁸, see "Pattern matching"), `$MaxResultSize` (see
+  "Resource limits");
 - the input history: `$Line`, `In`, `Out`, `%`.
 
 Two sessions in one process share expressions and symbol ids but nothing
@@ -225,8 +226,22 @@ symbol, a wrong argument count, a bad `Repeated` count, one name for both
 where Mathematica prints the message and lets the pattern match nothing
 (deviation 15). A match that backtracks for long is stopped by the abort
 flag, as in Mathematica, and also by a step limit, a session setting that
-gives a `Failure` when reached (its name and default are set with the
-matcher's callbacks).
+gives a `Failure` when reached: **`$MatchStepLimit`**, 10⁸ steps by default,
+counted afresh for each match of one pattern against one expression. A step
+is one attempt to match a part of the pattern against some elements; it
+costs 12–24 ns in a release build, so the default allows 1–2.5 s of
+backtracking *(decided 2026-12-15)*.
+
+**Callbacks.** `rtm-pattern` asks the evaluator, through its `Host` trait,
+to evaluate conditions and pattern tests, for `Default` values, and at each
+step whether to go on (the abort flag and `$MatchStepLimit`). As in
+Mathematica, a condition `p /; test` is evaluated as soon as `p` matches,
+and sees only the names in `p` (in `f[x_, y_ /; x < y]`, `x` has no value
+for the condition); `p ? test` applies `test` to each element `p` matched.
+A missing `Optional` element takes its default: it is tried present first,
+and `x_.` in `f[...]` asks for `Default[f]`, `Default[f, i]` or
+`Default[f, i, n]` in that order, `i` being its position and `n` the
+number of arguments of the pattern.
 
 **Consequence of deviation 9.** When a pattern can match an `Orderless`
 expression in several ways, the **first** match found follows RT-Math's

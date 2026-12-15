@@ -50,6 +50,10 @@ pub enum PatternErrorKind {
     /// The second argument of `Except` cannot match exactly one element:
     /// `Except[a, __]`, `Except[a, PatternSequence[]]` (`Except::lenmod`).
     ExceptLength,
+    /// An `Optional` directly inside `Pattern`, `PatternTest`, `Condition`
+    /// or `Optional`, where it can never be missing: `x:(_:1)`,
+    /// `(x_:1)?test`, `(x_:1) /; test` (`General::patop`).
+    OptionalPlacement,
     /// One name stands for a single element and for a sequence:
     /// `f[x_, x__]` (`Pattern::patv`).
     MixedLength(SymbolId),
@@ -106,6 +110,7 @@ impl PatternError {
             PatternErrorKind::RepeatedRange => (system::Repeated, "range"),
             PatternErrorKind::RepeatedOrder => (system::Repeated, "order"),
             PatternErrorKind::ExceptLength => (system::Except, "lenmod"),
+            PatternErrorKind::OptionalPlacement => (system::General, "patop"),
             PatternErrorKind::MixedLength(_) => (system::Pattern, "patv"),
             PatternErrorKind::Unavailable => (head(), "unavail"),
         }
@@ -135,6 +140,9 @@ impl fmt::Display for PatternError {
                 "range specification in integers (max or {min, max}) expected in Repeated",
             ),
             PatternErrorKind::RepeatedOrder => f.write_str("range out of order in Repeated"),
+            PatternErrorKind::OptionalPlacement => {
+                f.write_str("pattern contains an inappropriate optional object")
+            }
             PatternErrorKind::ExceptLength => f.write_str(
                 "a variable-length pattern is not allowed as the second argument in Except",
             ),

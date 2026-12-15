@@ -68,7 +68,10 @@ fn lengths() {
         ("_", (1, Some(1))),
         ("x__", (1, None)),
         ("___h", (0, None)),
-        ("x_:0", (0, Some(1))),
+        // A default counts only where an element can be missing.
+        ("x_:0", (1, Some(1))),
+        ("PatternSequence[x_:0, _]", (1, Some(2))),
+        ("Alternatives[x_:0, __]", (1, None)),
         ("a | __", (1, None)),
         ("a | ___", (0, None)),
         ("a..", (1, None)),
@@ -177,6 +180,10 @@ fn malformed_patterns() {
             (system::Except, "lenmod"),
         ),
         ("Except[b, a | __]", (system::Except, "lenmod")),
+        ("f[x:(_:1)]", (system::General, "patop")),
+        ("f[(x_:1)?IntegerQ]", (system::General, "patop")),
+        ("f[Condition[x_:1, True]]", (system::General, "patop")),
+        ("f[Optional[x_:1, 2]]", (system::General, "patop")),
         ("f[x_, x__]", (pattern_, "patv")),
         ("f[x___, g[x_]]", (pattern_, "patv")),
         (
@@ -233,4 +240,47 @@ fn error_messages() {
         message("f[x_, x__]"),
         "name x used for both fixed and variable length patterns"
     );
+}
+
+#[test]
+fn defaults() {
+    let default = |src: &str, arg: usize| -> Option<(String, usize, usize)> {
+        let Node::Call { args, .. } = pattern(src).root else {
+            panic!("{src}")
+        };
+        let mut node = &args[arg].node;
+        while let Node::Longest(p) | Node::Shortest(p) = node {
+            node = p;
+        }
+        let Node::Optional { default, .. } = node else {
+            panic!("{src}")
+        };
+        match default.as_ref()? {
+            Default::Lookup {
+                head,
+                position,
+                count,
+            } => Some((head.name().short().to_string(), *position, *count)),
+            Default::Value(_) => Some(("value".to_string(), 0, 0)),
+        }
+    };
+    let lookup = |head: &str, i, n| Some((head.to_string(), i, n));
+    assert_eq!(default("g[x_, y_., z_]", 1), lookup("g", 2, 3));
+    assert_eq!(default("g[Longest[x_.]]", 0), lookup("g", 1, 1));
+    assert_eq!(default("HoldPattern[g][x_.]", 0), lookup("g", 1, 1));
+    // PatternSequence[p] is p.
+    assert_eq!(default("g[PatternSequence[x_.]]", 0), lookup("g", 1, 1));
+    assert_eq!(default("g[x_:1]", 0), Some(("value".to_string(), 0, 0)));
+    // No symbol head to look up.
+    assert_eq!(default("_[x_.]", 0), None);
+    assert_eq!(default("g[1][x_.]", 0), None);
+    // A default only where an element can be missing.
+    assert!(matches!(pattern("x_:1").root, Node::Named { .. }));
+    let Node::Call { args, .. } = pattern("f[Alternatives[x_:1, y_]]").root else {
+        panic!()
+    };
+    let Node::Alternatives { alts, .. } = &args[0].node else {
+        panic!()
+    };
+    assert!(matches!(alts[0], Node::Named { .. }));
 }

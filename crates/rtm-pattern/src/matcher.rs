@@ -27,7 +27,7 @@ use core::ops::ControlFlow::{self, Break, Continue};
 
 use rtm_core::{Expr, ExprKind, SymbolId, system};
 
-use crate::pattern::{Blank, Item, Len, Node, Pattern};
+use crate::pattern::{Blank, Default, Item, Len, Node, Pattern};
 
 /// The value of a pattern name in a match: the elements it matched.
 #[derive(Debug, Clone)]
@@ -112,6 +112,8 @@ impl<'a> Span<'a> {
 pub struct Bindings<'m> {
     names: &'m [SymbolId],
     values: &'m [Option<Value>],
+    /// The slots that are visible, sorted; `None` for all.
+    visible: Option<&'m [usize]>,
 }
 
 impl<'m> Bindings<'m> {
@@ -121,65 +123,212 @@ impl<'m> Bindings<'m> {
     /// `None` when `name` is not a name of the pattern, or when this match
     /// gave it no value: it is in an alternative that was not used (`y` in
     /// `x_ | y_` matching with `x_`), or inside `Except`. Mathematica
-    /// replaces such a name with nothing, like an empty sequence.
+    /// replaces such a name with nothing, like an empty sequence. For a
+    /// condition ([`Host::condition`]), also `None` for the names outside
+    /// the condition's pattern.
     pub fn get(&self, name: SymbolId) -> Option<&'m [Expr]> {
         let slot = self.names.iter().position(|&n| n == name)?;
+        self.value(slot)
+    }
+
+    fn value(&self, slot: usize) -> Option<&'m [Expr]> {
+        if self
+            .visible
+            .is_some_and(|v| v.binary_search(&slot).is_err())
+        {
+            return None;
+        }
         self.values[slot].as_ref().map(Value::as_slice)
     }
 
     /// Each name of the pattern, in the order of
     /// [`Pattern::names`], with its value as [`get`](Self::get) gives it.
     pub fn iter(&self) -> impl Iterator<Item = (SymbolId, Option<&'m [Expr]>)> + 'm {
-        let values = self.values;
+        let this = *self;
         self.names
             .iter()
-            .zip(values)
-            .map(|(&name, value)| (name, value.as_ref().map(Value::as_slice)))
+            .enumerate()
+            .map(move |(slot, &name)| (name, this.value(slot)))
+    }
+}
+
+/// What matching asks of the evaluator: evaluating conditions and pattern
+/// tests, `Default` values, and whether to go on.
+///
+/// The evaluator (`rtm-eval`) implements it; [`NoEvaluation`] serves
+/// matching without one. An error from any method stops matching, and
+/// [`Pattern::for_each_match`] returns it.
+pub trait Host {
+    /// Why matching stopped: an abort, the step limit, an error in a
+    /// condition.
+    type Error;
+
+    /// Whether the condition `test` of `p /; test` holds, once `p` has
+    /// matched: `test` with the names in `bindings` replaced by their
+    /// values evaluates to `True` (anything else is false). As in
+    /// Mathematica, `bindings` has only the names in `p`, and names without
+    /// a value stay as they are: in `f[x_, y_ /; x < y]`, `x` has no value
+    /// for the condition, though it is bound before `y`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever stops the evaluation.
+    fn condition(&mut self, test: &Expr, bindings: &Bindings<'_>) -> Result<bool, Self::Error>;
+
+    /// Whether `test[e]` evaluates to `True`, for an element `e` matched by
+    /// `p` in `p ? test`. `e` is evaluated as an argument of `test` would
+    /// be, as in Mathematica: `Hold[1 + 1]` matches `Hold[_ ? (# == 2 &)]`.
+    /// For a sequence, each element is tested in turn.
+    ///
+    /// # Errors
+    ///
+    /// Whatever stops the evaluation.
+    fn test(&mut self, test: &Expr, e: &Expr) -> Result<bool, Self::Error>;
+
+    /// The value of a missing `Optional[p]` (`x_.`) written as argument
+    /// `position` (from 1) of a pattern `head[...]` with `count`
+    /// arguments; `None` when `head` has no `Default`. Mathematica uses
+    /// the first of `Default[head]`, `Default[head, position]` and
+    /// `Default[head, position, count]` that is defined.
+    ///
+    /// # Errors
+    ///
+    /// Whatever stops the evaluation.
+    fn default_value(
+        &mut self,
+        head: SymbolId,
+        position: usize,
+        count: usize,
+    ) -> Result<Option<Expr>, Self::Error>;
+
+    /// Called at each step of matching: each time the matcher tries a part
+    /// of the pattern against some elements. The evaluator checks its abort
+    /// flag and counts steps against its limit here.
+    ///
+    /// # Errors
+    ///
+    /// Stops matching.
+    fn step(&mut self) -> Result<(), Self::Error>;
+}
+
+/// A [`Host`] that evaluates nothing, for matching without an evaluator: a
+/// condition holds only when it is literally `True`, a pattern test never
+/// holds, no head has a `Default`, and matching always goes on.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoEvaluation;
+
+impl Host for NoEvaluation {
+    type Error = core::convert::Infallible;
+
+    fn condition(&mut self, test: &Expr, _: &Bindings<'_>) -> Result<bool, Self::Error> {
+        Ok(test.is_symbol(system::True))
+    }
+
+    fn test(&mut self, _: &Expr, _: &Expr) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
+    fn default_value(
+        &mut self,
+        _: SymbolId,
+        _: usize,
+        _: usize,
+    ) -> Result<Option<Expr>, Self::Error> {
+        Ok(None)
+    }
+
+    fn step(&mut self) -> Result<(), Self::Error> {
+        Ok(())
     }
 }
 
 impl Pattern {
     /// Whether the pattern matches `expr`.
-    pub fn matches(&self, expr: &Expr) -> bool {
-        self.for_each_match(expr, |_| Break(())).is_break()
+    ///
+    /// # Errors
+    ///
+    /// The host's error, if it stopped matching.
+    pub fn matches<H: Host>(&self, expr: &Expr, host: &mut H) -> Result<bool, H::Error> {
+        Ok(self.for_each_match(expr, host, |_| Break(()))?.is_break())
     }
 
     /// Calls `f` with each match of the pattern against `expr`, in
     /// Mathematica's order (see `ReplaceList`), until `f` returns
     /// [`Break`]; gives what `f` broke with, or [`Continue`] when every
-    /// match was tried.
+    /// match was tried. `host` evaluates conditions and tests.
     ///
     /// The same values can come more than once, as in Mathematica:
     /// `f[y_ | y_]` matches `f[a]` twice.
-    pub fn for_each_match<B>(
+    ///
+    /// # Errors
+    ///
+    /// The host's error, if it stopped matching.
+    pub fn for_each_match<H: Host, B>(
         &self,
         expr: &Expr,
+        host: &mut H,
         mut f: impl FnMut(&Bindings<'_>) -> ControlFlow<B>,
-    ) -> ControlFlow<B> {
+    ) -> Result<ControlFlow<B>, H::Error> {
         let names = self.names();
         let mut m = Matcher {
             values: vec![None; names.len()],
+            names,
+            host,
+            relaxed: 0,
         };
-        m.span(&self.root, Span::one(expr), &mut |m| {
-            f(&Bindings {
-                names,
-                values: &m.values,
-            })
-        })
+        let flow = m.span(
+            &self.root,
+            Span::one(expr),
+            &mut |m| match f(&m.bindings()) {
+                Break(b) => Break(Ok(b)),
+                Continue(()) => Continue(()),
+            },
+        );
+        match flow {
+            Break(Ok(b)) => Ok(Break(b)),
+            Break(Err(e)) => Err(e),
+            Continue(()) => Ok(Continue(())),
+        }
     }
 }
 
-/// What to do after a part of the pattern matched: match the rest.
-type Next<'k, B> = &'k mut dyn FnMut(&mut Matcher) -> ControlFlow<B>;
+/// The matcher's control flow: [`Break`] with `Ok` when the caller's
+/// function broke, with `Err` when the host stopped matching.
+type Flow<B, E> = ControlFlow<Result<B, E>>;
 
-struct Matcher {
-    /// The value of each name slot, `None` while unbound.
-    values: Vec<Option<Value>>,
+/// What to do after a part of the pattern matched: match the rest.
+type Next<'k, 'p, H, B> = &'k mut dyn FnMut(&mut Matcher<'p, H>) -> Flow<B, <H as Host>::Error>;
+
+/// A host result in the matcher's control flow: an error breaks.
+fn host<T, B, E>(r: Result<T, E>) -> ControlFlow<Result<B, E>, T> {
+    match r {
+        Ok(t) => Continue(t),
+        Err(e) => Break(Err(e)),
+    }
 }
 
-impl Matcher {
+struct Matcher<'p, H> {
+    /// The value of each name slot, `None` while unbound.
+    values: Vec<Option<Value>>,
+    names: &'p [SymbolId],
+    host: &'p mut H,
+    /// Above 0 while a default value is matched: conditions and tests are
+    /// then not checked, as in Mathematica.
+    relaxed: u32,
+}
+
+impl<'p, H: Host> Matcher<'p, H> {
+    fn bindings(&self) -> Bindings<'_> {
+        Bindings {
+            names: self.names,
+            values: &self.values,
+            visible: None,
+        }
+    }
+
     /// Matches `p` against all of `s`, calling `next` for each way.
-    fn span<B>(&mut self, p: &Node, s: Span<'_>, next: Next<'_, B>) -> ControlFlow<B> {
+    fn span<B>(&mut self, p: &Node, s: Span<'_>, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
+        host(self.host.step())?;
         match p {
             Node::Literal(literal) => {
                 if matches!(s.items, [e] if e == literal) {
@@ -212,16 +361,7 @@ impl Matcher {
                 {
                     return Continue(());
                 }
-                self.span(pattern, s, &mut |m| match &m.values[slot] {
-                    Some(v) if v.as_slice() == s.items => next(m),
-                    Some(_) => Continue(()),
-                    None => {
-                        m.values[slot] = Some(s.value());
-                        let flow = next(m);
-                        m.values[slot] = None;
-                        flow
-                    }
-                })
+                self.span(pattern, s, &mut |m| m.bind(slot, s.value(), &mut *next))
             }
             Node::Call { head, args, len } => {
                 let [e] = s.items else {
@@ -264,7 +404,7 @@ impl Matcher {
                 Continue(())
             }
             Node::Except { except, pattern } => {
-                if s.items.len() != 1 || self.test(except, s) {
+                if s.items.len() != 1 || host(self.test(except, s))? {
                     return Continue(());
                 }
                 match pattern {
@@ -273,21 +413,112 @@ impl Matcher {
                 }
             }
             Node::Sequence(items) => self.seq(items, s, next),
-            // Phase 2 step 4c (Condition, PatternTest, Optional) and 4d
-            // (Repeated, Longest, Shortest): they match nothing until then.
-            Node::Condition { .. }
-            | Node::PatternTest { .. }
-            | Node::Optional { .. }
-            | Node::Repeated { .. }
-            | Node::Longest(_)
-            | Node::Shortest(_) => Continue(()),
+            Node::Condition {
+                pattern,
+                test,
+                slots,
+            } => self.span(pattern, s, &mut |m| {
+                if m.relaxed == 0 {
+                    // The fields are borrowed apart, as the host is mutable.
+                    let bindings = Bindings {
+                        names: m.names,
+                        values: &m.values,
+                        visible: Some(slots),
+                    };
+                    if !host(m.host.condition(test, &bindings))? {
+                        return Continue(());
+                    }
+                }
+                next(m)
+            }),
+            Node::PatternTest { pattern, test } => self.span(pattern, s, &mut |m| {
+                if m.relaxed == 0 {
+                    for e in s.items {
+                        if !host(m.host.test(test, e))? {
+                            return Continue(());
+                        }
+                    }
+                }
+                next(m)
+            }),
+            Node::Optional { pattern, default } => {
+                if !s.items.is_empty() {
+                    return self.span(pattern, s, next);
+                }
+                match default {
+                    None => self.span(pattern, s, next),
+                    Some(Default::Value(d)) => self.default(pattern, d, next),
+                    Some(Default::Lookup {
+                        head,
+                        position,
+                        count,
+                    }) => match host(self.host.default_value(*head, *position, *count))? {
+                        Some(d) => self.default(pattern, &d, next),
+                        None => Continue(()),
+                    },
+                }
+            }
+            // Phase 2 step 4d: they match nothing until then.
+            Node::Repeated { .. } | Node::Longest(_) | Node::Shortest(_) => Continue(()),
+        }
+    }
+
+    /// Gives `slot` the value `v` while `next` runs, or checks `v` against
+    /// the value it has.
+    fn bind<B>(&mut self, slot: usize, v: Value, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
+        match &self.values[slot] {
+            Some(old) if old.as_slice() == v.as_slice() => next(self),
+            Some(_) => Continue(()),
+            None => {
+                self.values[slot] = Some(v);
+                let flow = next(self);
+                self.values[slot] = None;
+                flow
+            }
+        }
+    }
+
+    /// Matches the default value `d` of a missing `Optional` element
+    /// against its pattern `p`, as Mathematica does: conditions and tests
+    /// are not checked, and a name around the whole pattern takes the
+    /// default whatever it is (`x_Integer : a` gives `x = a`). Inside,
+    /// the default must have the pattern's shape: `Optional[g[x_], g[5]]`
+    /// gives `x = 5`, and `Optional[g[x_], h[5]]` does not match. The
+    /// default matches in one way at most.
+    fn default<B>(&mut self, p: &Node, d: &Expr, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
+        match p {
+            Node::Condition { pattern, .. } | Node::PatternTest { pattern, .. } => {
+                self.default(pattern, d, next)
+            }
+            Node::Named { slot, .. } => self.bind(*slot, Value::One(d.clone()), next),
+            // Only the first way counts: `Optional[x_ | y_, a]` gives
+            // `x = a` alone.
+            _ => {
+                self.relaxed += 1;
+                let mut first = true;
+                let flow = self.span(p, Span::one(d), &mut |m| {
+                    if !core::mem::take(&mut first) {
+                        return Continue(());
+                    }
+                    m.relaxed -= 1;
+                    let flow = next(m);
+                    m.relaxed += 1;
+                    flow
+                });
+                self.relaxed -= 1;
+                flow
+            }
         }
     }
 
     /// Whether `p` matches all of `s`, in at least one way. The names it
     /// binds keep no value.
-    fn test(&mut self, p: &Node, s: Span<'_>) -> bool {
-        self.span(p, s, &mut |_| Break(())).is_break()
+    fn test(&mut self, p: &Node, s: Span<'_>) -> Result<bool, H::Error> {
+        match self.span::<()>(p, s, &mut |_| Break(Ok(()))) {
+            Break(Ok(())) => Ok(true),
+            Break(Err(e)) => Err(e),
+            Continue(()) => Ok(false),
+        }
     }
 
     /// Matches the call pattern `head[args]`, which takes `len` arguments,
@@ -298,8 +529,8 @@ impl Matcher {
         args: &[Item],
         len: Len,
         e: &Expr,
-        next: Next<'_, B>,
-    ) -> ControlFlow<B> {
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
         let (Some(h), n) = (e.head(), e.args().len()) else {
             return Continue(());
         };
@@ -320,7 +551,12 @@ impl Matcher {
     }
 
     /// Matches the sequence of patterns `items` against all of `s`.
-    fn seq<B>(&mut self, mut items: &[Item], mut s: Span<'_>, next: Next<'_, B>) -> ControlFlow<B> {
+    fn seq<B>(
+        &mut self,
+        mut items: &[Item],
+        mut s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
         // Leading items with a single way to match one element are checked
         // in a loop, so long literal argument lists do not nest calls.
         while let Some((first, rest)) = items.split_first() {
@@ -335,6 +571,7 @@ impl Matcher {
                     .is_some_and(|e| head.as_ref().is_none_or(|h| has_head(e, h))),
                 _ => break,
             };
+            host(self.host.step())?;
             if !single {
                 return Continue(());
             }
@@ -352,15 +589,28 @@ impl Matcher {
         if first.rest.min > n {
             return Continue(());
         }
-        // The lengths that leave the rest enough elements, shortest first.
+        // The lengths that leave the rest enough elements, shortest first;
+        // an Optional element tries to be there before taking its default.
         let shortest = first.len.min.max(n.saturating_sub(first.rest.max));
         let longest = first.len.max.min(n - first.rest.min);
-        for k in shortest..=longest {
+        let optional = shortest == 0 && is_optional(&first.node);
+        let from = if optional { 1 } else { shortest };
+        for k in (from..=longest).chain(optional.then_some(0)) {
             self.span(&first.node, s.sub(0, k), &mut |m| {
                 m.seq(rest, s.sub(k, n), &mut *next)
             })?;
         }
         Continue(())
+    }
+}
+
+/// Whether `node` is an `Optional` element, directly or under `Longest` or
+/// `Shortest`.
+fn is_optional(node: &Node) -> bool {
+    match node {
+        Node::Optional { .. } => true,
+        Node::Longest(p) | Node::Shortest(p) => is_optional(p),
+        _ => false,
     }
 }
 

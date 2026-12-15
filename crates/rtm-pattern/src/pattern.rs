@@ -77,6 +77,21 @@ pub(crate) enum Blank {
     NullSequence,
 }
 
+/// Where the value of a missing `Optional` element comes from.
+#[derive(Debug, Clone)]
+pub(crate) enum Default {
+    /// `p : value`.
+    Value(Expr),
+    /// `Optional[p]` as argument `position` (from 1) of a pattern
+    /// `head[...]` with `count` arguments: the session's `Default` values,
+    /// asked of the host.
+    Lookup {
+        head: SymbolId,
+        position: usize,
+        count: usize,
+    },
+}
+
 /// An element of a sequence of patterns: an argument of a call, or of
 /// `PatternSequence`.
 #[derive(Debug, Clone)]
@@ -135,23 +150,23 @@ pub(crate) enum Node {
         except: Box<Node>,
         pattern: Option<Box<Node>>,
     },
-    /// `p /; test`.
+    /// `p /; test`; `slots` are the names of `p`, the only ones `test`
+    /// sees, as in Mathematica.
     Condition {
         pattern: Box<Node>,
-        #[expect(dead_code, reason = "read by the matcher from Phase 2 step 4c")]
         test: Expr,
+        slots: Box<[usize]>,
     },
     /// `p ? test`.
-    PatternTest {
-        pattern: Box<Node>,
-        #[expect(dead_code, reason = "read by the matcher from Phase 2 step 4c")]
-        test: Expr,
-    },
-    /// `p : default`, or `Optional[p]` for the head's `Default`.
+    PatternTest { pattern: Box<Node>, test: Expr },
+    /// `p : default`, or `Optional[p]` for the head's `Default`: an
+    /// element `p` matches, or no element and the default. Only an argument
+    /// of a call or of `PatternSequence` can be missing; elsewhere analysis
+    /// keeps `p` alone, as Mathematica ignores the default there. `None`
+    /// for `Optional[p]` without a `Default` to look up.
     Optional {
         pattern: Box<Node>,
-        #[expect(dead_code, reason = "read by the matcher from Phase 2 step 4c")]
-        default: Option<Expr>,
+        default: Option<Default>,
     },
     /// `p..`, `p...` and their counts.
     Repeated {
@@ -209,7 +224,9 @@ impl Pattern {
     /// `Blank[1, 2]` or `Pattern[f[x], _]`.
     pub fn new(pattern: &Expr) -> Result<Pattern, PatternError> {
         let mut analysis = Analysis::default();
-        let root = analysis.node(pattern)?;
+        // Mathematica warns that a default at the top cannot be used
+        // (`Optional::optloose`) and matches without it.
+        let root = plain(analysis.node(pattern)?);
         if let Some(&name) = analysis.mixed.first() {
             return Err(PatternError::new(
                 PatternErrorKind::MixedLength(name),
@@ -259,6 +276,8 @@ struct Analysis {
     mixed: Vec<SymbolId>,
     /// How many `Pattern` constructs were analyzed so far.
     patterns: usize,
+    /// The slot of each `Pattern` construct analyzed so far, in order.
+    trace: Vec<usize>,
 }
 
 // The analysis recurses once per level of the pattern, so the functions on
@@ -307,6 +326,9 @@ impl Analysis {
                 count(e, args, 1, 1)?;
                 self.node(&args[0])
             }
+            // Mathematica matches `PatternSequence[p]` as `p`: an
+            // `Optional` in it takes the enclosing call's `Default`.
+            system::PatternSequence if args.len() == 1 => self.node(&args[0]),
             system::PatternSequence => Ok(Node::Sequence(items(self.nodes(args)?))),
             system::Longest | system::Shortest => self.extremum(id, e, args),
             _ => Err(PatternError::new(PatternErrorKind::Unavailable, e)),
@@ -315,6 +337,20 @@ impl Analysis {
 
     fn boxed(&mut self, e: &Expr) -> Result<Box<Node>, PatternError> {
         self.node(e).map(Box::new)
+    }
+
+    /// The pattern `e` of a `Pattern`, `PatternTest`, `Condition` or
+    /// `Optional` construct `outer`, which must not be an `Optional`
+    /// (`General::patop`): `x:(_:1)`, `(x_:1)?test`.
+    fn inner(&mut self, outer: &Expr, e: &Expr) -> Result<Box<Node>, PatternError> {
+        let node = self.node(e)?;
+        if matches!(node, Node::Optional { .. }) {
+            return Err(PatternError::new(
+                PatternErrorKind::OptionalPlacement,
+                outer,
+            ));
+        }
+        Ok(Box::new(node))
     }
 
     fn nodes(&mut self, es: &[Expr]) -> Result<Vec<Node>, PatternError> {
@@ -326,8 +362,23 @@ impl Analysis {
     }
 
     fn call(&mut self, head: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
-        let head = self.node(head)?;
-        let args = self.nodes(args)?;
+        let head = plain(self.node(head)?);
+        let mut args = self.nodes(args)?;
+        // `Optional[p]` arguments of `f[...]` take `f`'s Default values.
+        if let Node::Literal(h) = &head
+            && let Some(head) = h.as_symbol()
+        {
+            let count = args.len();
+            for (i, arg) in args.iter_mut().enumerate() {
+                if let Some(default @ None) = missing_default(arg) {
+                    *default = Some(Default::Lookup {
+                        head,
+                        position: i + 1,
+                        count,
+                    });
+                }
+            }
+        }
         Ok(call(head, args))
     }
 
@@ -339,9 +390,10 @@ impl Analysis {
         };
         self.patterns += 1;
         let slot = self.name(name, &args[1]);
+        self.trace.push(slot);
         Ok(Node::Named {
             slot,
-            pattern: self.boxed(&args[1])?,
+            pattern: self.inner(e, &args[1])?,
         })
     }
 
@@ -349,18 +401,26 @@ impl Analysis {
     fn optional(&mut self, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
         count(e, args, 1, 2)?;
         Ok(Node::Optional {
-            pattern: self.boxed(&args[0])?,
-            default: args.get(1).cloned(),
+            pattern: self.inner(e, &args[0])?,
+            default: args.get(1).cloned().map(Default::Value),
         })
     }
 
     /// `Condition[p, test]`, `PatternTest[p, test]`.
     fn tested(&mut self, id: SymbolId, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
         count(e, args, 2, 2)?;
-        let pattern = self.boxed(&args[0])?;
+        let mark = self.trace.len();
+        let pattern = self.inner(e, &args[0])?;
         let test = args[1].clone();
         Ok(if id == system::Condition {
-            Node::Condition { pattern, test }
+            let mut slots = self.trace[mark..].to_vec();
+            slots.sort_unstable();
+            slots.dedup();
+            Node::Condition {
+                pattern,
+                test,
+                slots: slots.into_boxed_slice(),
+            }
         } else {
             Node::PatternTest { pattern, test }
         })
@@ -368,7 +428,7 @@ impl Analysis {
 
     fn alternatives(&mut self, args: &[Expr]) -> Result<Node, PatternError> {
         let before = self.patterns;
-        let alts = self.nodes(args)?.into_boxed_slice();
+        let alts = self.nodes(args)?.into_iter().map(plain).collect();
         Ok(Node::Alternatives {
             alts,
             named: self.patterns > before,
@@ -395,9 +455,9 @@ impl Analysis {
         count(e, args, 1, 2)?;
         // Names inside the exception are never bound, but they still get
         // slots, so a match has a value for each name.
-        let except = self.boxed(&args[0])?;
+        let except = Box::new(plain(self.node(&args[0])?));
         let pattern = match args.get(1) {
-            Some(p) => Some(self.boxed(p)?),
+            Some(p) => Some(Box::new(plain(self.node(p)?))),
             None => None,
         };
         // Except matches one element, so its pattern must be able to;
@@ -471,6 +531,24 @@ fn is_construct(id: SymbolId) -> bool {
             | system::OrderlessPatternSequence
             | system::KeyValuePattern
     )
+}
+
+/// `node` where an element cannot be missing: an `Optional` is its pattern.
+fn plain(node: Node) -> Node {
+    match node {
+        Node::Optional { pattern, .. } => *pattern,
+        node => node,
+    }
+}
+
+/// The default of `node` if it is an `Optional`, directly or under
+/// `Longest` or `Shortest`.
+fn missing_default(node: &mut Node) -> Option<&mut Option<Default>> {
+    match node {
+        Node::Optional { default, .. } => Some(default),
+        Node::Longest(p) | Node::Shortest(p) => missing_default(p),
+        _ => None,
+    }
 }
 
 /// Checks that the construct `e` has `min` to `max` arguments `args`.

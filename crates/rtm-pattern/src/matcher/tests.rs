@@ -10,7 +10,7 @@ use rtm_core::{Expr, ExprKind, SymbolId, system};
 use rtm_lang::{Contexts, MAX_DEPTH, input_form, parse};
 use rtm_num::{Number, Rational};
 
-use crate::Pattern;
+use crate::{Bindings, Host, NoEvaluation, Pattern};
 
 /// `e` with the atoms evaluation makes: `<|...|>`, `Rational[n, d]` and
 /// `Complex[re, im]` written as calls become associations and numbers.
@@ -53,13 +53,146 @@ fn name(short: &str) -> SymbolId {
     SymbolId::intern(&format!("Global`{short}")).unwrap()
 }
 
-/// Every match of `p` against `e`, written as Mathematica writes
-/// `ReplaceList[e, p :> {{n1}, {n2}, ...}]` in `InputForm`, for the names
-/// `names`.
+fn print(e: &Expr) -> String {
+    input_form(e, &Contexts::default()).to_string()
+}
+
+/// Matching without evaluation.
+fn matches(p: &Pattern, e: &Expr) -> bool {
+    let Ok(matches) = p.matches(e, &mut NoEvaluation);
+    matches
+}
+
+/// A host with a tiny evaluator: enough of `IntegerQ`, `EvenQ`,
+/// `Positive`, `Length`, comparisons of integers and `SameQ` for the
+/// conditions and tests of [`CASES`]. It logs what it is asked, has the
+/// `Default` values `Default[g1] = 0`, `Default[g2, 2] = two` and
+/// `Default[g3, 2, 3] = twothree`, and stops after `limit` steps.
+#[derive(Default)]
+struct Toy {
+    log: Vec<String>,
+    steps: u64,
+    limit: Option<u64>,
+}
+
+/// Why [`Toy`] stopped.
+#[derive(Debug, PartialEq, Eq)]
+enum Stop {
+    Limit,
+    /// The condition `stop` was evaluated.
+    Condition,
+}
+
+impl Host for Toy {
+    type Error = Stop;
+
+    fn condition(&mut self, test: &Expr, bindings: &Bindings<'_>) -> Result<bool, Stop> {
+        let test = substituted(test, bindings);
+        self.log.push(format!("condition {}", print(&test)));
+        if test.is_symbol(name("stop")) {
+            return Err(Stop::Condition);
+        }
+        Ok(evaluated_toy(&test).is_symbol(system::True))
+    }
+
+    fn test(&mut self, test: &Expr, e: &Expr) -> Result<bool, Stop> {
+        let call = Expr::normal(test.clone(), [e.clone()]);
+        self.log.push(format!("test {}", print(&call)));
+        Ok(evaluated_toy(&call).is_symbol(system::True))
+    }
+
+    fn default_value(
+        &mut self,
+        head: SymbolId,
+        position: usize,
+        count: usize,
+    ) -> Result<Option<Expr>, Stop> {
+        let head_name = head.name();
+        self.log
+            .push(format!("default {} {position} {count}", head_name.short()));
+        Ok(match (head_name.short(), position, count) {
+            ("g1", _, _) => Some(Expr::from(0)),
+            ("g2", 2, _) => Some(expr("two")),
+            ("g3", 2, 3) => Some(expr("twothree")),
+            _ => None,
+        })
+    }
+
+    fn step(&mut self) -> Result<(), Stop> {
+        self.steps += 1;
+        match self.limit {
+            Some(limit) if self.steps > limit => Err(Stop::Limit),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `e` with the names that have values replaced by them, a sequence
+/// spliced among arguments.
+fn substituted(e: &Expr, b: &Bindings<'_>) -> Expr {
+    match e.kind() {
+        ExprKind::Symbol(id) => match b.get(id) {
+            Some([one]) => one.clone(),
+            Some(many) => Expr::normal(system::Sequence, many.iter().cloned()),
+            None => e.clone(),
+        },
+        ExprKind::Normal { head, args } => {
+            let mut out = Vec::new();
+            for a in args {
+                match a.as_symbol().and_then(|id| b.get(id)) {
+                    Some(values) => out.extend(values.iter().cloned()),
+                    None => out.push(substituted(a, b)),
+                }
+            }
+            Expr::normal(substituted(head, b), out)
+        }
+        _ => e.clone(),
+    }
+}
+
+/// The tiny evaluator of [`Toy`].
+fn evaluated_toy(e: &Expr) -> Expr {
+    let ExprKind::Normal { head, args } = e.kind() else {
+        return e.clone();
+    };
+    let args: Vec<Expr> = args.iter().map(evaluated_toy).collect();
+    let int = |a: &Expr| {
+        a.as_number()
+            .and_then(|n| n.as_integer())
+            .and_then(|i| i.to_i64())
+    };
+    let truth = |v: bool| Expr::symbol(if v { system::True } else { system::False });
+    let Some(h) = head.as_symbol() else {
+        return Expr::normal(head.clone(), args);
+    };
+    let h = h.name();
+    match (h.short(), &args[..]) {
+        ("IntegerQ", [a]) => truth(int(a).is_some()),
+        ("EvenQ", [a]) => truth(int(a).is_some_and(|i| i % 2 == 0)),
+        ("Positive", [a]) if int(a).is_some() => truth(int(a).is_some_and(|i| i > 0)),
+        ("Length", [a]) if a.has_head(system::List) => Expr::from(a.args().len() as i64),
+        ("SameQ", [a, b]) => truth(a == b),
+        (op, [a, b]) if int(a).is_some() && int(b).is_some() => {
+            let (a, b) = (int(a).unwrap(), int(b).unwrap());
+            match op {
+                "Greater" => truth(a > b),
+                "Less" => truth(a < b),
+                "GreaterEqual" => truth(a >= b),
+                "Equal" => truth(a == b),
+                _ => Expr::normal(head.clone(), args.clone()),
+            }
+        }
+        _ => Expr::normal(head.clone(), args.clone()),
+    }
+}
+
+/// Every match of `p` against `e` with [`Toy`], written as Mathematica
+/// writes `ReplaceList[e, p :> {{n1}, {n2}, ...}]` in `InputForm`, for the
+/// names `names`.
 fn replace_list(e: &str, p: &str, names: &str) -> String {
     let names: Vec<SymbolId> = names.split_whitespace().map(name).collect();
     let mut all = Vec::new();
-    let flow = pattern(p).for_each_match(&expr(e), |b| {
+    let flow = pattern(p).for_each_match(&expr(e), &mut Toy::default(), |b| {
         let values = names.iter().map(|&n| {
             let value = b.get(n).unwrap_or_default();
             Expr::normal(system::List, value.iter().cloned())
@@ -67,13 +200,13 @@ fn replace_list(e: &str, p: &str, names: &str) -> String {
         all.push(Expr::normal(system::List, values));
         ControlFlow::<()>::Continue(())
     });
-    assert!(flow.is_continue());
-    let all = Expr::normal(system::List, all);
-    input_form(&all, &Contexts::default()).to_string()
+    assert!(flow.unwrap().is_continue());
+    print(&Expr::normal(system::List, all))
 }
 
 /// Expression, pattern, names, and Mathematica 15.0's
-/// `ReplaceList[expr, pattern :> {{name1}, {name2}, ...}]` in `InputForm`.
+/// `ReplaceList[expr, pattern :> {{name1}, {name2}, ...}]` in `InputForm`,
+/// with `Default[g1] = 0; Default[g2, 2] = two; Default[g3, 2, 3] = twothree`.
 #[rustfmt::skip]
 const CASES: &[(&str, &str, &str, &str)] = &[
     ("f[a, b, c]", "f[x__, y__]", "x y", "{{{a}, {b, c}}, {{a, b}, {c}}}"),
@@ -178,19 +311,77 @@ const CASES: &[(&str, &str, &str, &str)] = &[
     ("Complex[2, 3]", "_Complex", "", "{{}}"),
     ("Complex[1.5, 2.5]", "Complex[x_Real, _]", "x", "{{{1.5}}}"),
     ("3", "Rational[_, _]", "", "{}"),
-];
-
-/// Patterns of [`CASES`] with constructs the matcher does not have yet.
-const NOT_YET: &[&str] = &[
-    // Optional: Phase 2 step 4c.
-    "f[Except[b, x_ : 1]]",
+    // Conditions, pattern tests and defaults (Phase 2 step 4c).
+    ("f[2, 1]", "f[x_ /; x > 1, y_]", "x y", "{{{2}, {1}}}"),
+    ("f[1, 2]", "f[x_ /; x > 1, y_]", "x y", "{}"),
+    ("f[1, 2, 3]", "f[x__ /; Length[{x}] >= 2, y___]", "x y", "{{{1, 2}, {3}}, {{1, 2, 3}, {}}}"),
+    ("f[1]", "f[x_ /; 1]", "x", "{}"),
+    ("f[1]", "f[x_ /; foo]", "x", "{}"),
+    ("f[1]", "f[_ /; True]", "", "{{}}"),
+    ("f[1, 2]", "f[x_ /; x < y, y_]", "x y", "{}"),
+    ("f[1, 2]", "f[x_, y_] /; x < y", "x y", "{{{1}, {2}}}"),
+    ("f[2, 1]", "f[x_, y_] /; x < y", "x y", "{}"),
+    ("f[1, 2, 3]", "f[x_, y__] /; Length[{y}] == 2", "x y", "{{{1}, {2, 3}}}"),
+    ("f[1, 2, 3, 4]", "f[x__, y__] /; Length[{x}] > Length[{y}]", "x y", "{{{1, 2, 3}, {4}}}"),
+    ("f[1, 2, a, 3]", "f[x__?IntegerQ, y___]", "x y", "{{{1}, {2, a, 3}}, {{1, 2}, {a, 3}}}"),
+    ("f[1, 2, a]", "f[___, x_?IntegerQ, ___]", "x", "{{{1}}, {{2}}}"),
+    ("f[1, 2]", "f[PatternSequence[_, _]?IntegerQ]", "", "{{}}"),
+    ("f[1, a]", "f[PatternSequence[_, _]?IntegerQ]", "", "{}"),
+    ("f[]", "f[___?IntegerQ]", "", "{{}}"),
+    ("f[1, -2, 3]", "f[___, x_Integer?Positive, ___]", "x", "{{{1}}, {{3}}}"),
+    ("f[1, 2]", "f[x_?EvenQ, y_]", "x y", "{}"),
+    ("f[1, 2, 4]", "f[x_, (y_?EvenQ) /; y > x, z___]", "x y z", "{}"),
+    ("f[1, 2]", "f[x_, y_ /; x === y]", "x y", "{}"),
+    ("f[2, 2]", "f[x_, y_ /; x === y]", "x y", "{}"),
+    ("f[a]", "f[x_ : 1, y___]", "x y", "{{{a}, {}}, {{1}, {a}}}"),
+    ("f[a, b]", "f[x_ : 1, y_ : 2, z___]", "x y z", "{{{a}, {b}, {}}, {{a}, {2}, {b}}, {{1}, {a}, {b}}, {{1}, {2}, {a, b}}}"),
+    ("f[a]", "f[x___, y_ : 2]", "x y", "{{{}, {a}}, {{a}, {2}}}"),
+    ("f[3]", "f[x_ : 0, y_] /; x < y", "x y", "{{{0}, {3}}}"),
+    ("f[]", "f[x_Integer : a]", "x", "{{{a}}}"),
+    ("f[]", "f[Optional[g[x_], g[5]]]", "x", "{{{5}}}"),
+    ("f[]", "f[Optional[g[x_], h[5]]]", "x", "{}"),
+    ("f[]", "f[Optional[g[x_, y_], g[5]]]", "x y", "{}"),
+    ("f[]", "f[Optional[x_?IntegerQ, a]]", "x", "{{{a}}}"),
+    ("f[]", "f[Optional[x : g[_], a]]", "x", "{{{a}}}"),
+    ("f[]", "f[Optional[x : g[_Integer], g[a]]]", "x", "{{{g[a]}}}"),
+    ("f[]", "f[Optional[g[x_Integer], g[a]]]", "x", "{}"),
+    ("f[]", "f[Optional[g[x_ /; x > 5], g[1]]]", "x", "{{{1}}}"),
+    ("f[]", "f[Optional[_, a]]", "", "{{}}"),
+    ("f[]", "f[Optional[x_ | y_, a]]", "x y", "{{{a}, {}}}"),
+    ("f[]", "f[Optional[a, a]]", "", "{{}}"),
+    ("f[]", "f[Optional[b, a]]", "", "{}"),
+    ("f[a, b]", "f[Optional[x__, d], y___]", "x y", "{{{a}, {b}}, {{a, b}, {}}, {{d}, {a, b}}}"),
+    ("f[]", "f[Optional[g[x_]?(False &), g[1]]]", "x", "{{{1}}}"),
+    ("f[]", "f[Optional[x_ /; x > 5, 1]]", "x", "{{{1}}}"),
+    ("f[]", "f[Optional[x_, 1] | y_]", "x y", "{}"),
+    ("f[a]", "f[Optional[x_, 1] | y_]", "x y", "{{{a}, {}}, {{}, {a}}}"),
+    ("a", "Optional[x_, 1]", "x", "{{{a}}}"),
+    ("f[]", "f[PatternSequence[Optional[x_, 1]]]", "x", "{{{1}}}"),
+    ("f[]", "f[Except[b, Optional[x_, 1]]]", "x", "{}"),
+    ("f[g[]]", "f[g[Optional[x_, 1]]]", "x", "{{{1}}}"),
+    ("f[]", "f[HoldPattern[Optional[x_, 1]]]", "x", "{{{1}}}"),
+    ("f[a]", "f[Optional[x_, 1]] /; True", "x", "{{{a}}}"),
+    ("f[]", "f[Optional[x_, 1]] /; True", "x", "{{{1}}}"),
+    ("f[]", "f[Optional[x_, 1], Optional[y_, x]]", "x y", "{{{1}, {x}}}"),
+    ("f[a]", "f[Optional[x_, 1], Optional[x_, 1]]", "x", "{}"),
+    ("f[a]", "f[Optional[x_, a], Optional[x_, 1]]", "x", "{{{a}}}"),
+    ("f[a]", "f[Except[b, x_ : 1]]", "x", "{{{a}}}"),
+    ("g1[]", "g1[x_., y_.]", "x y", "{{{0}, {0}}}"),
+    ("g1[a]", "g1[x_., y_.]", "x y", "{{{a}, {0}}, {{0}, {a}}}"),
+    ("g2[]", "g2[x_., y_.]", "x y", "{}"),
+    ("g2[a]", "g2[x_, y_.]", "x y", "{{{a}, {two}}}"),
+    ("g3[a]", "g3[x_, y_., z_.]", "x y z", "{}"),
+    ("g3[a, b]", "g3[x_, y_., z_]", "x y z", "{{{a}, {twothree}, {b}}}"),
+    ("g1[]", "g1[PatternSequence[x_.]]", "x", "{{{0}}}"),
+    ("g1[]", "_[x_.]", "x", "{}"),
+    ("g1[]", "HoldPattern[g1][x_.]", "x", "{{{0}}}"),
+    ("f[]", "f[x_.]", "x", "{}"),
 ];
 
 #[test]
 fn matches_as_mathematica() {
     let wrong: Vec<String> = CASES
         .iter()
-        .filter(|(_, p, _, _)| !NOT_YET.contains(p))
         .filter_map(|&(e, p, names, expected)| {
             let got = replace_list(e, p, names);
             (got != expected).then(|| format!("{e} against {p}: {got}, expected {expected}"))
@@ -205,18 +396,18 @@ fn matches_as_mathematica() {
 }
 
 #[test]
-fn matches() {
+fn matches_without_evaluation() {
     let p = pattern("f[x_, y__]");
-    assert!(p.matches(&expr("f[a, b]")));
-    assert!(!p.matches(&expr("f[a]")));
-    assert!(!p.matches(&expr("g[a, b]")));
-    assert!(pattern("f[a]").matches(&expr("f[a]")));
+    assert!(matches(&p, &expr("f[a, b]")));
+    assert!(!matches(&p, &expr("f[a]")));
+    assert!(!matches(&p, &expr("g[a, b]")));
+    assert!(matches(&pattern("f[a]"), &expr("f[a]")));
 }
 
 #[test]
 fn bindings() {
     let p = pattern("f[x_, y___, z_ | w_]");
-    let flow = p.for_each_match(&expr("f[a, b, c]"), |b| {
+    let flow = p.for_each_match(&expr("f[a, b, c]"), &mut NoEvaluation, |b| {
         let values: Vec<_> = b.iter().map(|(n, v)| (n, v.map(<[Expr]>::len))).collect();
         assert_eq!(
             values,
@@ -232,13 +423,13 @@ fn bindings() {
         assert_eq!(b.get(name("a")), None);
         ControlFlow::Break(7)
     });
-    assert_eq!(flow, ControlFlow::Break(7));
+    assert_eq!(flow, Ok(ControlFlow::Break(7)));
 }
 
 #[test]
 fn sequences_share_the_arguments() {
     let e = expr("f[a, b, c, d]");
-    let _ = pattern("f[_, x__]").for_each_match(&e, |b| {
+    let _ = pattern("f[_, x__]").for_each_match(&e, &mut NoEvaluation, |b| {
         let x = b.get(name("x")).unwrap();
         assert_eq!(x.as_ptr(), e.args()[1..].as_ptr());
         ControlFlow::Break(())
@@ -248,15 +439,16 @@ fn sequences_share_the_arguments() {
 #[test]
 fn break_stops_matching() {
     let mut calls = 0;
-    let flow = pattern("f[x___, y___]").for_each_match(&expr("f[a, b, c]"), |_| {
-        calls += 1;
-        if calls == 2 {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    });
-    assert!(flow.is_break());
+    let flow =
+        pattern("f[x___, y___]").for_each_match(&expr("f[a, b, c]"), &mut NoEvaluation, |_| {
+            calls += 1;
+            if calls == 2 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+    assert!(flow.unwrap().is_break());
     assert_eq!(calls, 2);
 }
 
@@ -274,14 +466,14 @@ fn long_and_deep_patterns() {
     );
     let p = Pattern::new(&Expr::normal(name("f"), blanks.into_iter().chain([x]))).unwrap();
     let e = Expr::normal(name("f"), (0..=n as i64).map(Expr::from));
-    assert!(p.matches(&e));
+    assert!(matches(&p, &e));
     // As deep as the parser allows.
     let (mut p, mut e) = (String::from("x_"), String::from("a"));
     for _ in 0..MAX_DEPTH - 2 {
         p = format!("g[{p}]");
         e = format!("g[{e}]");
     }
-    assert!(pattern(&p).matches(&expr(&e)));
+    assert!(matches(&pattern(&p), &expr(&e)));
 }
 
 #[test]
@@ -291,9 +483,84 @@ fn held_rationals_are_not_numbers() {
     let number = expr("Rational[1, 2]");
     let held = parse("Rational[1, 2]", &Contexts::default()).unwrap();
     assert!(number.is_atom() && !held.is_atom());
-    assert!(!Pattern::new(&held).unwrap().matches(&number));
-    assert!(!Pattern::new(&number).unwrap().matches(&held));
+    assert!(!matches(&Pattern::new(&held).unwrap(), &number));
+    assert!(!matches(&Pattern::new(&number).unwrap(), &held));
     // With blanks, both match by their parts.
     let p = pattern("Rational[x_, 2]");
-    assert!(p.matches(&number) && p.matches(&held));
+    assert!(matches(&p, &number) && matches(&p, &held));
+}
+
+/// What `p` asks of [`Toy`] matching `e` until the first match.
+fn asked(e: &str, p: &str) -> Vec<String> {
+    let mut toy = Toy::default();
+    let flow = pattern(p).for_each_match(&expr(e), &mut toy, |_| ControlFlow::Break(()));
+    assert!(flow.is_ok());
+    toy.log
+}
+
+#[test]
+fn conditions_see_the_names_of_their_pattern() {
+    // As in Mathematica: x is bound before y, but the condition on y does
+    // not see it; a condition around everything sees every name.
+    assert_eq!(asked("f[2, 3]", "f[x_, y_ /; x < y]"), ["condition x < 3"]);
+    assert_eq!(asked("f[2, 3]", "f[x_, y_] /; x < y"), ["condition 2 < 3"]);
+    assert_eq!(
+        asked("f[2, g[3]]", "f[x_, g[y_, x_ /; x < y]]"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        asked("f[1, g[1, 3]]", "f[x_, g[x_, y_] /; x < y]"),
+        ["condition 1 < 3"]
+    );
+    // A test is given each element of a sequence.
+    assert_eq!(
+        asked("f[1, 2]", "f[x__?IntegerQ]"),
+        ["test IntegerQ[1]", "test IntegerQ[2]"]
+    );
+}
+
+#[test]
+fn defaults_are_asked_of_the_host() {
+    // Argument 2 of 3 of g3.
+    assert_eq!(asked("g3[a, b]", "g3[x_, y_., z_]"), ["default g3 2 3"]);
+    // Only for a missing element, and only with a symbol head.
+    assert!(asked("g3[a, b, c]", "g3[x_, y_., z_]").is_empty());
+    assert!(asked("g3[a]", "_[x_, y_.]").is_empty());
+    assert!(asked("g3[]", "g3[PatternSequence[x_., y_.]]").is_empty());
+    // A default given in the pattern is not asked for.
+    assert!(asked("g3[]", "g3[x_:1]").is_empty());
+}
+
+#[test]
+fn the_host_can_stop_matching() {
+    let p = pattern("f[x___, y___, z___]");
+    let e = expr("f[1, 2, 3, 4, 5, 6, 7, 8]");
+    let mut toy = Toy {
+        limit: Some(20),
+        ..Toy::default()
+    };
+    let flow = p.for_each_match(&e, &mut toy, |_| ControlFlow::<()>::Continue(()));
+    assert_eq!(flow, Err(Stop::Limit));
+    assert_eq!(toy.steps, 21);
+    // Without a limit, all 45 matches come.
+    let mut toy = Toy::default();
+    let mut count = 0;
+    let flow = p.for_each_match(&e, &mut toy, |_| {
+        count += 1;
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!((flow, count), (Ok(ControlFlow::Continue(())), 45));
+    // An error in a condition.
+    let flow = pattern("f[x_ /; stop]").matches(&expr("f[1]"), &mut Toy::default());
+    assert_eq!(flow, Err(Stop::Condition));
+}
+
+#[test]
+fn no_evaluation() {
+    // Only a literal True holds; tests never do; there are no defaults.
+    assert!(matches(&pattern("f[x_ /; True]"), &expr("f[1]")));
+    assert!(!matches(&pattern("f[x_ /; 1 < 2]"), &expr("f[1]")));
+    assert!(!matches(&pattern("f[_?IntegerQ]"), &expr("f[1]")));
+    assert!(!matches(&pattern("g1[x_.]"), &expr("g1[]")));
+    assert!(matches(&pattern("g1[x_:0]"), &expr("g1[]")));
 }
