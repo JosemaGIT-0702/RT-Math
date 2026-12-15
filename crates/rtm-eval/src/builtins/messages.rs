@@ -111,8 +111,8 @@ fn message_list(ev: &Evaluator<'_>) -> Expr {
     Expr::normal(system::List, ev.session.log.names.iter().cloned())
 }
 
-/// `$MessageFailures`: the failure of each message of the statement being
-/// evaluated *(decided 2026-12-15)*.
+/// `$MessageFailures`: what each message of the statement being evaluated
+/// is logged as, a `Failure` or a `Warning` *(decided 2026-12-15)*.
 fn message_failures(ev: &Evaluator<'_>) -> Expr {
     Expr::normal(system::List, ev.session.log.failures.iter().cloned())
 }

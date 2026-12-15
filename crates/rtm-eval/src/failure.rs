@@ -10,9 +10,10 @@
 //! A message is named `symbol::tag` and has parameters filling the
 //! `` `1` ``, `` `2` ``, … of its text. Every message issued is sent to the
 //! caller as an [`Event::Message`](crate::Event::Message), recorded in the
-//! session's `$MessageList` and logged as a `Failure` in
-//! `$MessageFailures`. An **error** is also the value of the call that
-//! reported it.
+//! session's `$MessageList` and logged in `$MessageFailures`: an **error**
+//! as a `Failure`, which is also the value of the call that reported it, a
+//! **warning** as a `Warning` of the same layout, the call keeping its
+//! value.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -28,9 +29,10 @@ use crate::builtins::{MessageText, error};
 #[non_exhaustive]
 pub enum Severity {
     /// The call cannot be done: its value is a `Failure` (RFC 0002,
-    /// deviation 15).
+    /// deviation 15), and the message is logged as that `Failure`.
     Error,
-    /// Something to know: the value is Mathematica's.
+    /// Something to know: the value is Mathematica's, and the message is
+    /// logged as a `Warning`, laid out as a `Failure`.
     Warning,
 }
 
@@ -40,7 +42,7 @@ pub struct Message {
     pub(crate) name: String,
     pub(crate) text: String,
     pub(crate) severity: Severity,
-    pub(crate) failure: Expr,
+    pub(crate) expr: Expr,
 }
 
 impl Message {
@@ -59,9 +61,10 @@ impl Message {
         self.severity
     }
 
-    /// The `Failure` it is logged as.
-    pub fn failure(&self) -> &Expr {
-        &self.failure
+    /// What it is logged as: a `Failure` for an error, a `Warning` for a
+    /// warning.
+    pub fn expr(&self) -> &Expr {
+        &self.expr
     }
 }
 
@@ -114,6 +117,12 @@ impl Failure {
     /// `Failure["tag", <|"MessageTemplate" :> f::tag, "MessageParameters"
     /// -> {…}, "Location" -> {{2, 3}, {2, 12}}, "Expression" :> call|>]`.
     pub(crate) fn expr(&self) -> Expr {
+        self.logged(Severity::Error)
+    }
+
+    /// What the message is logged as: the `Failure` for an error, the same
+    /// with the head `Warning` for a warning.
+    pub(crate) fn logged(&self, severity: Severity) -> Expr {
         let params = Expr::normal(system::List, self.params.iter().cloned());
         let mut rules = vec![
             Expr::normal(
@@ -135,7 +144,11 @@ impl Failure {
             ));
         }
         let details = Expr::association(rules).expect("rules");
-        Expr::normal(system::Failure, [Expr::string(&*self.tag), details])
+        let head = match severity {
+            Severity::Error => system::Failure,
+            Severity::Warning => system::Warning,
+        };
+        Expr::normal(head, [Expr::string(&*self.tag), details])
     }
 }
 
@@ -150,6 +163,14 @@ pub(crate) fn argument_count(f: SymbolId, given: usize, expected: usize) -> Fail
     } else {
         Failure::new(f, "argrx", [f_, count(given), count(expected)])
     }
+}
+
+/// The failure for a call of `f` with `given` arguments when `min` or
+/// `max = min + 1` are expected: Mathematica's `argt`.
+pub(crate) fn argument_range(f: SymbolId, given: usize, min: usize, max: usize) -> Failure {
+    debug_assert_eq!(min + 1, max, "argt names two counts");
+    let params = [Expr::symbol(f), count(given), count(min), count(max)];
+    Failure::new(f, "argt", params)
 }
 
 /// The messages of malformed patterns, Mathematica's, under the symbols

@@ -122,6 +122,24 @@ impl<'s> Evaluator<'s> {
         failure.expr()
     }
 
+    /// Issues `failure`, about `e`, as a warning: a built-in that warns
+    /// still gives its value, as in Mathematica.
+    pub(crate) fn warn(&mut self, mut failure: Failure, e: &Expr) {
+        if failure.expression.is_none() {
+            failure.expression = Some(e.clone());
+        }
+        if failure.location.is_none() {
+            failure.location = self.location();
+        }
+        self.session.message(&failure, Severity::Warning, None);
+    }
+
+    /// Stops if the kernel thread's stack is nearly used up. Built-ins that
+    /// recurse through an expression call it at each level.
+    pub(crate) fn check_stack(&self) -> Result<()> {
+        self.stack.check()
+    }
+
     /// Where the evaluation is in the source: the innermost expression
     /// being evaluated that was written there, else the statement.
     pub(crate) fn location(&self) -> Option<Expr> {

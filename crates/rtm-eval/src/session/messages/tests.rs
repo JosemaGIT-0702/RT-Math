@@ -205,9 +205,9 @@ fn syntax_warnings_are_messages() {
         message.text(),
         "an argument is left out and reads as `Null`"
     );
-    assert_eq!(
-        kernel.input_form(value),
-        "{Failure[\"com\", <|\"MessageTemplate\" :> Syntax::com, \
-         \"MessageParameters\" -> {}, \"Location\" -> {{1, 5}, {1, 5}}|>]}"
-    );
+    // A warning is logged as a Warning, laid out as a Failure.
+    let logged = "Warning[\"com\", <|\"MessageTemplate\" :> Syntax::com, \
+                  \"MessageParameters\" -> {}, \"Location\" -> {{1, 5}, {1, 5}}|>]";
+    assert_eq!(kernel.input_form(value), format!("{{{logged}}}"));
+    assert_eq!(kernel.input_form(message.expr()), logged);
 }

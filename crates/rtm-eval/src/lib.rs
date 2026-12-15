@@ -60,8 +60,10 @@
 //! `DownValues`, `UpValues`, `SubValues`, `DefaultValues` and `Messages`:
 //! definitions apply in the order of RFC 0007 ("Definitions"), message
 //! texts defined by programs are used, and the limits are assigned as
-//! variables. The replacement and matching functions come with the rest of
-//! step 6; `Off`, `On`, `Quiet` and `Check` with step 10.
+//! variables; and `ReplaceAll`, `Replace` (with levels), `ReplaceRepeated`
+//! and `ReplaceList`. The matching functions (`MatchQ`, `Cases` …) come
+//! with the rest of step 6, operator forms (`ReplaceAll[rules]`) later;
+//! `Off`, `On`, `Quiet` and `Check` with step 10.
 
 mod attributes;
 mod builtins;
@@ -69,6 +71,7 @@ mod definitions;
 mod eval;
 mod failure;
 mod kernel;
+mod levels;
 mod session;
 #[cfg(test)]
 mod testing;

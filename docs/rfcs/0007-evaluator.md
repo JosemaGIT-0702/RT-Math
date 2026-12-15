@@ -81,9 +81,9 @@ A **session** holds everything a running RT-Math program changes:
   in the global symbol table);
 - `$Context` and `$ContextPath` (an `rtm-lang` `Contexts`);
 - the message log (`$MessageList` as in Mathematica, and `$MessageFailures`,
-  the failures logged so far for the statement being evaluated, as
-  `$MessageList` describes it *(decided 2026-12-15)*), `Off`/`On` state
-  and message texts;
+  the failures and warnings logged so far for the statement being
+  evaluated, as `$MessageList` describes it *(decided 2026-12-15)*),
+  `Off`/`On` state and message texts;
 - settings: `$RecursionLimit` (1024), `$IterationLimit` (4096),
   `$MatchStepLimit` (10⁸, see "Pattern matching"), `$MaxResultSize` (see
   "Resource limits"). They are assigned as variables (`$RecursionLimit =
@@ -388,6 +388,24 @@ Rules and the functions using them are built-ins: `Rule`, `RuleDelayed`,
 `Replace`, `ReplaceAll`, `ReplaceRepeated`, `ReplaceList`, `MatchQ`,
 `Cases`, `Position`, `Count`, `FreeQ`, `MemberQ`, `DeleteCases`.
 
+**Replacement** *(checked against Mathematica 2026-12-15)*. As in
+Mathematica, rules are a rule, a list of rules, an association, or a list
+of such lists (a list of results); each part takes the first rule that
+matches it, in the order written; `lhs :> rhs /; test` holds only when
+`test` does, while with `->` the condition is part of the right side; and
+the right side goes in unevaluated, the result being evaluated as usual
+(so not inside `Hold`). `/.` goes from the whole expression down, heads
+included, and leaves the parts of a replaced part alone; an association's
+values are parts, its keys are not. `Replace` takes a level specification
+(`n`, `{n}`, `{m, n}`, `Infinity`, `All`, negative levels for depths, and
+`Heads -> True`) and replaces the deepest parts first. `//.` evaluates
+each result before the next round and stops when it no longer changes or
+after `MaxIterations` (65536) rounds; then, as in Mathematica, it gives the
+last result with the warning `ReplaceRepeated::rrlim` (a warning, not an
+error, since the value is meaningful: it is logged as a `Warning`). `ReplaceList` gives every match of
+every rule, at most `n`. The operator forms (`ReplaceAll[rules]`) stay
+unevaluated until operator forms are designed.
+
 ### Scoping and contexts
 
 - **`Module`** renames its local symbols to new temporary symbols
@@ -414,15 +432,19 @@ Rules and the functions using them are built-ins: `Rule`, `RuleDelayed`,
   `General::tag` as the fallback, as in Mathematica. `Off`, `On`, `Quiet`
   and `Check` work as in Mathematica. Parse warnings (`Syntax::newl`,
   `Syntax::com`) become ordinary messages that `Off` silences.
-- Every message is printed **and recorded** as a `Failure` in the session's
-  message log, with its location (RFC 0002, deviation 4).
+- Every message is printed **and recorded** in the session's message log,
+  with its location (RFC 0002, deviation 4): an error as a `Failure`, a
+  warning as a `Warning` *(decided 2026-12-15)*.
 - **Severity.** Every built-in message is declared as an **error** or a
   **warning**. When a built-in reports an **error**, the call evaluates to
   that `Failure` instead of staying unevaluated: `Sin[1, 2]` gives a
   `Failure` where Mathematica returns `Sin[1, 2]` **(RFC 0002, deviation
   15; decided 2026-12-11)**. A **warning** leaves the return value as in
-  Mathematica. A message issued by user code with `Message[…]` only prints
-  and is logged; the function returns whatever it returns.
+  Mathematica (`ReplaceRepeated` at its `MaxIterations` gives its last
+  result), and is logged as `Warning[tag, <|…|>]`, laid out exactly as a
+  `Failure`, so that the log tells them apart *(decided 2026-12-15)*. A
+  message issued by user code with `Message[…]` only prints and is logged;
+  the function returns whatever it returns.
 - **The `Failure` value** follows Mathematica's layout:
   `Failure[tag, <|"MessageTemplate" :> f::tag, "MessageParameters" -> {…}, …|>]`,
   plus RT-Math's `"Location"` (where the problem occurred) and
@@ -629,7 +651,8 @@ crates:
    attributes, holding, `Sequence`, the built-in registration table,
    `Failure` and basic messages, with their locations (brought forward
    from step 10).
-6. Definitions and their order; rules and replacement functions.
+6. Definitions and their order; rules and replacement functions; level
+   specifications.
 7. `Flat`, `Orderless` and `OneIdentity` matching.
 8. Arithmetic: canonical sums and products, powers and roots, the user
    order and display order, `Expand`, elementary functions, `N`, resource
@@ -686,7 +709,8 @@ crates:
    being evaluated, next to Mathematica's `$MessageList` (an RT-Math name,
    reserved in ``System` ``); ``General::unavail`` for a name
    RT-Math does not have yet; `"Multiple"` as the tag of a combined
-   `Failure`.
+   `Failure`; `Warning` for how a warning is logged *(2026-12-15)*, also an
+   RT-Math name in ``System` ``.
 
 ## Open questions
 

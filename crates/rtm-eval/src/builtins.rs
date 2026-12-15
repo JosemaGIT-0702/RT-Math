@@ -21,6 +21,8 @@ mod association;
 mod attributes;
 mod control;
 mod messages;
+mod options;
+mod replace;
 mod structure;
 mod symbols;
 mod values;
@@ -95,6 +97,7 @@ const TABLE: &[&[Builtin]] = &[
     assignment::BUILTINS,
     symbols::BUILTINS,
     values::BUILTINS,
+    replace::BUILTINS,
 ];
 
 /// The messages of the evaluator itself, by symbol, whether the symbol is
@@ -143,6 +146,27 @@ const GENERAL: &[MessageText] = &[
     error(
         "nosym",
         "`1` does not contain a symbol to attach a rule to.",
+    ),
+    error(
+        "level",
+        "Level specification `1` is not of the form n, {n} or {m, n}.",
+    ),
+    error("optx", "Unknown option `1` in `2`."),
+    error(
+        "nonopt",
+        "Options expected (instead of `1`) beyond position `2` in `3`. An option must be a rule or a list of rules.",
+    ),
+    error(
+        "opttf",
+        "The value of the option `1` -> `2` should be True or False.",
+    ),
+    error(
+        "iopnf",
+        "The value of the option `1` -> `2` should be a non-negative integer or Infinity.",
+    ),
+    error(
+        "innf",
+        "Non-negative integer or Infinity expected at position `2` in `1`.",
     ),
     error(
         "argm",

@@ -41,6 +41,8 @@ pub(super) const BUILTINS: &[Builtin] = &[
     inert(system::Rule, &[Protected, SequenceHold]),
     inert(system::RuleDelayed, &[HoldRest, Protected, SequenceHold]),
     inert(system::Failure, &[Protected, ReadProtected]),
+    // RT-Math's own: how a warning is logged.
+    inert(system::Warning, &[Protected, ReadProtected]),
     inert(system::General, &[Protected]),
     // Patterns.
     inert(system::Blank, &[Protected]),

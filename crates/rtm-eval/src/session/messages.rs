@@ -83,7 +83,7 @@ impl Session {
             },
         };
         let name = format!("{}::{}", print(&Expr::symbol(failure.symbol)), failure.tag);
-        let expr = failure.expr();
+        let expr = failure.logged(severity);
         self.log
             .names
             .push(Expr::normal(system::HoldForm, [failure.name()]));
@@ -94,7 +94,7 @@ impl Session {
             name,
             text,
             severity,
-            failure: expr,
+            expr,
         }));
     }
 

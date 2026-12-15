@@ -53,8 +53,8 @@ pub(crate) fn messages(kernel: &Kernel, input: &str) -> Vec<String> {
     run(kernel, input).messages
 }
 
-/// `e` with its failures' `"Location"` and `"Expression"` left out, so
-/// that tests of values compare what failed, not where.
+/// `e` with its failures' and warnings' `"Location"` and `"Expression"`
+/// left out, so that tests of values compare what failed, not where.
 pub(crate) fn brief(e: &Expr) -> Expr {
     if let Some(association) = e.as_association() {
         let rules = association.rules().iter().map(brief);
@@ -64,7 +64,7 @@ pub(crate) fn brief(e: &Expr) -> Expr {
         return e.clone();
     };
     if let [tag, details] = args
-        && e.has_head(system::Failure)
+        && (e.has_head(system::Failure) || e.has_head(system::Warning))
         && let Some(association) = details.as_association()
     {
         let kept = association
