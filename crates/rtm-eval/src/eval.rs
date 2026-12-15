@@ -20,8 +20,9 @@
 //! 5. Attributes reshape the call: `Flat`, `Listable`, `Orderless`
 //!    ([`attributes`]).
 //! 6. A `Failure` argument of a `NumericFunction` is its value.
-//! 7. Rules apply: the head's down-values, then its built-in function
-//!    (up-values and sub-values come with step 6c). They see each
+//! 7. Rules apply: the up-values of the arguments' tags, then the head's
+//!    down-values and built-in function, or for a call head the
+//!    sub-values of its innermost symbol. They see each
 //!    `Unevaluated[x]` argument as `x`, except under
 //!    `HoldAllComplete`; when none applies, the wrappers stay.
 //! 8. If a rule applied, its result is evaluated again from step 1;
@@ -42,7 +43,7 @@ use rtm_lang::{Span, Spans};
 
 use crate::attributes::{self, Reshaped};
 use crate::builtins::{Kind, Outcome, REGISTRY, unavailable};
-use crate::definitions::Place;
+use crate::definitions::{self, Place};
 use crate::failure::{Failure, Severity, location};
 use crate::session::Session;
 
@@ -299,21 +300,62 @@ impl<'s> Evaluator<'s> {
         }
     }
 
-    /// The result of the rule for `e` that applies, if any: the head's
-    /// down-values first, then its built-in function. Both see the
-    /// arguments without `Unevaluated` (unless the head has
-    /// `HoldAllComplete`), as in Mathematica.
+    /// The result of the rule for `e` that applies, if any, in
+    /// Mathematica's order: the up-values of the arguments' tags, from the
+    /// first argument (none under `HoldAllComplete`); then for a symbol
+    /// head its down-values and its built-in function, for a call head the
+    /// sub-values of its innermost symbol. They see the arguments without
+    /// `Unevaluated` (unless the head has `HoldAllComplete`).
     fn apply(&mut self, e: &Expr, attributes: Attributes) -> Result<Option<Expr>> {
-        let Some(f) = e.head().and_then(Expr::as_symbol) else {
-            // Sub-values come with Phase 2 step 6c.
+        let complete = attributes.contains(Attribute::HoldAllComplete);
+        let up = !complete && self.session.symbols.has_up_values();
+        // Most calls have no rule to try: they are left at once.
+        if !up {
+            let symbols = &self.session.symbols;
+            let none = match e.head().map(|h| (h, h.as_symbol())) {
+                Some((_, Some(f))) => {
+                    !symbols.has_rules(f, Place::Down)
+                        && matches!(REGISTRY.kind(f), Kind::Plain | Kind::Inert)
+                }
+                Some((head, None)) => definitions::innermost(head)
+                    .as_symbol()
+                    .is_none_or(|f| !symbols.has_rules(f, Place::Sub)),
+                None => true,
+            };
+            if none {
+                return Ok(None);
+            }
+        }
+        let bare = if complete { None } else { stripped(e) };
+        let call = bare.as_ref().unwrap_or(e);
+        if up {
+            let mut last = None;
+            for arg in call.args() {
+                let tag = definitions::tag(arg);
+                if tag == last {
+                    continue;
+                }
+                last = tag;
+                if let Some(tag) = tag
+                    && let Some(rules) = self.session.symbols.rules(tag, Place::Up)
+                    && let Some(value) = self.apply_rules(&rules, call)?
+                {
+                    return Ok(Some(value));
+                }
+            }
+        }
+        let Some(head) = e.head() else {
             return Ok(None);
         };
-        let bare = if attributes.contains(Attribute::HoldAllComplete) {
-            None
-        } else {
-            stripped(e)
+        let Some(f) = head.as_symbol() else {
+            let sub = definitions::innermost(head)
+                .as_symbol()
+                .and_then(|f| self.session.symbols.rules(f, Place::Sub));
+            return match sub {
+                Some(rules) => self.apply_rules(&rules, call),
+                None => Ok(None),
+            };
         };
-        let call = bare.as_ref().unwrap_or(e);
         if let Some(rules) = self.session.symbols.rules(f, Place::Down)
             && let Some(value) = self.apply_rules(&rules, call)?
         {

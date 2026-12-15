@@ -54,12 +54,14 @@
 //! located in the source) and has `Evaluate`, `CompoundExpression`,
 //! `Attributes`, `SetAttributes`, `ClearAttributes`, `Association` (which
 //! makes `<|…|>`; functions on associations come in step 10), `Message`,
-//! `MessageName`, and the assignments `Set`, `SetDelayed`, `Unset`,
-//! `Clear` and `ClearAll`: own values and down-values apply, in the order
-//! of RFC 0007 ("Definitions"), and the limits are assigned as variables.
-//! Up-values, sub-values, `Protect`, message texts defined by programs and
-//! the replacement functions come with the rest of step 6; `Off`, `On`,
-//! `Quiet` and `Check` with step 10.
+//! `MessageName`, the assignments (`Set`, `SetDelayed`, `UpSet`,
+//! `UpSetDelayed`, `TagSet`, `TagSetDelayed`, `Unset`, `TagUnset`),
+//! `Clear`, `ClearAll`, `Protect`, `Unprotect`, `Default`, and `OwnValues`,
+//! `DownValues`, `UpValues`, `SubValues`, `DefaultValues` and `Messages`:
+//! definitions apply in the order of RFC 0007 ("Definitions"), message
+//! texts defined by programs are used, and the limits are assigned as
+//! variables. The replacement and matching functions come with the rest of
+//! step 6; `Off`, `On`, `Quiet` and `Check` with step 10.
 
 mod attributes;
 mod builtins;

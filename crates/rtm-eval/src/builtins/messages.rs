@@ -11,6 +11,7 @@ use rtm_core::Attribute::{HoldFirst, Protected, ReadProtected};
 use rtm_core::{Expr, SymbolId, system};
 
 use super::{Builtin, MessageText, Outcome, REGISTRY, error};
+use crate::definitions::Place;
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, Severity};
 
@@ -75,11 +76,19 @@ fn message(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     Ok(Outcome::Value(Expr::symbol(system::Null)))
 }
 
-/// `f::tag`: the text of the message registered under `f` itself (not
-/// `General`), as in Mathematica; otherwise it stays as it is.
-fn message_name(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
-    let text = name_parts(e).and_then(|(symbol, tag)| REGISTRY.own_message(symbol, tag));
-    Ok(match text {
+/// `f::tag`: the text of the message `f` itself has (not `General`), as
+/// in Mathematica: the session's (`f::tag = "…"`), else the registered
+/// one; otherwise it stays as it is.
+fn message_name(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    let Some((symbol, tag)) = name_parts(e) else {
+        return Ok(Outcome::Unevaluated);
+    };
+    if let Some(rules) = ev.session.symbols.rules(symbol, Place::Message)
+        && let Some(text) = ev.apply_rules(&rules, e)?
+    {
+        return Ok(Outcome::Value(text));
+    }
+    Ok(match REGISTRY.own_message(symbol, tag) {
         Some(message) => Outcome::Value(Expr::string(message.text)),
         None => Outcome::Unevaluated,
     })

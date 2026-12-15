@@ -4,33 +4,59 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Assignments: `Set`, `SetDelayed`, `Unset`, `Clear` and `ClearAll`, and
-//! the session's limits, which are assigned as variables (RFC 0007,
-//! "Definitions").
+//! Assignments: `Set`, `SetDelayed`, `UpSet`, `UpSetDelayed`, `TagSet`,
+//! `TagSetDelayed`, `Unset` and `TagUnset`, and the session's limits,
+//! which are assigned as variables (RFC 0007, "Definitions").
 //!
-//! As in Mathematica, an assignment evaluates its right side (`Set`), then
-//! the head and the arguments of its left side, unless the head holds
-//! them; the left side is sorted for an `Orderless` head, and no rule is
-//! applied to it. `lhs := rhs /; test` is the definition `lhs /; test :=
-//! rhs`: the same left side, in the same place of the order. Sub-values,
-//! up-values, assignments to lists, message texts and `Default` come with
-//! step 6c.
+//! As in Mathematica, an assignment evaluates its right side (unless
+//! delayed), then the head and the arguments of its left side, unless the
+//! head holds them; the left side is sorted for an `Orderless` head, and
+//! no rule is applied to it. `lhs := rhs /; test` is the definition `lhs
+//! /; test := rhs`: the same left side, in the same place of the order.
+//!
+//! Where a definition attaches follows from its left side:
+//!
+//! | Left side            | `=`, `:=`           | `^=`, `^:=`    | `g /: … =` |
+//! |----------------------|---------------------|----------------|------------|
+//! | `x`                  | own value of `x`    | —              | own value if `g` is `x` |
+//! | `f[…]`               | down-value of `f`   | up-value of each argument's tag | down-value if `g` is `f`, else up-value if `g` is an argument's tag |
+//! | `f[…][…]`            | sub-value of `f`    | as above       | sub-value if `g` is `f`, else as above |
+//! | `f::tag`             | message text of `f` | | |
+//! | `Default[f, …]`      | default of `f`      | | |
+//! | `DownValues[f]` …    | all the rules there | | |
+//! | `{a, b, …}`          | each in turn        | | |
+//!
+//! An argument's tag is the symbol itself, the innermost head of a call,
+//! or an atom's head (`Integer` for `1`). A `Protected` symbol takes no
+//! definitions, except message texts. Unlike Mathematica, a failed
+//! assignment changes nothing at the places it fails for: `g[1, f] ^= 2`
+//! with `Integer` protected attaches to `f` neither.
 
-use rtm_core::Attribute::{HoldAll, HoldFirst, Locked, Protected, ReadProtected, SequenceHold};
-use rtm_core::{Attributes, Expr, ExprKind, SymbolId, system};
+use rtm_core::Attribute::{HoldAll, HoldFirst, Protected, ReadProtected, SequenceHold};
+use rtm_core::{Expr, ExprKind, SymbolId, system};
 
+use super::values;
 use super::{Builtin, MessageText, Outcome, Value, error};
-use crate::definitions::{Place, Rule};
+use crate::definitions::{self, Place, Rule, Rules};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count, count, pattern_failure};
 use crate::session::Settings;
 
-const SETRAW: &[MessageText] = &[error("setraw", "Cannot assign to raw object `1`.")];
+const SET: &[MessageText] = &[
+    error("setraw", "Cannot assign to raw object `1`."),
+    error("shape", "Lists `1` and `2` are not the same shape."),
+];
 
-const SSYM: &[MessageText] = &[error(
-    "ssym",
-    "`1` is not a symbol or a valid string pattern.",
-)];
+const NOREP: MessageText = error("norep", "Assignment on `2` for `1` not found.");
+
+const TAG: &[MessageText] = &[
+    error("tagnf", "Tag `1` not found in `2`."),
+    error(
+        "tagpos",
+        "Tag `1` in `2` is too deep for an assigned rule to be found.",
+    ),
+    NOREP,
+];
 
 const LIMSET: &[MessageText] = &[error(
     "limset",
@@ -38,41 +64,44 @@ const LIMSET: &[MessageText] = &[error(
 )];
 
 pub(super) const BUILTINS: &[Builtin] = &[
-    Builtin {
-        symbol: system::Set,
-        attributes: &[HoldFirst, Protected, SequenceHold],
-        messages: SETRAW,
-        function: Some(set),
-        value: None,
-    },
-    Builtin {
-        symbol: system::SetDelayed,
-        attributes: &[HoldAll, Protected, SequenceHold],
-        messages: SETRAW,
-        function: Some(set_delayed),
-        value: None,
-    },
-    Builtin {
-        symbol: system::Unset,
-        attributes: &[HoldFirst, Protected, ReadProtected],
-        messages: &[error("norep", "Assignment on `2` for `1` not found.")],
-        function: Some(unset),
-        value: None,
-    },
-    Builtin {
-        symbol: system::Clear,
-        attributes: &[HoldAll, Protected],
-        messages: SSYM,
-        function: Some(clear),
-        value: None,
-    },
-    Builtin {
-        symbol: system::ClearAll,
-        attributes: &[HoldAll, Protected],
-        messages: SSYM,
-        function: Some(clear_all),
-        value: None,
-    },
+    function(system::Set, &[HoldFirst, Protected, SequenceHold], SET, set),
+    function(
+        system::SetDelayed,
+        &[HoldAll, Protected, SequenceHold],
+        SET,
+        set_delayed,
+    ),
+    function(
+        system::UpSet,
+        &[HoldFirst, Protected, SequenceHold],
+        SET,
+        up_set,
+    ),
+    function(
+        system::UpSetDelayed,
+        &[HoldAll, Protected, SequenceHold],
+        SET,
+        up_set_delayed,
+    ),
+    function(
+        system::TagSet,
+        &[HoldAll, Protected, SequenceHold],
+        TAG,
+        tag_set,
+    ),
+    function(
+        system::TagSetDelayed,
+        &[HoldAll, Protected, SequenceHold],
+        TAG,
+        tag_set_delayed,
+    ),
+    function(
+        system::Unset,
+        &[HoldFirst, Protected, ReadProtected],
+        &[NOREP],
+        unset,
+    ),
+    function(system::TagUnset, &[HoldAll, Protected], TAG, tag_unset),
     limit(system::DollarRecursionLimit, |ev| {
         Limit::Recursion.value(&ev.session.settings)
     }),
@@ -83,6 +112,21 @@ pub(super) const BUILTINS: &[Builtin] = &[
         Limit::MatchSteps.value(&ev.session.settings)
     }),
 ];
+
+const fn function(
+    symbol: SymbolId,
+    attributes: &'static [rtm_core::Attribute],
+    messages: &'static [MessageText],
+    function: super::Function,
+) -> Builtin {
+    Builtin {
+        symbol,
+        attributes,
+        messages,
+        function: Some(function),
+        value: None,
+    }
+}
 
 /// A limit of the session, as a variable. Its attributes are
 /// Mathematica's: none.
@@ -96,136 +140,456 @@ const fn limit(symbol: SymbolId, value: Value) -> Builtin {
     }
 }
 
+/// How an assignment attaches its definitions.
+#[derive(Debug, Clone, Copy)]
+enum Way {
+    /// `=`, `:=`, `=.`: by the left side's form.
+    Plain,
+    /// `^=`, `^:=`: to the tags of the left side's arguments.
+    Up,
+    /// `g /: … =`: to `g`.
+    Tag(SymbolId),
+}
+
+/// An assignment: the function, for its messages, and how it attaches.
+#[derive(Debug, Clone, Copy)]
+struct How {
+    f: SymbolId,
+    way: Way,
+    delayed: bool,
+}
+
 /// `lhs = rhs`: evaluates `rhs`, makes it the value of `lhs`, and gives
 /// it.
 fn set(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
-    let [lhs, rhs] = e.args() else {
-        return Ok(argument_count(system::Set, e.args().len(), 2).into());
+    let how = How {
+        f: system::Set,
+        way: Way::Plain,
+        delayed: false,
     };
-    let value = ev.evaluate_nested(rhs)?;
-    Ok(match assign(ev, system::Set, lhs, &value, false)? {
-        Ok(()) => Outcome::Value(value),
-        Err(failure) => failure.into(),
-    })
+    two(ev, e, how)
 }
 
 /// `lhs := rhs`: makes `rhs`, unevaluated, the value of `lhs`.
 fn set_delayed(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
-    let [lhs, rhs] = e.args() else {
-        return Ok(argument_count(system::SetDelayed, e.args().len(), 2).into());
+    let how = How {
+        f: system::SetDelayed,
+        way: Way::Plain,
+        delayed: true,
     };
-    Ok(match assign(ev, system::SetDelayed, lhs, rhs, true)? {
-        Ok(()) => null(),
-        Err(failure) => failure.into(),
-    })
+    two(ev, e, how)
 }
 
-/// Makes `rhs` the value of `lhs`, for the assignment `f`.
+/// `lhs ^= rhs`: as `=`, attached to the tags of the arguments of `lhs`.
+fn up_set(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    let how = How {
+        f: system::UpSet,
+        way: Way::Up,
+        delayed: false,
+    };
+    two(ev, e, how)
+}
+
+/// `lhs ^:= rhs`: as `:=`, attached to the tags of the arguments of `lhs`.
+fn up_set_delayed(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    let how = How {
+        f: system::UpSetDelayed,
+        way: Way::Up,
+        delayed: true,
+    };
+    two(ev, e, how)
+}
+
+/// `g /: lhs = rhs`: as `=`, attached to `g`.
+fn tag_set(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    three(ev, e, system::TagSet, false)
+}
+
+/// `g /: lhs := rhs`: as `:=`, attached to `g`.
+fn tag_set_delayed(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    three(ev, e, system::TagSetDelayed, true)
+}
+
+/// `TagSet` or `TagSetDelayed`, as `f` says.
+fn three(ev: &mut Evaluator<'_>, e: &Expr, f: SymbolId, delayed: bool) -> eval::Result<Outcome> {
+    let [tag, lhs, rhs] = e.args() else {
+        return Ok(argument_count(f, e.args().len(), 3).into());
+    };
+    let Some(tag) = tag.as_symbol() else {
+        return Ok(Failure::new(f, "sym", [tag.clone(), count(1)]).into());
+    };
+    let how = How {
+        f,
+        way: Way::Tag(tag),
+        delayed,
+    };
+    assignment(ev, lhs, rhs, how)
+}
+
+/// An assignment with a left and a right side.
+fn two(ev: &mut Evaluator<'_>, e: &Expr, how: How) -> eval::Result<Outcome> {
+    let [lhs, rhs] = e.args() else {
+        return Ok(argument_count(how.f, e.args().len(), 2).into());
+    };
+    assignment(ev, lhs, rhs, how)
+}
+
+/// Assigns `rhs` to `lhs` and gives the assignment's value: the right
+/// side, evaluated, for an immediate one, and `Null` (in the shape of a
+/// list left side) for a delayed one.
+fn assignment(ev: &mut Evaluator<'_>, lhs: &Expr, rhs: &Expr, how: How) -> eval::Result<Outcome> {
+    let rhs = if how.delayed {
+        rhs.clone()
+    } else {
+        ev.evaluate_nested(rhs)?
+    };
+    if let Err(failure) = assign(ev, lhs, &rhs, how)? {
+        return Ok(failure.into());
+    }
+    Ok(Outcome::Value(if how.delayed { nulls(lhs) } else { rhs }))
+}
+
+/// `Null`, or for a list a list of the `nulls` of its elements.
+fn nulls(lhs: &Expr) -> Expr {
+    if matches!(lhs.kind(), ExprKind::Normal { .. }) && lhs.has_head(system::List) {
+        Expr::normal(system::List, lhs.args().iter().map(nulls))
+    } else {
+        Expr::symbol(system::Null)
+    }
+}
+
+/// Makes `rhs` the value of `lhs`. A list is assigned element by element,
+/// in order, after its shape is checked; the first failure stops it.
 fn assign(
     ev: &mut Evaluator<'_>,
-    f: SymbolId,
     lhs: &Expr,
     rhs: &Expr,
-    delayed: bool,
+    how: How,
 ) -> eval::Result<Result<(), Failure>> {
-    let (lhs, target) = match target(ev, f, lhs)? {
+    if matches!(how.way, Way::Plain) && lhs.has_head(system::List) {
+        if let Some((l, r)) = misshapen(lhs, rhs) {
+            return Ok(Err(Failure::new(how.f, "shape", [l.clone(), r.clone()])));
+        }
+        for (l, r) in lhs.args().iter().zip(rhs.args()) {
+            if let Err(failure) = assign(ev, l, r, how)? {
+                return Ok(Err(failure));
+            }
+        }
+        return Ok(Ok(()));
+    }
+    let (lhs, target) = match target(ev, lhs, how)? {
         Ok(found) => found,
         Err(failure) => return Ok(Err(failure)),
     };
-    let (id, place) = match target {
+    let places = match target {
         Target::Limit(limit) => {
-            let value = if delayed {
-                ev.evaluate_nested(rhs)?
-            } else {
-                rhs.clone()
-            };
+            let value = evaluated(ev, rhs, how)?;
             return Ok(limit.set(&mut ev.session.settings, &value));
         }
-        Target::Rules(id, place) => (id, place),
-    };
-    // A condition on the right side is one on the left.
-    let (lhs, rhs) = match (delayed, rhs.has_head(system::Condition), rhs.args()) {
-        (true, true, [value, test]) => {
-            (Expr::normal(system::Condition, [lhs, test.clone()]), value)
+        Target::Values(id, place) => {
+            let value = evaluated(ev, rhs, how)?;
+            return Ok(set_values(ev, id, place, &lhs, &value));
         }
-        _ => (lhs, rhs),
+        Target::Rules(places) => places,
     };
-    let rule = match Rule::new(&lhs, rhs) {
-        Ok(rule) => rule,
-        Err(error) => return Ok(Err(pattern_failure(&error))),
-    };
-    ev.session.define(id, place, rule);
+    let conditional = how.delayed
+        && rhs.has_head(system::Condition)
+        && rhs.args().len() == 2
+        && !matches!(places[0].1, Place::Default | Place::Message);
+    for (id, place) in places {
+        let rule = if conditional {
+            let [value, test] = rhs.args() else {
+                unreachable!("two arguments")
+            };
+            Rule::conditional(lhs.clone(), value, test)
+        } else {
+            Rule::new(&lhs, rhs)
+        };
+        match rule {
+            Ok(rule) => ev.session.define(id, place, rule),
+            Err(error) => return Ok(Err(pattern_failure(&error))),
+        }
+    }
     Ok(Ok(()))
 }
 
+/// `rhs`, evaluated if the assignment did not.
+fn evaluated(ev: &mut Evaluator<'_>, rhs: &Expr, how: How) -> eval::Result {
+    if how.delayed {
+        ev.evaluate_nested(rhs)
+    } else {
+        Ok(rhs.clone())
+    }
+}
+
+/// The first parts of the list `lhs` and `rhs` that are not the same
+/// shape, if any: where `lhs` has a list, `rhs` must have one as long.
+fn misshapen<'a>(lhs: &'a Expr, rhs: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+    if !lhs.has_head(system::List) {
+        return None;
+    }
+    if !rhs.has_head(system::List) || lhs.args().len() != rhs.args().len() {
+        return Some((lhs, rhs));
+    }
+    lhs.args()
+        .iter()
+        .zip(rhs.args())
+        .find_map(|(l, r)| misshapen(l, r))
+}
+
+/// `DownValues[f] = {lhs :> rhs, …}` and the like: makes the rules, in
+/// this order, all of `f`'s at `place`.
+fn set_values(
+    ev: &mut Evaluator<'_>,
+    id: SymbolId,
+    place: Place,
+    lhs: &Expr,
+    value: &Expr,
+) -> Result<(), Failure> {
+    let f = values::function(place);
+    let vlist = || Failure::new(f, "vlist", [lhs.clone(), value.clone()]);
+    if !value.has_head(system::List) {
+        return Err(vlist());
+    }
+    let mut rules = Rules::default();
+    for rule in value.args() {
+        let [l, r] = rule.args() else {
+            return Err(vlist());
+        };
+        if !(rule.has_head(system::Rule) || rule.has_head(system::RuleDelayed)) {
+            return Err(vlist());
+        }
+        // The `HoldPattern` the rules are listed with.
+        let l = match l.args() {
+            [inner] if l.has_head(system::HoldPattern) => inner,
+            _ => l,
+        };
+        rules.push(Rule::new(l, r).map_err(|e| pattern_failure(&e))?);
+    }
+    ev.session.set_rules(id, place, rules);
+    Ok(())
+}
+
 /// `lhs =.`: removes the definition of `lhs`. A symbol without a value is
-/// left as it is, silently, as in Mathematica; a call without one is an
-/// error.
+/// left as it is, silently, as in Mathematica; other left sides without a
+/// definition are an error. A list is unset element by element.
 fn unset(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     let [lhs] = e.args() else {
         return Ok(argument_count(system::Unset, e.args().len(), 1).into());
     };
-    let (lhs, target) = match target(ev, system::Unset, lhs)? {
+    let how = How {
+        f: system::Unset,
+        way: Way::Plain,
+        delayed: false,
+    };
+    removal(ev, lhs, how)
+}
+
+/// `g /: lhs =.`: removes the definition of `lhs` attached to `g`.
+fn tag_unset(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    let [tag, lhs] = e.args() else {
+        return Ok(argument_count(system::TagUnset, e.args().len(), 2).into());
+    };
+    let Some(tag) = tag.as_symbol() else {
+        return Ok(Failure::new(system::TagUnset, "sym", [tag.clone(), count(1)]).into());
+    };
+    let how = How {
+        f: system::TagUnset,
+        way: Way::Tag(tag),
+        delayed: false,
+    };
+    removal(ev, lhs, how)
+}
+
+/// `Unset` or `TagUnset`, giving `Null` in the shape of `lhs`.
+fn removal(ev: &mut Evaluator<'_>, lhs: &Expr, how: How) -> eval::Result<Outcome> {
+    Ok(match remove(ev, lhs, how)? {
+        Ok(()) => Outcome::Value(nulls(lhs)),
+        Err(failure) => failure.into(),
+    })
+}
+
+fn remove(ev: &mut Evaluator<'_>, lhs: &Expr, how: How) -> eval::Result<Result<(), Failure>> {
+    if matches!(how.way, Way::Plain) && lhs.has_head(system::List) {
+        for l in lhs.args() {
+            if let Err(failure) = remove(ev, l, how)? {
+                return Ok(Err(failure));
+            }
+        }
+        return Ok(Ok(()));
+    }
+    let (lhs, target) = match target(ev, lhs, how)? {
         Ok(found) => found,
-        Err(failure) => return Ok(failure.into()),
+        Err(failure) => return Ok(Err(failure)),
     };
     match target {
         Target::Limit(limit) => limit.reset(&mut ev.session.settings),
-        Target::Rules(id, place) => {
-            if !ev.session.undefine(id, place, &lhs) && place == Place::Down {
-                let failure = Failure::new(system::Unset, "norep", [lhs, Expr::symbol(id)]);
-                return Ok(failure.into());
+        Target::Values(id, place) => ev.session.clear(id, &[place]),
+        Target::Rules(places) => {
+            for (id, place) in places {
+                if !ev.session.undefine(id, place, &lhs) && place != Place::Own {
+                    let failure = Failure::new(how.f, "norep", [lhs.clone(), Expr::symbol(id)]);
+                    return Ok(Err(failure));
+                }
             }
         }
     }
-    Ok(null())
+    Ok(Ok(()))
 }
 
 /// Where an assignment to a left side goes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Target {
     /// A session limit.
     Limit(Limit),
-    /// The rules of a symbol.
-    Rules(SymbolId, Place),
+    /// All the rules of a symbol at a place: `DownValues[f] = …`.
+    Values(SymbolId, Place),
+    /// A rule for each of these symbols, at these places.
+    Rules(Vec<(SymbolId, Place)>),
 }
 
-/// The left side `lhs` of the assignment `f`, as it is stored, and where
-/// it goes; a failure when it cannot be assigned to.
+/// The left side `lhs` of an assignment, as it is stored, and where it
+/// goes; a failure when it cannot be assigned to.
 fn target(
     ev: &mut Evaluator<'_>,
-    f: SymbolId,
     lhs: &Expr,
+    how: How,
 ) -> eval::Result<Result<(Expr, Target), Failure>> {
     // Inside a condition or `HoldPattern` nothing is evaluated.
     let (core, wrapped) = unwrapped(lhs);
     let lhs = if wrapped { lhs.clone() } else { ev.lhs(lhs)? };
     let core = if wrapped { core.clone() } else { lhs.clone() };
-    let (id, place) = match core.kind() {
-        ExprKind::Symbol(id) => match Limit::of(id) {
-            Some(limit) if !wrapped => return Ok(Ok((lhs, Target::Limit(limit)))),
-            _ => (id, Place::Own),
-        },
-        ExprKind::Normal { head, .. } => match head.as_symbol() {
-            // Lists, message texts and `Default` (step 6c).
-            Some(system::List | system::MessageName | system::Default) => {
-                return Ok(Err(not_yet(&lhs)));
-            }
-            Some(id) => (id, Place::Down),
-            // Sub-values (step 6c).
-            None if !head.is_atom() => return Ok(Err(not_yet(&lhs))),
-            None => return Ok(Err(Failure::new(f, "setraw", [head.clone()]))),
-        },
-        _ => return Ok(Err(Failure::new(f, "setraw", [core.clone()]))),
+    let target = match how.way {
+        Way::Plain => plain(&core, wrapped, how),
+        Way::Up => up(&core, &lhs, how),
+        Way::Tag(tag) => tagged(&core, &lhs, tag, how),
     };
-    if ev.session.symbols.attributes(id).contains(Protected) {
-        let failure = match place {
-            Place::Own => Failure::new(f, "wrsym", [Expr::symbol(id)]),
-            Place::Down => Failure::new(f, "write", [Expr::symbol(id), lhs]),
+    let target = match target {
+        Ok(target) => target,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let protected = |id| ev.session.symbols.attributes(id).contains(Protected);
+    let refused = match &target {
+        Target::Limit(_) => None,
+        Target::Values(id, _) => Some(*id).filter(|&id| protected(id)),
+        Target::Rules(places) => places
+            .iter()
+            .find(|&&(id, place)| place != Place::Message && protected(id))
+            .map(|&(id, _)| id),
+    };
+    if let Some(id) = refused {
+        let failure = match target {
+            Target::Rules(places) if places[0].1 == Place::Own => {
+                Failure::new(how.f, "wrsym", [Expr::symbol(id)])
+            }
+            _ => Failure::new(how.f, "write", [Expr::symbol(id), lhs]),
         };
         return Ok(Err(failure));
     }
-    Ok(Ok((lhs, Target::Rules(id, place))))
+    Ok(Ok((lhs, target)))
+}
+
+/// Where `=`, `:=` and `=.` attach a definition for `core`.
+fn plain(core: &Expr, wrapped: bool, how: How) -> Result<Target, Failure> {
+    let one = |id, place| Ok(Target::Rules(vec![(id, place)]));
+    let head = match core.kind() {
+        ExprKind::Symbol(id) => {
+            return match Limit::of(id) {
+                Some(limit) if !wrapped => Ok(Target::Limit(limit)),
+                _ => one(id, Place::Own),
+            };
+        }
+        ExprKind::Normal { head, .. } => head,
+        _ => return Err(Failure::new(how.f, "setraw", [core.clone()])),
+    };
+    let Some(h) = head.as_symbol() else {
+        return match definitions::innermost(head).as_symbol() {
+            Some(f) => one(f, Place::Sub),
+            None => Err(Failure::new(
+                how.f,
+                "setraw",
+                [definitions::innermost(head).clone()],
+            )),
+        };
+    };
+    let args = core.args();
+    match h {
+        system::MessageName => match args {
+            [f, tag] | [f, tag, _] if tag.as_str().is_some() => {
+                if let Some(f) = f.as_symbol() {
+                    return one(f, Place::Message);
+                }
+            }
+            _ => {}
+        },
+        system::Default if (1..=3).contains(&args.len()) => {
+            if let Some(f) = args[0].as_symbol() {
+                return one(f, Place::Default);
+            }
+        }
+        _ => {
+            if let Some(place) = values::place(h)
+                && let [f] = args
+                && let Some(f) = f.as_symbol()
+            {
+                return Ok(Target::Values(f, place));
+            }
+        }
+    }
+    one(h, Place::Down)
+}
+
+/// Where `^=` and `^:=` attach a definition for `core`: to each
+/// argument's tag.
+fn up(core: &Expr, lhs: &Expr, how: How) -> Result<Target, Failure> {
+    let mut places: Vec<(SymbolId, Place)> = Vec::new();
+    if !core.is_atom() {
+        for arg in core.args() {
+            if let Some(tag) = definitions::tag(arg)
+                && !places.iter().any(|&(t, _)| t == tag)
+            {
+                places.push((tag, Place::Up));
+            }
+        }
+    }
+    if places.is_empty() {
+        return Err(Failure::new(how.f, "nosym", [lhs.clone()]));
+    }
+    Ok(Target::Rules(places))
+}
+
+/// Where `g /: … =` attaches a definition for `core`: as a down-value or
+/// sub-value if `g` is its innermost head, else as an up-value if `g` is
+/// an argument's tag.
+fn tagged(core: &Expr, lhs: &Expr, g: SymbolId, how: How) -> Result<Target, Failure> {
+    let one = |place| Ok(Target::Rules(vec![(g, place)]));
+    match core.kind() {
+        ExprKind::Symbol(id) if id == g => return one(Place::Own),
+        ExprKind::Normal { head, args } => {
+            if definitions::innermost(head).is_symbol(g) {
+                return one(if head.is_atom() {
+                    Place::Down
+                } else {
+                    Place::Sub
+                });
+            }
+            if args.iter().any(|arg| definitions::tag(arg) == Some(g)) {
+                return one(Place::Up);
+            }
+        }
+        _ => {}
+    }
+    let tag = if contains(core, g) { "tagpos" } else { "tagnf" };
+    Err(Failure::new(how.f, tag, [Expr::symbol(g), lhs.clone()]))
+}
+
+/// Whether the symbol `g` is somewhere in `e`.
+fn contains(e: &Expr, g: SymbolId) -> bool {
+    match e.kind() {
+        ExprKind::Symbol(id) => id == g,
+        ExprKind::Normal { head, args } => contains(head, g) || args.iter().any(|a| contains(a, g)),
+        _ => false,
+    }
 }
 
 /// The left side `e` without the conditions and `HoldPattern` around it,
@@ -242,102 +606,9 @@ fn unwrapped(mut e: &Expr) -> (&Expr, bool) {
     }
 }
 
-/// The failure for an assignment step 6c brings.
-fn not_yet(lhs: &Expr) -> Failure {
-    Failure::new(system::General, "unavail", [lhs.clone()])
-}
-
-/// `Clear[s, …]`: removes the values and definitions of the symbols `s`,
-/// given as symbols, names or name patterns (`"Global`*"`), keeping their
-/// attributes.
-fn clear(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
-    clear_symbols(ev, e, system::Clear)
-}
-
-/// `ClearAll[s, …]`: as `Clear`, and removes their attributes too.
-fn clear_all(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
-    clear_symbols(ev, e, system::ClearAll)
-}
-
-/// `Clear` or `ClearAll`, as `f` says. Everything is checked before
-/// anything changes.
-fn clear_symbols(ev: &mut Evaluator<'_>, e: &Expr, f: SymbolId) -> eval::Result<Outcome> {
-    let all = f == system::ClearAll;
-    let mut ids = Vec::new();
-    for arg in e.args() {
-        match arg.kind() {
-            ExprKind::Symbol(id) => ids.push(id),
-            ExprKind::String(pattern) => ids.extend(names(ev, pattern)),
-            _ => return Ok(Failure::new(f, "ssym", [arg.clone()]).into()),
-        }
-    }
-    for &id in &ids {
-        if Limit::of(id).is_some() {
-            continue;
-        }
-        let attributes = ev.session.symbols.attributes(id);
-        if attributes.contains(Protected) {
-            return Ok(Failure::new(f, "wrsym", [Expr::symbol(id)]).into());
-        }
-        if all && attributes.contains(Locked) {
-            return Ok(Failure::new(f, "locked", [Expr::symbol(id)]).into());
-        }
-    }
-    for id in ids {
-        if let Some(limit) = Limit::of(id) {
-            limit.reset(&mut ev.session.settings);
-            continue;
-        }
-        ev.session.clear(id);
-        if all {
-            ev.session.set_attributes(id, Attributes::EMPTY);
-        }
-    }
-    Ok(null())
-}
-
-/// The symbols a name or name pattern stands for: a name is resolved in
-/// the session's contexts; in a pattern, `*` stands for any characters and
-/// `@` for one or more that are not uppercase letters, neither crossing a
-/// context mark. A pattern without a context matches the symbols of
-/// `$Context` and `$ContextPath` by their short names.
-fn names(ev: &Evaluator<'_>, pattern: &str) -> Vec<SymbolId> {
-    let contexts = &ev.session.contexts;
-    if !pattern.contains(['*', '@']) {
-        return contexts.resolve(pattern).into_iter().collect();
-    }
-    let qualified = pattern.contains('`');
-    SymbolId::all()
-        .filter(|id| {
-            let name = id.name();
-            if qualified {
-                glob(pattern.as_bytes(), name.as_str().as_bytes())
-            } else {
-                let context = name.context();
-                (contexts.context() == context || contexts.path().any(|c| c == context))
-                    && glob(pattern.as_bytes(), name.short().as_bytes())
-            }
-        })
-        .collect()
-}
-
-/// Whether the name `s` matches the name pattern `p` (see [`names`]).
-fn glob(p: &[u8], s: &[u8]) -> bool {
-    match p.split_first() {
-        None => s.is_empty(),
-        Some((b'*', rest)) => (0..=s.len())
-            .take_while(|&n| n == 0 || s[n - 1] != b'`')
-            .any(|n| glob(rest, &s[n..])),
-        Some((b'@', rest)) => (1..=s.len())
-            .take_while(|&n| s[n - 1] != b'`' && !s[n - 1].is_ascii_uppercase())
-            .any(|n| glob(rest, &s[n..])),
-        Some((c, rest)) => s.first() == Some(c) && glob(rest, &s[1..]),
-    }
-}
-
 /// A limit of the session, assigned as a variable: `$RecursionLimit = 20`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Limit {
+pub(super) enum Limit {
     Recursion,
     Iteration,
     MatchSteps,
@@ -345,7 +616,7 @@ enum Limit {
 
 impl Limit {
     /// The limit `id` names, if it names one.
-    fn of(id: SymbolId) -> Option<Limit> {
+    pub(super) fn of(id: SymbolId) -> Option<Limit> {
         Some(match id {
             system::DollarRecursionLimit => Limit::Recursion,
             system::DollarIterationLimit => Limit::Iteration,
@@ -430,13 +701,9 @@ impl Limit {
     }
 
     /// Sets it back to its default.
-    fn reset(self, settings: &mut Settings) {
+    pub(super) fn reset(self, settings: &mut Settings) {
         self.put(settings, self.get(&Settings::default()));
     }
-}
-
-fn null() -> Outcome {
-    Outcome::Value(Expr::symbol(system::Null))
 }
 
 #[cfg(test)]

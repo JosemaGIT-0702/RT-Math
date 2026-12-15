@@ -223,6 +223,12 @@ tried in a **documented specificity order**:
    name used only once counting as none (`x_g` and `_g`), and
    `HoldPattern` counting as nothing.
 
+This gives Mathematica's order: the rule, its extension to calls,
+alignment, alternatives and repeated names, and sameness were checked
+against Mathematica's `DownValues` on 21 sets of definitions *(decided
+2026-12-15)*, with a written rule instead of an undocumented heuristic.
+The rule is part of the user documentation.
+
 **Assignments** *(checked against Mathematica 2026-12-15)*. As in
 Mathematica:
 
@@ -232,27 +238,52 @@ Mathematica:
   and `Flat` and `Listable` do not reshape it. Nothing inside `HoldPattern`
   or a condition is evaluated. `Set` gives the right side, `SetDelayed`
   `Null`.
+- The left side says where the definition attaches: `x` to `x`'s own
+  values, `f[…]` to `f`'s down-values, `f[…][…]` to `f`'s sub-values,
+  `f::tag` to `f`'s message texts, `Default[f, …]` to `f`'s defaults, and
+  `DownValues[f]` (and `OwnValues` … `Messages`) replaces all of `f`'s rules
+  there, in the order given. A list is assigned element by element, after
+  its shape is checked (`Set::shape`). `lhs ^= rhs` attaches to the tag of
+  each argument of `lhs` (the symbol itself, a call's innermost head, an
+  atom's head such as `Integer`); `g /: lhs = rhs` attaches to `g` as a
+  down-value or sub-value if `g` is the innermost head of `lhs`, else as an
+  up-value if `g` is an argument's tag (`tagpos` when it is deeper,
+  `tagnf` when it is absent).
+- When evaluating a call, the up-values of its arguments' tags are tried
+  first, from the first argument (not under `HoldAllComplete`), then the
+  down-values or sub-values of its head, then the head's built-in
+  function.
 - `lhs := rhs /; test` is the definition `lhs /; test := rhs`: the same
   left side for replacement and the same place in the order (so `f[x_] :=
   a /; x > 0` replaces `f[x_] /; x > 0 := b` and comes before `f[x_] :=
-  c`).
-- `lhs =.` on a call without a definition fails with `Unset::norep`; on a
-  symbol without a value it does nothing, silently.
-- `Clear` removes values and definitions, `ClearAll` attributes too; both
-  take symbols, names and name patterns (`"Global`*"`, `*` for any
-  characters and `@` for non-uppercase ones, neither crossing a context
-  mark), and nothing changes when an argument fails.
+  c`). `DownValues` and the like show each rule as it was written,
+  `HoldPattern[lhs] :> rhs`, the rules without patterns first.
+- `lhs =.` and `g /: lhs =.` on a left side without a definition fail with
+  `norep`, except on a symbol without a value, which they leave silently.
+- `Clear` removes own values, down-values, up-values and sub-values;
+  `ClearAll` defaults, message texts and attributes too. `Protect` and
+  `Unprotect` give the names of the symbols they changed. All four take
+  symbols, names and name patterns (`"Global`*"`, `*` for any characters
+  and `@` for non-uppercase ones, neither crossing a context mark).
+- A program's message text (`f::tag = "…"`, allowed on `Protected`
+  symbols) is used before the registered one, and `General::tag`'s before
+  the registered `General` one. `Default[Plus]` (0), `Default[Times]` (1)
+  and `Default[Power, 2]` (1) are defined in every session; for `x_.`, the
+  first defined of `Default[f]`, `Default[f, i]` and `Default[f, i, n]` is
+  used.
 - Errors have Mathematica's messages: `setraw` (a number, string or such
   head), `wrsym` and `write` (a `Protected` symbol or tag), `locked`,
-  `ssym`, and those of malformed patterns (`Pattern::patv` …). As
-  everywhere in RT-Math, a failed assignment gives a `Failure` instead of
-  Mathematica's value (`$Failed`, or the right side for `Set`).
+  `ssym`, `pssl`, `nosym`, `vlist`, and those of malformed patterns
+  (`Pattern::patv` …).
 
-This gives Mathematica's order: the rule, its extension to calls,
-alignment, alternatives and repeated names, and sameness were checked
-against Mathematica's `DownValues` on 21 sets of definitions *(decided
-2026-12-15)*, with a written rule instead of an undocumented heuristic.
-The rule is part of the user documentation.
+Unlike Mathematica, and as everywhere in RT-Math, a failed assignment gives
+a `Failure` instead of Mathematica's value (`$Failed`, or the right side
+for `Set`), and changes nothing where it fails: `g[1, f] ^= 2` attaches to
+neither `Integer` (`Protected`) nor `f`, and `Protect`, `Clear` and
+`ClearAll` change no symbol when one argument fails (Mathematica issues
+`Protect::locked` and goes on). A list assignment stops at its first
+failing element.
+
 
 ### Pattern matching (`rtm-pattern`)
 

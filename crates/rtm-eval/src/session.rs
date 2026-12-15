@@ -15,7 +15,7 @@ use std::sync::mpsc::Sender;
 use rtm_core::{EvalStamp, system};
 use rtm_lang::{Contexts, Parsed, Parser, Warning};
 
-use crate::definitions::{Place, Rule};
+use crate::definitions::{Place, Rule, Rules};
 use crate::eval::{Evaluator, Source};
 use crate::failure::{Failure, Severity, location};
 use crate::kernel::{AbortHandle, Event, Input, Request};
@@ -149,10 +149,7 @@ impl Session {
     /// with the same left side. Expressions evaluated before are evaluated
     /// again.
     pub(crate) fn define(&mut self, id: rtm_core::SymbolId, place: Place, rule: Rule) {
-        self.symbols
-            .definitions_mut(id)
-            .rules_mut(place)
-            .insert(rule);
+        self.symbols.rules_mut(id, place).insert(rule);
         self.stamp = EvalStamp::fresh();
     }
 
@@ -164,22 +161,35 @@ impl Session {
         place: Place,
         lhs: &rtm_core::Expr,
     ) -> bool {
-        let removed = self
-            .symbols
-            .definitions_mut(id)
-            .rules_mut(place)
-            .remove(lhs);
+        let removed = self.symbols.rules_mut(id, place).remove(lhs);
         if removed {
             self.stamp = EvalStamp::fresh();
         }
         removed
     }
 
-    /// Removes every definition of `id`.
-    pub(crate) fn clear(&mut self, id: rtm_core::SymbolId) {
-        if self.symbols.clear(id) {
+    /// Replaces the definitions of `id` at `place` with `rules`.
+    pub(crate) fn set_rules(&mut self, id: rtm_core::SymbolId, place: Place, rules: Rules) {
+        self.symbols.set_rules(id, place, rules);
+        self.stamp = EvalStamp::fresh();
+    }
+
+    /// Removes the definitions of `id` at `places`.
+    pub(crate) fn clear(&mut self, id: rtm_core::SymbolId, places: &[Place]) {
+        if self.symbols.clear(id, places) {
             self.stamp = EvalStamp::fresh();
         }
+    }
+
+    /// The text of the message `symbol::tag` the session defines
+    /// (`f::tag = "…"`), if it defines one as a string.
+    pub(crate) fn message_text(&self, symbol: rtm_core::SymbolId, tag: &str) -> Option<String> {
+        let rules = self.symbols.rules(symbol, Place::Message)?;
+        let name = rtm_core::Expr::normal(
+            rtm_core::system::MessageName,
+            [rtm_core::Expr::symbol(symbol), rtm_core::Expr::string(tag)],
+        );
+        rules.literal(&name)?.rhs.expr().as_str().map(str::to_owned)
     }
 
     /// Gives `id` the attributes `attributes`. Expressions evaluated before

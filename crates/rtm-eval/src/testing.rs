@@ -31,6 +31,28 @@ pub(crate) fn run(kernel: &Kernel, input: impl Into<Input>) -> Run {
     run
 }
 
+/// A kernel after the inputs `setup`, which must issue no messages.
+pub(crate) fn kernel(setup: &[&str]) -> Kernel {
+    let kernel = Kernel::start().expect("a kernel");
+    for input in setup {
+        let run = run(&kernel, *input);
+        assert!(run.messages.is_empty(), "{input}: {:?}", run.messages);
+    }
+    kernel
+}
+
+/// The value of `input`, a single statement, printed briefly.
+pub(crate) fn value(kernel: &Kernel, input: &str) -> String {
+    let mut values = run(kernel, input).values;
+    assert_eq!(values.len(), 1, "{input}: {values:?}");
+    values.remove(0)
+}
+
+/// The messages of `input`.
+pub(crate) fn messages(kernel: &Kernel, input: &str) -> Vec<String> {
+    run(kernel, input).messages
+}
+
 /// `e` with its failures' `"Location"` and `"Expression"` left out, so
 /// that tests of values compare what failed, not where.
 pub(crate) fn brief(e: &Expr) -> Expr {

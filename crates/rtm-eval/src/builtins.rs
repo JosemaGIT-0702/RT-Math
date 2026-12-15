@@ -22,6 +22,10 @@ mod attributes;
 mod control;
 mod messages;
 mod structure;
+mod symbols;
+mod values;
+
+pub(crate) use values::DEFAULTS;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -89,6 +93,8 @@ const TABLE: &[&[Builtin]] = &[
     association::BUILTINS,
     messages::BUILTINS,
     assignment::BUILTINS,
+    symbols::BUILTINS,
+    values::BUILTINS,
 ];
 
 /// The messages of the evaluator itself, by symbol, whether the symbol is
@@ -130,6 +136,14 @@ const GENERAL: &[MessageText] = &[
     error("wrsym", "Symbol `1` is Protected."),
     error("write", "Tag `1` in `2` is Protected."),
     error("locked", "Symbol `1` is locked."),
+    error(
+        "sym",
+        "Argument `1` at position `2` is expected to be a symbol.",
+    ),
+    error(
+        "nosym",
+        "`1` does not contain a symbol to attach a rule to.",
+    ),
     error(
         "argm",
         "`1` called with 0 arguments; `2` or more arguments are expected.",

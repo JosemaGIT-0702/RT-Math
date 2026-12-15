@@ -14,7 +14,7 @@ use rtm_core::{Expr, SymbolId, system};
 use rtm_pattern::{Bindings, Host, Pattern, Template};
 
 use super::{Evaluator, Result, Stop};
-use crate::definitions::Rules;
+use crate::definitions::{Place, Rules};
 
 /// How often, in steps, a match checks the abort flag.
 const ABORT_CHECKS: u64 = 1 << 12;
@@ -32,9 +32,36 @@ impl Host for Evaluator<'_> {
         Ok(self.evaluate_nested(&call)?.is_symbol(system::True))
     }
 
-    fn default_value(&mut self, _: SymbolId, _: usize, _: usize) -> Result<Option<Expr>> {
-        // `Default` values come with definitions on `Default` (Phase 2
-        // step 6c).
+    fn default_value(
+        &mut self,
+        head: SymbolId,
+        position: usize,
+        count: usize,
+    ) -> Result<Option<Expr>> {
+        let Some(rules) = self.session.symbols.rules(head, Place::Default) else {
+            return Ok(None);
+        };
+        let f = Expr::symbol(head);
+        let keys = [
+            Expr::normal(system::Default, [f.clone()]),
+            Expr::normal(
+                system::Default,
+                [f.clone(), crate::failure::count(position)],
+            ),
+            Expr::normal(
+                system::Default,
+                [
+                    f,
+                    crate::failure::count(position),
+                    crate::failure::count(count),
+                ],
+            ),
+        ];
+        for key in &keys {
+            if let Some(value) = self.apply_rules(&rules, key)? {
+                return self.evaluate_nested(&value).map(Some);
+            }
+        }
         Ok(None)
     }
 

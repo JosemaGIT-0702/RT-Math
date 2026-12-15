@@ -6,29 +6,7 @@
 
 //! Checked against Mathematica 14.
 
-use crate::kernel::Kernel;
-use crate::testing::{failure, run};
-
-/// The value of `input`, a single statement.
-fn value(kernel: &Kernel, input: &str) -> String {
-    let mut values = run(kernel, input).values;
-    assert_eq!(values.len(), 1, "{input}: {values:?}");
-    values.remove(0)
-}
-
-/// The messages of `input`.
-fn messages(kernel: &Kernel, input: &str) -> Vec<String> {
-    run(kernel, input).messages
-}
-
-fn kernel(setup: &[&str]) -> Kernel {
-    let kernel = Kernel::start().unwrap();
-    for input in setup {
-        let run = run(&kernel, *input);
-        assert!(run.messages.is_empty(), "{input}: {:?}", run.messages);
-    }
-    kernel
-}
+use crate::testing::{failure, kernel, messages, value};
 
 #[test]
 fn own_values() {
@@ -148,41 +126,6 @@ fn assignment_errors() {
         messages(&k, "p[Blank[1, 2]] := 7"),
         ["Blank::argt: Blank called with 2 arguments; 0 or 1 arguments are expected."]
     );
-    // Assignments step 6c brings.
-    assert_eq!(
-        value(&k, "{a, b} = {1, 2}"),
-        failure("General", "unavail", "{a, b}")
-    );
-    assert_eq!(
-        value(&k, "f[a][b] = 1"),
-        failure("General", "unavail", "f[a][b]")
-    );
-}
-
-#[test]
-fn clear() {
-    let k = kernel(&[
-        "SetAttributes[{t1, t2, t3}, Listable]",
-        "t1 = 1",
-        "t2[x_] := 2",
-        "t3 = 3",
-        "tu = 4",
-    ]);
-    assert_eq!(
-        value(&k, "Clear[t1, \"t2\"]; {t1, t2[a], Attributes[t1]}"),
-        "{t1, t2[a], {Listable}}"
-    );
-    assert_eq!(value(&k, "ClearAll[t3]; {t3, Attributes[t3]}"), "{t3, {}}");
-    // Name patterns.
-    assert_eq!(value(&k, "Clear[\"t*\"]; tu"), "tu");
-    assert_eq!(value(&k, "Clear[1]"), failure("Clear", "ssym", "1"));
-    assert_eq!(value(&k, "Clear[List]"), failure("Clear", "wrsym", "List"));
-    assert_eq!(
-        value(&k, "SetAttributes[t4, Locked]; ClearAll[t4]"),
-        failure("ClearAll", "locked", "t4")
-    );
-    // Nothing changes when an argument fails.
-    assert_eq!(value(&k, "t5 = 5; Clear[t5, 1]; t5"), "5");
 }
 
 #[test]
@@ -225,4 +168,118 @@ fn limits() {
     assert_eq!(value(&k, "$RecursionLimit =.; $RecursionLimit"), "1024");
     assert_eq!(value(&k, "Clear[$IterationLimit]; $IterationLimit"), "4096");
     assert_eq!(value(&k, "$MatchStepLimit := 50; $MatchStepLimit"), "50");
+}
+
+#[test]
+fn lists() {
+    let k = kernel(&[]);
+    assert_eq!(value(&k, "{a, b} = {1, 2}"), "{1, 2}");
+    assert_eq!(value(&k, "{a, b}"), "{1, 2}");
+    assert_eq!(
+        value(&k, "{a, {b, c}} = {3, {4, 5}}; {a, b, c}"),
+        "{3, 4, 5}"
+    );
+    assert_eq!(value(&k, "{a, b} := {6, 7}"), "{Null, Null}");
+    assert_eq!(value(&k, "{a, b}"), "{6, 7}");
+    assert_eq!(value(&k, "{a, b} =."), "{Null, Null}");
+    assert_eq!(value(&k, "{a, b}"), "{a, b}");
+    assert_eq!(
+        value(&k, "{a, b} = {1}"),
+        failure("Set", "shape", "{a, b}, {1}")
+    );
+    assert_eq!(
+        value(&k, "{a, b} = 9"),
+        failure("Set", "shape", "{a, b}, 9")
+    );
+    assert_eq!(
+        messages(&k, "{a, b} = 9"),
+        ["Set::shape: Lists {a, b} and 9 are not the same shape."]
+    );
+    // The shape is checked before anything is assigned.
+    assert_eq!(value(&k, "{a, {b}} = {1, 2}; a"), "a");
+}
+
+#[test]
+fn sub_values() {
+    let k = kernel(&["p[1][x_] := {x}", "p[y_][x_] := y"]);
+    assert_eq!(value(&k, "{p[1][2], p[3][4], p[1]}"), "{{2}, 3, p[1]}");
+    assert_eq!(
+        value(&k, "SubValues[p]"),
+        "{HoldPattern[p[1][x_]] :> {x}, HoldPattern[p[y_][x_]] :> y}"
+    );
+    assert_eq!(value(&k, "DownValues[p]"), "{}");
+    assert_eq!(value(&k, "q[a][b][c] = 1; q[a][b][c]"), "1");
+}
+
+#[test]
+fn up_values() {
+    let k = kernel(&["g[f] ^= 1", "h[f[1], k] ^:= 2", "f /: m[f[x_]] := {x}"]);
+    assert_eq!(
+        value(&k, "{g[f], h[f[1], k], m[f[5]], g[k]}"),
+        "{1, 2, {5}, g[k]}"
+    );
+    assert_eq!(
+        value(&k, "UpValues[f]"),
+        "{HoldPattern[g[f]] :> 1, HoldPattern[h[f[1], k]] :> 2, HoldPattern[m[f[x_]]] :> {x}}"
+    );
+    assert_eq!(value(&k, "UpValues[k]"), "{HoldPattern[h[f[1], k]] :> 2}");
+    assert_eq!(value(&k, "DownValues[g]"), "{}");
+    // The innermost head is the tag.
+    assert_eq!(
+        value(&k, "g[r[1][2]] ^= 3; UpValues[r]"),
+        "{HoldPattern[g[r[1][2]]] :> 3}"
+    );
+    assert_eq!(value(&k, "f /: m[f[x_]] =.; m[f[5]]"), "m[f[5]]");
+    assert_eq!(
+        value(&k, "f /: m[f[3]] =."),
+        failure("TagUnset", "norep", "m[f[3]], f")
+    );
+    assert_eq!(
+        value(&k, "f /: g[h[f]] := 1"),
+        failure("TagSetDelayed", "tagpos", "f, g[h[f]]")
+    );
+    assert_eq!(
+        value(&k, "f /: g[1] = 1"),
+        failure("TagSet", "tagnf", "f, g[1]")
+    );
+    assert_eq!(
+        messages(&k, "f /: g[1] = 1"),
+        ["TagSet::tagnf: Tag f not found in g[1]."]
+    );
+    // An atom's tag is its head.
+    assert_eq!(
+        value(&k, "g[1] ^= 2"),
+        failure("UpSet", "write", "Integer, g[1]")
+    );
+    // With TagSet, only the tag must not be protected.
+    assert_eq!(value(&k, "Protect[n]; f /: n[f] = 5; n[f]"), "5");
+    assert_eq!(
+        value(&k, "Protect[f]; f /: n[f] = 2"),
+        failure("TagSet", "write", "f, n[f]")
+    );
+    assert_eq!(
+        value(&k, "g[1, f] ^:= 4"),
+        failure("UpSetDelayed", "write", "Integer, g[1, f]")
+    );
+}
+
+#[test]
+fn rule_order() {
+    let k = kernel(&[
+        "SetAttributes[hc, HoldAllComplete]",
+        "g[x_] := down",
+        "f /: g[f] := up",
+        "k /: g[h, k] := upk",
+        "h /: g[h, k] := uph",
+        "f /: hc[f] := up",
+    ]);
+    // Up-values come before down-values, from the first argument.
+    assert_eq!(value(&k, "{g[f], g[h, k], g[a]}"), "{up, uph, down}");
+    // HoldAllComplete heads use no up-values.
+    assert_eq!(value(&k, "hc[f]"), "hc[f]");
+    // Down-values on a built-in, once unprotected.
+    assert_eq!(
+        value(&k, "Unprotect[Rule]; Rule[a, b] = 5; Rule[a, b]"),
+        "5"
+    );
 }

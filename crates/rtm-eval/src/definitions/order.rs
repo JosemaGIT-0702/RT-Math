@@ -320,7 +320,7 @@ fn unwrap(mut e: &Expr) -> &Expr {
 }
 
 /// The head of an atom; `None` for a normal expression.
-fn atom_head(e: &Expr) -> Option<SymbolId> {
+pub(super) fn atom_head(e: &Expr) -> Option<SymbolId> {
     Some(match e.kind() {
         ExprKind::Symbol(_) => system::Symbol,
         ExprKind::String(_) => system::String,

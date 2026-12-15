@@ -131,7 +131,8 @@ system_symbols! {
     DollarIterationLimit = "$IterationLimit", Attributes, SetAttributes, ClearAttributes,
     Thread, Message, Syntax, DollarMessageList = "$MessageList",
     DollarMessageFailures = "$MessageFailures", DollarMatchStepLimit = "$MatchStepLimit",
-    Clear, ClearAll,
+    Clear, ClearAll, Protect, Unprotect, OwnValues, DownValues, UpValues, SubValues,
+    DefaultValues, Messages,
 
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,

@@ -66,8 +66,8 @@ impl Session {
         let params: Vec<String> = failure.params.iter().map(print).collect();
         let text = match text {
             Some(text) => text.to_owned(),
-            None => match REGISTRY.message(failure.symbol, &failure.tag) {
-                Some(registered) => fill(registered.text, &params),
+            None => match self.text(failure.symbol, &failure.tag) {
+                Some(text) => fill(&text, &params),
                 None => {
                     // Mathematica's words: `-- Message text not found --
                     // (1)(2)`.
@@ -96,6 +96,19 @@ impl Session {
             severity,
             failure: expr,
         }));
+    }
+
+    /// The text of `symbol::tag`: the session's, the registered one, or
+    /// else `General::tag`'s, the session's first.
+    fn text(&self, symbol: SymbolId, tag: &str) -> Option<Cow<'static, str>> {
+        let own = |symbol| {
+            self.message_text(symbol, tag).map(Cow::Owned).or_else(|| {
+                REGISTRY
+                    .own_message(symbol, tag)
+                    .map(|m| Cow::Borrowed(m.text))
+            })
+        };
+        own(symbol).or_else(|| own(system::General))
     }
 
     /// Sends `event` to the caller of the input being evaluated, if it
