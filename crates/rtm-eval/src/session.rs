@@ -15,6 +15,7 @@ use std::sync::mpsc::Sender;
 use rtm_core::{EvalStamp, system};
 use rtm_lang::{Contexts, Parsed, Parser, Warning};
 
+use crate::definitions::{Place, Rule};
 use crate::eval::{Evaluator, Source};
 use crate::failure::{Failure, Severity, location};
 use crate::kernel::{AbortHandle, Event, Input, Request};
@@ -142,6 +143,43 @@ impl Session {
         failure.location = Some(location(text, warning.span()));
         let words = warning.to_string();
         self.message(&failure, Severity::Warning, Some(&words));
+    }
+
+    /// Adds `rule` to the definitions of `id` at `place`, replacing the one
+    /// with the same left side. Expressions evaluated before are evaluated
+    /// again.
+    pub(crate) fn define(&mut self, id: rtm_core::SymbolId, place: Place, rule: Rule) {
+        self.symbols
+            .definitions_mut(id)
+            .rules_mut(place)
+            .insert(rule);
+        self.stamp = EvalStamp::fresh();
+    }
+
+    /// Removes the definition of `id` at `place` whose left side is the
+    /// same as `lhs`; whether there was one.
+    pub(crate) fn undefine(
+        &mut self,
+        id: rtm_core::SymbolId,
+        place: Place,
+        lhs: &rtm_core::Expr,
+    ) -> bool {
+        let removed = self
+            .symbols
+            .definitions_mut(id)
+            .rules_mut(place)
+            .remove(lhs);
+        if removed {
+            self.stamp = EvalStamp::fresh();
+        }
+        removed
+    }
+
+    /// Removes every definition of `id`.
+    pub(crate) fn clear(&mut self, id: rtm_core::SymbolId) {
+        if self.symbols.clear(id) {
+            self.stamp = EvalStamp::fresh();
+        }
     }
 
     /// Gives `id` the attributes `attributes`. Expressions evaluated before

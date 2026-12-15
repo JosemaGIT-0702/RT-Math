@@ -60,7 +60,7 @@ pub(super) const BUILTINS: &[Builtin] = &[
     inert(system::KeyValuePattern, &[Protected]),
     inert(system::Longest, &[Protected]),
     inert(system::Shortest, &[Protected]),
-    // Functions, until they apply (Phase 2 step 6).
+    // Functions, until they apply (later in Phase 2).
     inert(system::Function, &[HoldAll, Protected]),
     inert(system::Slot, &[Protected]),
     inert(system::SlotSequence, &[Protected]),

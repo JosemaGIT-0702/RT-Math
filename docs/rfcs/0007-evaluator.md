@@ -86,7 +86,10 @@ A **session** holds everything a running RT-Math program changes:
   and message texts;
 - settings: `$RecursionLimit` (1024), `$IterationLimit` (4096),
   `$MatchStepLimit` (10⁸, see "Pattern matching"), `$MaxResultSize` (see
-  "Resource limits");
+  "Resource limits"). They are assigned as variables (`$RecursionLimit =
+  100`); as in Mathematica, a value must be `Infinity` or an integer at
+  least 20 (at least 1 for `$MatchStepLimit`), else the assignment fails
+  with `limset`; `Unset` and `Clear` restore the default;
 - the input history: `$Line`, `In`, `Out`, `%`.
 
 Two sessions in one process share expressions and symbol ids but nothing
@@ -219,6 +222,31 @@ tried in a **documented specificity order**:
    names, conditions included (`f[x_] /; x > 0` and `f[y_] /; y > 0`), a
    name used only once counting as none (`x_g` and `_g`), and
    `HoldPattern` counting as nothing.
+
+**Assignments** *(checked against Mathematica 2026-12-15)*. As in
+Mathematica:
+
+- `Set` evaluates its right side first, then the head and the arguments of
+  its left side that the head does not hold, splicing sequences and sorting
+  the arguments of an `Orderless` head; no rule applies to the left side,
+  and `Flat` and `Listable` do not reshape it. Nothing inside `HoldPattern`
+  or a condition is evaluated. `Set` gives the right side, `SetDelayed`
+  `Null`.
+- `lhs := rhs /; test` is the definition `lhs /; test := rhs`: the same
+  left side for replacement and the same place in the order (so `f[x_] :=
+  a /; x > 0` replaces `f[x_] /; x > 0 := b` and comes before `f[x_] :=
+  c`).
+- `lhs =.` on a call without a definition fails with `Unset::norep`; on a
+  symbol without a value it does nothing, silently.
+- `Clear` removes values and definitions, `ClearAll` attributes too; both
+  take symbols, names and name patterns (`"Global`*"`, `*` for any
+  characters and `@` for non-uppercase ones, neither crossing a context
+  mark), and nothing changes when an argument fails.
+- Errors have Mathematica's messages: `setraw` (a number, string or such
+  head), `wrsym` and `write` (a `Protected` symbol or tag), `locked`,
+  `ssym`, and those of malformed patterns (`Pattern::patv` …). As
+  everywhere in RT-Math, a failed assignment gives a `Failure` instead of
+  Mathematica's value (`$Failed`, or the right side for `Set`).
 
 This gives Mathematica's order: the rule, its extension to calls,
 alignment, alternatives and repeated names, and sameness were checked

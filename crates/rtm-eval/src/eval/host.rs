@@ -76,10 +76,6 @@ impl Evaluator<'_> {
     /// The result of the first rule of `rules` that applies to `e`: the
     /// literal one for `e`, else the first pattern rule that matches, its
     /// right side given the values of the first match.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "definitions apply from step 6b")
-    )]
     pub(crate) fn apply_rules(&mut self, rules: &Rules, e: &Expr) -> Result<Option<Expr>> {
         if let Some(rule) = rules.literal(e) {
             return Ok(Some(rule.rhs.expr().clone()));

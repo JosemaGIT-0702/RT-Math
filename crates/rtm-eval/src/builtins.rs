@@ -16,6 +16,7 @@
 //!
 //! The modules register by area; [`TABLE`] lists them.
 
+mod assignment;
 mod association;
 mod attributes;
 mod control;
@@ -87,12 +88,16 @@ const TABLE: &[&[Builtin]] = &[
     attributes::BUILTINS,
     association::BUILTINS,
     messages::BUILTINS,
+    assignment::BUILTINS,
 ];
 
 /// The messages of the evaluator itself, by symbol, whether the symbol is
 /// a built-in or not.
-const MESSAGES: &[&[(SymbolId, &[MessageText])]] =
-    &[crate::attributes::MESSAGES, crate::eval::MESSAGES];
+const MESSAGES: &[&[(SymbolId, &[MessageText])]] = &[
+    crate::attributes::MESSAGES,
+    crate::eval::MESSAGES,
+    crate::failure::PATTERN_MESSAGES,
+];
 
 /// The messages of `General`, the fallback for every symbol.
 const GENERAL: &[MessageText] = &[
@@ -114,6 +119,17 @@ const GENERAL: &[MessageText] = &[
         "Argument `1` at position `2` is expected to be a symbol.",
     ),
     error("unavail", "`1` is not available in RT-Math yet."),
+    error(
+        "argt",
+        "`1` called with `2` arguments; `3` or `4` arguments are expected.",
+    ),
+    error(
+        "patop",
+        "Pattern `1` contains an inappropriate optional object.",
+    ),
+    error("wrsym", "Symbol `1` is Protected."),
+    error("write", "Tag `1` in `2` is Protected."),
+    error("locked", "Symbol `1` is locked."),
     error(
         "argm",
         "`1` called with 0 arguments; `2` or more arguments are expected.",
@@ -145,7 +161,7 @@ pub(crate) const fn warning(tag: &'static str, text: &'static str) -> MessageTex
 /// What a symbol's calls do.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Kind {
-    /// Not a built-in: only definitions apply (Phase 2 step 6).
+    /// Not a built-in: only definitions apply.
     Plain,
     /// A built-in whose calls stay as they are.
     Inert,

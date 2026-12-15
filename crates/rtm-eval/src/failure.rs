@@ -19,6 +19,9 @@ use std::fmt;
 
 use rtm_core::{Expr, SymbolId, system};
 use rtm_lang::Span;
+use rtm_pattern::{PatternError, PatternErrorKind};
+
+use crate::builtins::{MessageText, error};
 
 /// What a message reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +150,66 @@ pub(crate) fn argument_count(f: SymbolId, given: usize, expected: usize) -> Fail
     } else {
         Failure::new(f, "argrx", [f_, count(given), count(expected)])
     }
+}
+
+/// The messages of malformed patterns, Mathematica's, under the symbols
+/// Mathematica issues them for (`General`'s are with the others).
+pub(crate) const PATTERN_MESSAGES: &[(SymbolId, &[MessageText])] = &[
+    (
+        system::Pattern,
+        &[
+            error(
+                "patvar",
+                "First element in pattern `1` is not a valid pattern name.",
+            ),
+            error(
+                "patv",
+                "Name `1` used for both fixed and variable length patterns.",
+            ),
+        ],
+    ),
+    (
+        system::Repeated,
+        &[
+            error(
+                "range",
+                "Range specification in integers (max or {min, max}) expected at position `1` in `2`.",
+            ),
+            error("order", "Range out of order in `1`."),
+        ],
+    ),
+    (
+        system::Except,
+        &[error(
+            "lenmod",
+            "A variable-length pattern is not allowed as the second argument in `1`.",
+        )],
+    ),
+];
+
+/// The failure for a malformed pattern, with Mathematica's message and
+/// parameters (RFC 0007, "Malformed patterns and long matches").
+pub(crate) fn pattern_failure(error: &PatternError) -> Failure {
+    let (symbol, tag) = error.tag();
+    let construct = error.construct().clone();
+    let head = || {
+        construct
+            .head()
+            .cloned()
+            .unwrap_or_else(|| construct.clone())
+    };
+    let params = match error.kind() {
+        PatternErrorKind::ArgumentCount { given, min, max } => match tag {
+            "argx" => vec![head(), count(given)],
+            "argr" => vec![head(), count(max)],
+            "argrx" => vec![head(), count(given), count(max)],
+            _ => vec![head(), count(given), count(min), count(max)],
+        },
+        PatternErrorKind::RepeatedRange => vec![count(2), construct],
+        PatternErrorKind::MixedLength(name) => vec![Expr::symbol(name)],
+        _ => vec![construct],
+    };
+    Failure::new(symbol, tag, params)
 }
 
 /// `n` as an expression.

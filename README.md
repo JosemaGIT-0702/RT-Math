@@ -15,8 +15,8 @@ sciences.
 > evaluator ([RFC 0007](docs/rfcs/0007-evaluator.md)) is being built: its
 > library (`rtm-eval`) runs sessions on a thread of their own and follows
 > Mathematica's evaluation sequence, with attributes, the evaluation
-> limits and messages located in the source, but has no definitions or
-> arithmetic yet.
+> limits, messages located in the source, and definitions (`x = …`,
+> `f[x_] := …`) tried in a documented order, but has no arithmetic yet.
 
 ## Goals
 

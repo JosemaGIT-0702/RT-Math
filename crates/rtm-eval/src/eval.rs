@@ -8,8 +8,8 @@
 //!
 //! An expression is evaluated as in Mathematica:
 //!
-//! 1. A number, string or association is itself; a symbol is its own value
-//!    (from Phase 2 step 6) or itself.
+//! 1. A number, string or association is itself; a symbol is a built-in
+//!    variable's value, the result of its own value, or itself.
 //! 2. A normal expression stamped under the session's current stamp is
 //!    already evaluated.
 //! 3. The head is evaluated, then the arguments its attributes do not
@@ -20,8 +20,9 @@
 //! 5. Attributes reshape the call: `Flat`, `Listable`, `Orderless`
 //!    ([`attributes`]).
 //! 6. A `Failure` argument of a `NumericFunction` is its value.
-//! 7. Rules apply: built-in functions now, definitions from step 6. They
-//!    see each `Unevaluated[x]` argument as `x`, except under
+//! 7. Rules apply: the head's down-values, then its built-in function
+//!    (up-values and sub-values come with step 6c). They see each
+//!    `Unevaluated[x]` argument as `x`, except under
 //!    `HoldAllComplete`; when none applies, the wrappers stay.
 //! 8. If a rule applied, its result is evaluated again from step 1;
 //!    otherwise the expression is stamped and returned.
@@ -41,6 +42,7 @@ use rtm_lang::{Span, Spans};
 
 use crate::attributes::{self, Reshaped};
 use crate::builtins::{Kind, Outcome, REGISTRY, unavailable};
+use crate::definitions::Place;
 use crate::failure::{Failure, Severity, location};
 use crate::session::Session;
 
@@ -210,10 +212,7 @@ impl<'s> Evaluator<'s> {
     /// descent into an expression as written costs nothing.
     fn step(&mut self, e: &Expr, rewritten: bool) -> Result<(Expr, Option<Expr>)> {
         let ExprKind::Normal { head, args } = e.kind() else {
-            // The values of built-in variables; own values come with
-            // definitions (Phase 2 step 6).
-            let value = e.as_symbol().and_then(|id| REGISTRY.value(id));
-            return Ok((e.clone(), value.map(|value| value(self))));
+            return Ok((e.clone(), self.own_value(e)?));
         };
         if rewritten {
             self.deeper()?;
@@ -285,26 +284,67 @@ impl<'s> Evaluator<'s> {
         Ok((e, attributes))
     }
 
-    /// The result of the rule for `e` that applies, if any.
-    fn apply(&mut self, e: &Expr, attributes: Attributes) -> Result<Option<Expr>> {
-        let Some(f) = e.head().and_then(Expr::as_symbol) else {
+    /// The value of the atom `e`: a built-in variable's, or the result of
+    /// the own value that applies, if any.
+    fn own_value(&mut self, e: &Expr) -> Result<Option<Expr>> {
+        let Some(id) = e.as_symbol() else {
             return Ok(None);
         };
-        let function = match REGISTRY.kind(f) {
-            Kind::Plain | Kind::Inert => return Ok(None),
-            Kind::Unavailable => return Ok(Some(self.fail(unavailable(f), e))),
-            Kind::Function(function) => function,
+        if let Some(value) = REGISTRY.value(id) {
+            return Ok(Some(value(self)));
+        }
+        match self.session.symbols.rules(id, Place::Own) {
+            Some(rules) => self.apply_rules(&rules, e),
+            None => Ok(None),
+        }
+    }
+
+    /// The result of the rule for `e` that applies, if any: the head's
+    /// down-values first, then its built-in function. Both see the
+    /// arguments without `Unevaluated` (unless the head has
+    /// `HoldAllComplete`), as in Mathematica.
+    fn apply(&mut self, e: &Expr, attributes: Attributes) -> Result<Option<Expr>> {
+        let Some(f) = e.head().and_then(Expr::as_symbol) else {
+            // Sub-values come with Phase 2 step 6c.
+            return Ok(None);
         };
         let bare = if attributes.contains(Attribute::HoldAllComplete) {
             None
         } else {
             stripped(e)
         };
-        let outcome = function(self, bare.as_ref().unwrap_or(e))?;
+        let call = bare.as_ref().unwrap_or(e);
+        if let Some(rules) = self.session.symbols.rules(f, Place::Down)
+            && let Some(value) = self.apply_rules(&rules, call)?
+        {
+            return Ok(Some(value));
+        }
+        let function = match REGISTRY.kind(f) {
+            Kind::Plain | Kind::Inert => return Ok(None),
+            Kind::Unavailable => return Ok(Some(self.fail(unavailable(f), e))),
+            Kind::Function(function) => function,
+        };
+        let outcome = function(self, call)?;
         Ok(match outcome {
             Outcome::Unevaluated => None,
             Outcome::Value(value) => Some(value),
             Outcome::Failed(failure) => Some(self.fail(failure, e)),
+        })
+    }
+
+    /// `e` as the left side of an assignment: its head and the arguments
+    /// the head does not hold evaluated, sequences spliced, and sorted if
+    /// the head is `Orderless`; no rule applied. As in Mathematica, `Flat`
+    /// and `Listable` do not reshape it.
+    pub(crate) fn lhs(&mut self, e: &Expr) -> Result {
+        let ExprKind::Normal { head, args } = e.kind() else {
+            return Ok(e.clone());
+        };
+        let (e, attributes) = self.parts(e, head, args)?;
+        Ok(if attributes.contains(Attribute::Orderless) {
+            attributes::sorted(e)
+        } else {
+            e
         })
     }
 

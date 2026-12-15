@@ -53,16 +53,16 @@
 //! as [`Event::Message`], logged in `$MessageList` and `$MessageFailures`,
 //! located in the source) and has `Evaluate`, `CompoundExpression`,
 //! `Attributes`, `SetAttributes`, `ClearAttributes`, `Association` (which
-//! makes `<|…|>`; functions on associations come in step 10), `Message`
-//! and `MessageName`. Message texts defined by programs come with
-//! definitions (step 6); `Off`, `On`, `Quiet` and `Check` with step 10.
+//! makes `<|…|>`; functions on associations come in step 10), `Message`,
+//! `MessageName`, and the assignments `Set`, `SetDelayed`, `Unset`,
+//! `Clear` and `ClearAll`: own values and down-values apply, in the order
+//! of RFC 0007 ("Definitions"), and the limits are assigned as variables.
+//! Up-values, sub-values, `Protect`, message texts defined by programs and
+//! the replacement functions come with the rest of step 6; `Off`, `On`,
+//! `Quiet` and `Check` with step 10.
 
 mod attributes;
 mod builtins;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "definitions are made from step 6b")
-)]
 mod definitions;
 mod eval;
 mod failure;

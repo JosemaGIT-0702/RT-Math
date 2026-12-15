@@ -22,10 +22,7 @@ pub(super) const BUILTINS: &[Builtin] = &[
     Builtin {
         symbol: system::Attributes,
         attributes: &[HoldAll, Listable, Protected],
-        messages: &[
-            error("attnf", "`1` is not a known attribute."),
-            error("locked", "Symbol `1` is locked."),
-        ],
+        messages: &[error("attnf", "`1` is not a known attribute.")],
         function: Some(attributes),
         value: None,
     },

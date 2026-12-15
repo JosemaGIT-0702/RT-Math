@@ -178,7 +178,7 @@ fn threaded(e: &Expr) -> Result<Option<Expr>, Failure> {
 }
 
 /// `e` with its arguments in the canonical order.
-fn sorted(e: Expr) -> Expr {
+pub(crate) fn sorted(e: Expr) -> Expr {
     if e.args().is_sorted() {
         return e;
     }
