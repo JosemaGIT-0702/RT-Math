@@ -35,6 +35,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hasher};
 
 use rtm_core::{Expr, ExprKind, SymbolId, system};
 use rtm_pattern::{Bindings, Host, Pattern, Template};
@@ -72,16 +73,98 @@ fn guarded<T>(room: &dyn Fn() -> bool, compare: impl FnOnce(&Room<'_>) -> T) -> 
     }
 }
 
-/// Whether a definition with left side `p` goes before one with `q`.
-pub(crate) fn more_specific(p: &Expr, q: &Expr, room: &dyn Fn() -> bool) -> Result<bool, TooDeep> {
-    guarded(room, |room| within(p, q, room) && !within(q, p, room))
+/// What the comparisons need to know of a left side on its own, worked
+/// out once for each definition rather than for each comparison.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Shape {
+    /// Whether it uses a name more than once (`f[x_, x_]`).
+    repeats: bool,
+    /// The names that matter for sameness (see [`same_lhs`]).
+    significant: Vec<SymbolId>,
+    /// A hash of the left side up to what [`same_lhs`] leaves out: left
+    /// sides it finds the same have the same key, so a different key
+    /// settles the comparison at once.
+    key: u64,
 }
 
-/// Whether everything `p` matches is matched by `q`, as far as the rules
-/// show.
-fn within(p: &Expr, q: &Expr, room: &Room<'_>) -> bool {
-    let repeated = repeated_names(q, room);
-    if repeated.is_empty() {
+impl Shape {
+    /// The shape of the left side `lhs`.
+    pub(crate) fn of(lhs: &Expr, room: &dyn Fn() -> bool) -> Result<Shape, TooDeep> {
+        guarded(room, |room| {
+            let significant = significant(lhs, room);
+            let mut key = Key {
+                hasher: DefaultHasher::new(),
+                seen: Vec::new(),
+            };
+            key.add(lhs, &significant, room);
+            Shape {
+                repeats: !repeated_names(lhs, room).is_empty(),
+                key: key.hasher.finish(),
+                significant,
+            }
+        })
+    }
+}
+
+/// The key of a left side being worked out ([`Shape::key`]): its parts in
+/// the order [`Renaming::same`] compares them, each significant name as
+/// the place it first appears, so that renaming them keeps the key.
+struct Key {
+    hasher: DefaultHasher,
+    /// The significant names, in the order they first appear.
+    seen: Vec<SymbolId>,
+}
+
+impl Key {
+    fn add(&mut self, e: &Expr, significant: &[SymbolId], room: &Room<'_>) {
+        let e = bare(e, significant);
+        match e.kind() {
+            ExprKind::Normal { head, args } => {
+                if room.out() {
+                    return;
+                }
+                self.hasher.write_u8(0);
+                self.hasher.write_usize(args.len());
+                self.add(head, significant, room);
+                for a in args {
+                    self.add(a, significant, room);
+                }
+            }
+            ExprKind::Symbol(x) if significant.contains(&x) => {
+                let first = match self.seen.iter().position(|&s| s == x) {
+                    Some(i) => i,
+                    None => {
+                        self.seen.push(x);
+                        self.seen.len() - 1
+                    }
+                };
+                self.hasher.write_u8(1);
+                self.hasher.write_usize(first);
+            }
+            _ => {
+                self.hasher.write_u8(2);
+                self.hasher.write_u64(e.structural_hash());
+            }
+        }
+    }
+}
+
+/// Whether a definition with left side `p` goes before one with `q`, each
+/// given with its shape.
+pub(crate) fn more_specific(
+    p: (&Expr, &Shape),
+    q: (&Expr, &Shape),
+    room: &dyn Fn() -> bool,
+) -> Result<bool, TooDeep> {
+    guarded(room, |room| {
+        within(p.0, q.0, q.1, room) && !within(q.0, p.0, p.1, room)
+    })
+}
+
+/// Whether everything `p` matches is matched by `q`, of shape `shape`, as
+/// far as the rules show.
+fn within(p: &Expr, q: &Expr, shape: &Shape, room: &Room<'_>) -> bool {
+    if !shape.repeats {
         return one(p, q, room);
     }
     // `q` asks for equal parts: only the same pattern can be shown to.
@@ -94,7 +177,15 @@ fn one(p: &Expr, q: &Expr, room: &Room<'_>) -> bool {
         return false;
     }
     let (p, q) = (unwrap(p), unwrap(q));
-    if same_up_to_names(p, q, room) {
+    // Two calls are compared part by part below, which finds them within
+    // each other whenever they are the same up to names: the shortcut would
+    // only walk them once more, at every level.
+    let calls = p.contains_pattern()
+        && !p.is_atom()
+        && !q.is_atom()
+        && construct(p).is_none()
+        && construct(q).is_none();
+    if !calls && same_up_to_names(p, q, room) {
         return true;
     }
     if !p.contains_pattern() {
@@ -313,9 +404,30 @@ fn items<'e>(es: &'e [Expr], room: &Room<'_>) -> Vec<Item<'e>> {
 
 /// Whether every sequence the arguments `ps` match is matched by `qs`.
 fn sequence(ps: &[Expr], qs: &[Expr], room: &Room<'_>) -> bool {
+    // Single elements only, the usual case: the arguments in pairs, without
+    // lining up runs.
+    let single = |es: &[Expr]| es.iter().all(|e| is_single(e, room));
+    if single(ps) && single(qs) {
+        return ps.len() == qs.len() && ps.iter().zip(qs).all(|(p, q)| one(p, q, room));
+    }
     let (ps, qs) = (items(ps, room), items(qs, room));
-    let mut memo = HashMap::new();
+    let mut memo = Memo {
+        width: qs.len() + 1,
+        known: vec![None; (ps.len() + 1) * (qs.len() + 1)],
+    };
     aligned(&ps, &qs, 0, 0, &mut memo, room)
+}
+
+/// What [`aligned`] found for each pair of positions.
+struct Memo {
+    width: usize,
+    known: Vec<Option<bool>>,
+}
+
+impl Memo {
+    fn at(&mut self, i: usize, j: usize) -> &mut Option<bool> {
+        &mut self.known[i * self.width + j]
+    }
 }
 
 /// Whether `ps[i..]` is within `qs[j..]`.
@@ -324,13 +436,13 @@ fn aligned(
     qs: &[Item<'_>],
     i: usize,
     j: usize,
-    memo: &mut HashMap<(usize, usize), bool>,
+    memo: &mut Memo,
     room: &Room<'_>,
 ) -> bool {
     if room.out() {
         return false;
     }
-    if let Some(&known) = memo.get(&(i, j)) {
+    if let Some(known) = *memo.at(i, j) {
         return known;
     }
     let result = match qs.get(j) {
@@ -366,35 +478,13 @@ fn aligned(
             }
         }
     };
-    memo.insert((i, j), result);
+    *memo.at(i, j) = Some(result);
     result
 }
 
 /// The pattern construct `e` is a call of, if any.
 fn construct(e: &Expr) -> Option<SymbolId> {
-    let id = e.head()?.as_symbol()?;
-    matches!(
-        id,
-        system::Blank
-            | system::BlankSequence
-            | system::BlankNullSequence
-            | system::Pattern
-            | system::Optional
-            | system::Condition
-            | system::PatternTest
-            | system::Alternatives
-            | system::Repeated
-            | system::RepeatedNull
-            | system::Except
-            | system::Verbatim
-            | system::HoldPattern
-            | system::PatternSequence
-            | system::OrderlessPatternSequence
-            | system::KeyValuePattern
-            | system::Longest
-            | system::Shortest
-    )
-    .then_some(id)
+    e.pattern_construct()
 }
 
 /// `e` without the wrappers that do not change what it matches: names,
@@ -526,11 +616,17 @@ fn repeats_at_least(p: &Expr, q: &Expr, room: &Room<'_>) -> bool {
 /// `b` replaces one for `a`: as in Mathematica, the same up to a renaming
 /// of their names (conditions included), a name used only once counting as
 /// none (`x_g` and `_g` are the same), and `HoldPattern` as nothing.
-pub(crate) fn same_lhs(a: &Expr, b: &Expr, room: &dyn Fn() -> bool) -> Result<bool, TooDeep> {
+pub(crate) fn same_lhs(
+    a: (&Expr, &Shape),
+    b: (&Expr, &Shape),
+    room: &dyn Fn() -> bool,
+) -> Result<bool, TooDeep> {
+    if a.1.key != b.1.key {
+        return Ok(false);
+    }
     guarded(room, |room| {
-        let (sa, sb) = (significant(a, room), significant(b, room));
         let mut renaming = Renaming::default();
-        renaming.same(a, b, &sa, &sb, room)
+        renaming.same(a.0, b.0, &a.1.significant, &b.1.significant, room)
     })
 }
 
@@ -558,11 +654,11 @@ fn occurrences(e: &Expr, id: SymbolId, room: &Room<'_>) -> usize {
     }
 }
 
-/// A one-to-one map between the significant names of two left sides.
+/// A one-to-one map between the significant names of two left sides,
+/// which have few: a list of pairs.
 #[derive(Debug, Default)]
 struct Renaming {
-    forward: HashMap<SymbolId, SymbolId>,
-    backward: HashMap<SymbolId, SymbolId>,
+    pairs: Vec<(SymbolId, SymbolId)>,
 }
 
 impl Renaming {
@@ -574,7 +670,7 @@ impl Renaming {
         sb: &[SymbolId],
         room: &Room<'_>,
     ) -> bool {
-        let (a, b) = (self.bare(a, sa), self.bare(b, sb));
+        let (a, b) = (bare(a, sa), bare(b, sb));
         match (a.kind(), b.kind()) {
             (ExprKind::Normal { head: ha, args: xa }, ExprKind::Normal { head: hb, args: xb }) => {
                 !room.out()
@@ -596,31 +692,29 @@ impl Renaming {
         }
     }
 
-    /// `e` without `HoldPattern`, and without a name that does not matter.
-    fn bare<'e>(&self, mut e: &'e Expr, significant: &[SymbolId]) -> &'e Expr {
-        loop {
-            e = match (construct(e), e.args()) {
-                (Some(system::HoldPattern), [p]) => p,
-                (Some(system::Pattern), [name, p])
-                    if name.as_symbol().is_some_and(|n| !significant.contains(&n)) =>
-                {
-                    p
-                }
-                _ => return e,
-            };
-        }
-    }
-
     /// Pairs `x` with `y`, unless either is paired with another name.
     fn pair(&mut self, x: SymbolId, y: SymbolId) -> bool {
-        match (self.forward.get(&x), self.backward.get(&y)) {
-            (None, None) => {
-                self.forward.insert(x, y);
-                self.backward.insert(y, x);
+        match self.pairs.iter().find(|&&(a, b)| a == x || b == y) {
+            Some(&(a, b)) => a == x && b == y,
+            None => {
+                self.pairs.push((x, y));
                 true
             }
-            (Some(&y2), Some(&x2)) => y2 == y && x2 == x,
-            _ => false,
         }
+    }
+}
+
+/// `e` without `HoldPattern`, and without a name that does not matter.
+fn bare<'e>(mut e: &'e Expr, significant: &[SymbolId]) -> &'e Expr {
+    loop {
+        e = match (construct(e), e.args()) {
+            (Some(system::HoldPattern), [p]) => p,
+            (Some(system::Pattern), [name, p])
+                if name.as_symbol().is_some_and(|n| !significant.contains(&n)) =>
+            {
+                p
+            }
+            _ => return e,
+        };
     }
 }

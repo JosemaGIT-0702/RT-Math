@@ -300,8 +300,12 @@ impl Pattern {
         mut f: impl FnMut(&Bindings<'_>) -> ControlFlow<B>,
     ) -> Result<ControlFlow<B>, H::Error> {
         let names = self.names();
+        // Not `vec![None; n]`, whose clone-and-extend path costs even for
+        // patterns without names, the usual case of a definition's.
+        let mut values = Vec::with_capacity(names.len());
+        values.resize_with(names.len(), || None);
         let mut m = Matcher {
-            values: vec![None; names.len()],
+            values,
             names,
             host,
             relaxed: 0,

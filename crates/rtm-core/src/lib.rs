@@ -107,7 +107,9 @@
 //! - **Depth is limited by memory, not the call stack**: comparing recurses
 //!   at most 64 levels and continues in a loop, and dropping uses a loop.
 //! - **Flags** known at construction: [`Expr::contains_pattern`] tells the
-//!   pattern matcher when a plain `==` is enough.
+//!   pattern matcher when a plain `==` is enough, and
+//!   [`Expr::pattern_construct`] which construct a node is, without
+//!   comparing its head with each.
 //! - **The evaluation stamp** ([`Expr::mark_evaluated`]) is the only part of
 //!   a node that changes after construction, and it never affects `==`, the
 //!   hash or the order.

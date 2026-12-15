@@ -286,15 +286,16 @@ fn deep_patterns_stop_safely() {
                 "True",
                 true,
             ),
-            // The first definition is compared with none, the second and
-            // the removal with it.
+            // A left side's names are worked out for ordering when it is
+            // defined, and compared with the others' when they are, and
+            // when it is removed.
             (
                 call(
                     &s(system::SetDelayed),
                     vec![call(&h, vec![named(&x), deep_a.clone()]), Expr::from(1)],
                 ),
                 "Null",
-                false,
+                true,
             ),
             (
                 call(

@@ -254,6 +254,35 @@ fn has_pattern_head(e: &Expr) -> bool {
 }
 
 #[test]
+fn pattern_constructs_are_known() {
+    let (x, y) = (sym("x"), sym("y"));
+    let blank = Expr::normal(system::Blank, []);
+    let x_ = Expr::normal(system::Pattern, [x.clone(), blank.clone()]);
+    assert_eq!(blank.pattern_construct(), Some(system::Blank));
+    assert_eq!(x_.pattern_construct(), Some(system::Pattern));
+    // Containing one is not being one; nor is having one as head.
+    let g = f(&sym("g"), std::slice::from_ref(&x_));
+    assert_eq!(g.pattern_construct(), None);
+    assert!(g.contains_pattern());
+    assert_eq!(
+        Expr::normal(blank.clone(), [x.clone()]).pattern_construct(),
+        None
+    );
+    for e in [
+        x,
+        Expr::from(1),
+        Expr::symbol(system::Blank),
+        f(&sym("f"), &[y]),
+    ] {
+        assert_eq!(e.pattern_construct(), None, "{e:?}");
+    }
+    // The flag is structural: equal expressions agree.
+    let again = Expr::normal(system::Pattern, [sym("x"), Expr::normal(system::Blank, [])]);
+    assert_eq!(again, x_);
+    assert_eq!(again.structural_hash(), x_.structural_hash());
+}
+
+#[test]
 fn patterns_are_flagged() {
     let (x, y) = (sym("x"), sym("y"));
     let blank = Expr::normal(system::Blank, []);

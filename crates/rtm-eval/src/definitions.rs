@@ -40,6 +40,9 @@ pub(crate) struct Rule {
     /// Whether the rule was written `lhs := rhs /; test`: its left side
     /// is then `lhs /; test`.
     condition_on_right: bool,
+    /// What ordering needs of a pattern left side, worked out when the
+    /// rule joins a [`Rules`] list.
+    shape: Option<Box<order::Shape>>,
 }
 
 impl Rule {
@@ -61,6 +64,7 @@ impl Rule {
             pattern,
             rhs,
             condition_on_right: false,
+            shape: None,
         })
     }
 
@@ -79,6 +83,14 @@ impl Rule {
         let mut rule = Rule::new(&lhs, rhs, room)?;
         rule.condition_on_right = true;
         Ok(rule)
+    }
+
+    /// What ordering needs of the left side of a rule in the patterns of a
+    /// [`Rules`] list.
+    fn shape(&self) -> &order::Shape {
+        self.shape
+            .as_ref()
+            .expect("a pattern rule in a list has a shape")
     }
 
     /// The left side, the condition on the right side included.
@@ -194,38 +206,52 @@ impl Rules {
     /// # Errors
     ///
     /// When the left sides are too deep to compare; nothing is added.
-    pub(crate) fn insert(&mut self, rule: Rule, room: &dyn Fn() -> bool) -> Result<(), TooDeep> {
-        let rule = Rc::new(rule);
+    pub(crate) fn insert(
+        &mut self,
+        mut rule: Rule,
+        room: &dyn Fn() -> bool,
+    ) -> Result<(), TooDeep> {
         if let Some(key) = rule.pattern.literal() {
-            match self.index.get(key) {
+            let key = key.clone();
+            let rule = Rc::new(rule);
+            match self.index.get(&key) {
                 Some(&i) => self.literal[i] = rule,
                 None => {
-                    self.index.insert(key.clone(), self.literal.len());
+                    self.index.insert(key, self.literal.len());
                     self.literal.push(rule);
                 }
             }
             return Ok(());
         }
+        let shape = order::Shape::of(rule.lhs(), room)?;
         let lhs = rule.lhs();
-        if let Some(i) = self.same(lhs, room)? {
-            self.patterns[i] = rule;
+        if let Some(i) = self.same(lhs, &shape, room)? {
+            rule.shape = Some(Box::new(shape));
+            self.patterns[i] = Rc::new(rule);
             return Ok(());
         }
         let mut at = self.patterns.len();
         for (i, r) in self.patterns.iter().enumerate() {
-            if order::more_specific(lhs, r.lhs(), room)? {
+            if order::more_specific((lhs, &shape), (r.lhs(), r.shape()), room)? {
                 at = i;
                 break;
             }
         }
-        self.patterns.insert(at, rule);
+        rule.shape = Some(Box::new(shape));
+        self.patterns.insert(at, Rc::new(rule));
         Ok(())
     }
 
-    /// Where the pattern rule with the same left side as `lhs` is.
-    fn same(&self, lhs: &Expr, room: &dyn Fn() -> bool) -> Result<Option<usize>, TooDeep> {
+    /// Where the pattern rule with the same left side as `lhs`, of shape
+    /// `shape`, is.
+    fn same(
+        &self,
+        lhs: &Expr,
+        shape: &order::Shape,
+        room: &dyn Fn() -> bool,
+    ) -> Result<Option<usize>, TooDeep> {
         for (i, r) in self.patterns.iter().enumerate() {
-            if order::same_lhs(r.lhs(), lhs, room)? {
+            if order::same_lhs((r.lhs(), r.shape()), (lhs, shape), room)? {
                 return Ok(Some(i));
             }
         }
@@ -238,11 +264,14 @@ impl Rules {
     /// # Errors
     ///
     /// As [`insert`](Self::insert).
-    pub(crate) fn push(&mut self, rule: Rule, room: &dyn Fn() -> bool) -> Result<(), TooDeep> {
+    pub(crate) fn push(&mut self, mut rule: Rule, room: &dyn Fn() -> bool) -> Result<(), TooDeep> {
         if rule.pattern.literal().is_some() {
             return self.insert(rule, room);
         }
-        match self.same(rule.lhs(), room)? {
+        let shape = order::Shape::of(rule.lhs(), room)?;
+        let same = self.same(rule.lhs(), &shape, room)?;
+        rule.shape = Some(Box::new(shape));
+        match same {
             Some(i) => self.patterns[i] = Rc::new(rule),
             None => self.patterns.push(Rc::new(rule)),
         }
@@ -273,7 +302,8 @@ impl Rules {
             }
             return Ok(true);
         }
-        Ok(match self.same(lhs, room)? {
+        let shape = order::Shape::of(lhs, room)?;
+        Ok(match self.same(lhs, &shape, room)? {
             Some(i) => {
                 self.patterns.remove(i);
                 true

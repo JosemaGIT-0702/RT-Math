@@ -4,8 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Benchmarks of `rtm-eval`: the evaluation sequence on its own, before
-//! definitions and arithmetic exist (RFC 0007, "Performance").
+//! Benchmarks of `rtm-eval` (RFC 0007, "Performance"): the evaluation
+//! sequence on its own, then definitions, symbolic recursion, replacement
+//! and the matching functions, before arithmetic exists.
 //!
 //! Each input goes through a [`Kernel`], as programs use it, so the times
 //! include the trip to the kernel's thread and back; `kernel::round_trip`
@@ -171,5 +172,186 @@ mod builtins {
         let one = Expr::normal(system::Attributes, [int(1)]);
         b.with_inputs(|| call(system::List, n, |_| one.clone()))
             .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+}
+
+/// `f[f[…f[x]…]]`, `n` deep.
+fn nest(f: SymbolId, n: usize, x: Expr) -> Expr {
+    (0..n).fold(x, |e, _| Expr::normal(f, [e]))
+}
+
+/// `text`, read: a fresh expression, never evaluated.
+fn read(text: &str) -> Expr {
+    rtm_lang::parse(text, &rtm_lang::Contexts::default()).unwrap()
+}
+
+/// `pieces` joined into one compound expression, as text.
+fn statements(pieces: impl Iterator<Item = String>) -> String {
+    pieces.collect::<Vec<_>>().join("; ")
+}
+
+/// Definitions applied.
+mod definitions {
+    use super::*;
+
+    /// `{f[0], …, f[n − 1]}` with `f[i] = i` for each: a lookup in the
+    /// table of literal definitions.
+    #[divan::bench(args = SIZES)]
+    fn literal(b: Bencher, n: usize) {
+        let kernel = kernel(&statements((0..n).map(|i| format!("f[{i}] = {i}"))));
+        let f = sym("f");
+        b.with_inputs(|| call(system::List, n, |i| Expr::normal(f, [int(i)])))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// 1000 calls `f[hj[i]]`, `j = i mod k`, with `f[_hj] := j` for `k`
+    /// heads: the pattern definitions tried in turn.
+    #[divan::bench(args = [10, 100])]
+    fn heads(b: Bencher, k: usize) {
+        let kernel = kernel(&statements((0..k).map(|j| format!("f[_h{j}] := {j}"))));
+        let f = sym("f");
+        let heads: Vec<SymbolId> = (0..k).map(|j| sym(&format!("h{j}"))).collect();
+        b.with_inputs(|| {
+            call(system::List, 1000, |i| {
+                Expr::normal(f, [Expr::normal(heads[i % k], [int(i)])])
+            })
+        })
+        .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// Making `n` definitions `f[x_, _hj] := j`, each compared with those
+    /// made before to find its place, then clearing them.
+    #[divan::bench(args = [100, 1000])]
+    fn define(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        let text = format!(
+            "{}; ClearAll[f]",
+            statements((0..n).map(|j| format!("f[x_, _h{j}] := {j}")))
+        );
+        b.with_inputs(|| read(&text))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+}
+
+/// Recursion through definitions, on symbolic data.
+mod recursion {
+    use super::*;
+
+    /// `plus[s[s[…z…]], z]` with `plus[z, y_] := y` and
+    /// `plus[s[x_], y_] := s[plus[x, y]]`: `n` nested calls.
+    #[divan::bench(args = [1000, 10_000])]
+    fn nested(b: Bencher, n: usize) {
+        let kernel = kernel(
+            "$RecursionLimit = 100000; plus[z, y_] := y; \
+             plus[s[x_], y_] := s[plus[x, y]]",
+        );
+        let (plus, s, z) = (sym("plus"), sym("s"), Expr::symbol(sym("z")));
+        b.with_inputs(|| Expr::normal(plus, [nest(s, n, z.clone()), z.clone()]))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `len[c[0, c[1, …nil…]], z]` with `len[nil, k_] := k` and
+    /// `len[c[_, t_], k_] := len[t, s[k]]`: `n` tail calls.
+    #[divan::bench(args = [1000, 10_000])]
+    fn tail(b: Bencher, n: usize) {
+        let kernel = kernel(
+            "$IterationLimit = Infinity; len[nil, k_] := k; \
+             len[c[_, t_], k_] := len[t, s[k]]",
+        );
+        let (len, c) = (sym("len"), sym("c"));
+        let list = move || {
+            (0..n).rev().fold(Expr::symbol(sym("nil")), |t, i| {
+                Expr::normal(c, [int(i), t])
+            })
+        };
+        b.with_inputs(|| Expr::normal(len, [list(), Expr::symbol(sym("z"))]))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+}
+
+/// Replacement with rules.
+mod replace {
+    use super::*;
+
+    /// `{f[0], …, f[n − 1]} /. f[x_] :> g[x]`.
+    #[divan::bench(args = SIZES)]
+    fn all(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        let f = sym("f");
+        b.with_inputs(|| {
+            let list = call(system::List, n, |i| Expr::normal(f, [int(i)]));
+            Expr::normal(system::ReplaceAll, [list, read("f[x_] :> g[x]")])
+        })
+        .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `{f[0], …, f[999]} /. {f[0] -> 0, …, f[k − 1] -> k − 1}`: literal
+    /// rules tried in turn.
+    #[divan::bench(args = [10, 100])]
+    fn literal(b: Bencher, k: usize) {
+        let kernel = kernel("");
+        let rules = format!(
+            "{{{}}}",
+            (0..k)
+                .map(|i| format!("f[{i}] -> {i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let f = sym("f");
+        b.with_inputs(|| {
+            let list = call(system::List, 1000, |i| Expr::normal(f, [int(i)]));
+            Expr::normal(system::ReplaceAll, [list, read(&rules)])
+        })
+        .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `plus[s[…z…], s[…z…]] //. {plus[z, y_] :> y,
+    /// plus[s[x_], y_] :> s[plus[x, y]]}`, both `n` deep: `n + 1` passes.
+    #[divan::bench(args = [100, 1000])]
+    fn repeated(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        let rules = "{plus[z, y_] :> y, plus[s[x_], y_] :> s[plus[x, y]]}";
+        let (plus, s, z) = (sym("plus"), sym("s"), Expr::symbol(sym("z")));
+        b.with_inputs(|| {
+            let sum = Expr::normal(plus, [nest(s, n, z.clone()), nest(s, n, z.clone())]);
+            Expr::normal(system::ReplaceRepeated, [sum, read(rules)])
+        })
+        .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+}
+
+/// The matching functions.
+mod matching {
+    use super::*;
+
+    /// `Cases[{f[0], g[1], f[2], …}, _f]`.
+    #[divan::bench(args = SIZES)]
+    fn cases(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        let (f, g) = (sym("f"), sym("g"));
+        let pattern = Expr::normal(system::Blank, [Expr::symbol(f)]);
+        b.with_inputs(|| {
+            let list = call(system::List, n, |i| {
+                Expr::normal(if i % 2 == 0 { f } else { g }, [int(i)])
+            });
+            Expr::normal(system::Cases, [list, pattern.clone()])
+        })
+        .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `Count[f[f[…f[0]…]], _f, Infinity]`, `n` deep.
+    #[divan::bench(args = [1000, 10_000])]
+    fn deep(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        let f = sym("f");
+        let pattern = Expr::normal(system::Blank, [Expr::symbol(f)]);
+        let infinity = Expr::symbol(system::Infinity);
+        b.with_inputs(|| {
+            Expr::normal(
+                system::Count,
+                [nest(f, n, int(0)), pattern.clone(), infinity.clone()],
+            )
+        })
+        .bench_refs(|e| evaluate(&kernel, e.clone()));
     }
 }

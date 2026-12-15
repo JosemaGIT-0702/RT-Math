@@ -632,14 +632,14 @@ times freeing it.
 
 | Input (n = 10³ / 10⁵) | RT-Math | Mathematica |
 |---|---|---|
-| `f[g[0], …, g[n − 1]]`, no definitions | 47 µs / 3.5 ms | 47 µs / 4.5 ms |
-| `f[f[…f[0]…]]`, n = 10³ / 10⁴ deep | 62 µs / 0.51 ms | 92 µs / 0.73 ms |
-| `li[{0, …, n − 1}]`, `Listable` | 87 µs / 7.5 ms | 84 µs / 8.2 ms |
-| `or[…]`, `Orderless`, n integers shuffled | 81 µs / 10.1 ms | 69 µs / 10.3 ms |
-| `fl[fl[0, 1], fl[2, 3], …]`, `Flat` | 45 µs / 3.0 ms | 33 µs / 3.4 ms |
-| `{Attributes[f], …}`, n calls | 117 µs / 10.7 ms | 73 µs / 7.4 ms |
-| `{Attributes[1], …}`, n failures and their messages | 0.59 ms / 59 ms | 4.2 ms / 396 ms |
-| `f[g[0], …]` as text, read and evaluated | 0.43 ms / 49 ms | 0.45 ms / 52 ms |
+| `f[g[0], …, g[n − 1]]`, no definitions | 45 µs / 3.2 ms | 47 µs / 4.5 ms |
+| `f[f[…f[0]…]]`, n = 10³ / 10⁴ deep | 58 µs / 0.47 ms | 92 µs / 0.73 ms |
+| `li[{0, …, n − 1}]`, `Listable` | 81 µs / 7.0 ms | 84 µs / 8.2 ms |
+| `or[…]`, `Orderless`, n integers shuffled | 80 µs / 10.2 ms | 69 µs / 10.3 ms |
+| `fl[fl[0, 1], fl[2, 3], …]`, `Flat` | 39 µs / 2.6 ms | 33 µs / 3.4 ms |
+| `{Attributes[f], …}`, n calls | 111 µs / 9.6 ms | 73 µs / 7.4 ms |
+| `{Attributes[1], …}`, n failures and their messages | 0.58 ms / 57 ms | 4.2 ms / 396 ms |
+| `f[g[0], …]` as text, read and evaluated | 0.43 ms / 51 ms | 0.45 ms / 52 ms |
 
 An expression evaluated before comes back at once (its stamp), and a
 10⁵-deep one evaluates in 5.5 ms; Mathematica's parser refuses text 10³
@@ -650,12 +650,53 @@ instead of clones (two atomic operations per evaluation: 6% of plain
 descent, 15% of deep descent; now 3% and none), and counting a message for
 `General::stop` allocated a key. What remains is the representation: a
 built-in's result allocates a node for each symbol in it (`{}` is two
-allocations, one for `List`), which makes `Attributes` calls 1.45× slower
-than Mathematica's, and three quarters of a failure's cost is its
+allocations, one for `List`), which makes `Attributes` calls 1.3–1.5×
+slower than Mathematica's, and three quarters of a failure's cost is its
 `Failure` expression, about a dozen nodes. Symbols and small integers
 inside `Expr` (RFC 0001, resolved question 1) are decided with the
 arithmetic benchmarks of step 8, the real evaluation that question waits
-for.
+for. (The times above were taken again after the fixes below, which sped
+up the sequence too.)
+
+**Definitions, recursion and replacement** *(measured 2026-12-15, the
+same way)*. Without arithmetic, the recursions run on symbolic data: Peano
+numerals (`plus[z, y_] := y`, `plus[s[x_], y_] := s[plus[x, y]]`) and a
+list of cells (`len[nil, k_] := k`, `len[c[_, t_], k_] := len[t, s[k]]`,
+a tail call). Mathematica's kernel restarts on inputs 10⁵ deep, so the
+deep inputs stop at 10⁴.
+
+| Input (sizes) | RT-Math | Mathematica |
+|---|---|---|
+| `{f[0], …, f[n − 1]}`, `f[i] = i` defined for each (10³ / 10⁵) | 89 µs / 10.4 ms | 184 µs / 13.7 ms |
+| 1000 calls `f[hj[i]]`, `f[_hj] := j` for k heads (k = 10 / 100) | 206 µs / 0.89 ms | 171 µs / 0.71 ms |
+| Making n definitions `f[x_, _hj] := j`, then `ClearAll[f]` (10² / 10³) | 0.51 ms / 43 ms | 0.63 ms / 61 ms |
+| `plus[s[…z…], z]`, n nested calls (10³ / 10⁴) | 0.51 ms / 5.0 ms | 0.37 ms / 4.8 ms |
+| `len[c[0, c[1, …nil…]], z]`, n tail calls (10³ / 10⁴) | 0.38 ms / 3.7 ms | 0.34 ms / 3.4 ms |
+| `{f[0], …} /. f[x_] :> g[x]` (10³ / 10⁵) | 0.20 ms / 18.3 ms | 0.20 ms / 21.6 ms |
+| 1000 parts `/.` k literal rules (k = 10 / 100) | 138 µs / 0.69 ms | 0.52 ms / 3.2 ms |
+| Peano addition by `//.`, n + 1 passes (10² / 10³) | 1.0 ms / 98 ms | 2.4 ms / 1.68 s |
+| `Cases[{f[0], g[1], …}, _f]` (10³ / 10⁵) | 61 µs / 5.0 ms | 74 µs / 7.4 ms |
+| `Count[f[f[…f[0]…]], _f, Infinity]` (10³ / 10⁴ deep) | 81 µs / 0.70 ms | 88 µs / 0.90 ms |
+
+These benchmarks found and fixed *(decided 2026-12-15)*: the small
+accessors of `Expr` (`kind`, `head`, `args` …) were not inlined into the
+other crates, which cost 5–13% of every evaluation and a third of
+matching integers; ordering a new definition worked out each other left
+side's names again for every comparison (each rule now keeps them, its
+shape); testing whether a node is a pattern construct compared its head
+with 18 names (`rtm-core` now records it in the node, as it does whether
+a pattern is inside); small hash maps with SipHash where a few pairs do;
+the matcher's vector of name values, made the slow way even for patterns
+without names; each new definition walked every other left side to see
+whether it replaces one (the shape now has a key, a hash of the left side
+that renaming its names keeps, and different keys settle it); and
+comparing two left sides for specificity walked them again at each level
+(two calls are compared part by part only) and allocated for argument
+sequences without runs. Making definitions went from 5.8× Mathematica's
+time to 0.7×, dispatch from 1.5× to 1.25×. Placing a definition still
+compares it with each other one, as Mathematica's times show it does
+too. Dispatch tries the rules in turn, as Mathematica does, at about
+37 ns a rule against its 31.
 
 ### Phase 2 steps
 

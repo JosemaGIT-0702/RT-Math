@@ -7,11 +7,15 @@
 use rtm_core::Expr;
 use rtm_lang::{Contexts, parse};
 
-use super::order::{more_specific, same_lhs};
+use super::order::{Shape, more_specific, same_lhs};
 use super::{Rule, Rules, TooDeep};
 
 fn expr(src: &str) -> Expr {
     parse(src, &Contexts::default()).unwrap()
+}
+
+fn shape(lhs: &Expr) -> Shape {
+    Shape::of(lhs, &|| true).unwrap()
 }
 
 /// The rules for the left sides `lhs`, entered in this order, the right
@@ -124,7 +128,11 @@ fn definitions_are_in_mathematicas_order() {
 
 #[test]
 fn specificity() {
-    let more = |p: &str, q: &str| more_specific(&expr(p), &expr(q), &|| true).unwrap();
+    let more = |p: &str, q: &str| {
+        let (p, q) = (expr(p), expr(q));
+        let (ps, qs) = (shape(&p), shape(&q));
+        more_specific((&p, &ps), (&q, &qs), &|| true).unwrap()
+    };
     // Strict: nothing is more specific than itself.
     assert!(!more("f[x_]", "f[y_]"));
     assert!(more("f[1, x_]", "f[_, x_]"));
@@ -144,7 +152,11 @@ fn specificity() {
 
 #[test]
 fn sameness() {
-    let same = |a: &str, b: &str| same_lhs(&expr(a), &expr(b), &|| true).unwrap();
+    let same = |a: &str, b: &str| {
+        let (a, b) = (expr(a), expr(b));
+        let (sa, sb) = (shape(&a), shape(&b));
+        same_lhs((&a, &sa), (&b, &sb), &|| true).unwrap()
+    };
     assert!(same("f[x_, y_]", "f[a_, b_]"));
     assert!(same("f[x_, x_]", "f[y_, y_]"));
     assert!(!same("f[x_, x_]", "f[x_, y_]"));
@@ -153,15 +165,29 @@ fn sameness() {
     assert!(same("f[x_g]", "f[_g]"));
     assert!(same("f[x_, y_]", "f[y_, x_]"));
     assert!(!same("f[x_]", "g[x_]"));
+    // Each name is matched with its counterpart wherever it appears.
+    assert!(same("f[x_, y_] /; g[y, x]", "f[a_, b_] /; g[b, a]"));
+    assert!(!same("f[x_, y_] /; g[x, y]", "f[a_, b_] /; g[b, a]"));
+    assert!(same("HoldPattern[f[x_, h[x_]]]", "f[y_, h[y_]]"));
+    assert!(same("f[x : g[y_, y_]]", "f[g[z_, z_]]"));
+    assert!(!same("f[x_, 1]", "f[x_, 2]"));
 }
 
 #[test]
 fn deep_left_sides_run_out_of_room() {
     let (p, q) = (expr("f[x_, g[g[a]]]"), expr("f[y_, g[g[b]]]"));
     let none = &|| false;
-    assert_eq!(more_specific(&p, &q, none), Err(TooDeep));
-    assert_eq!(same_lhs(&p, &q, none), Err(TooDeep));
-    assert_eq!(more_specific(&p, &q, &|| true), Ok(false));
+    assert_eq!(Shape::of(&p, none), Err(TooDeep));
+    let (ps, qs) = (shape(&p), shape(&q));
+    assert_eq!(more_specific((&p, &ps), (&q, &qs), none), Err(TooDeep));
+    // Left sides with different keys differ without a walk; with the same
+    // key they are compared, which takes room.
+    assert_eq!(same_lhs((&p, &ps), (&q, &qs), none), Ok(false));
+    let (r, t) = (expr("f[x_, x_, g[g[a]]]"), expr("f[y_, y_, g[g[a]]]"));
+    let (rs, ts) = (shape(&r), shape(&t));
+    assert_eq!(same_lhs((&r, &rs), (&t, &ts), none), Err(TooDeep));
+    assert_eq!(same_lhs((&r, &rs), (&t, &ts), &|| true), Ok(true));
+    assert_eq!(more_specific((&p, &ps), (&q, &qs), &|| true), Ok(false));
     // A definition that cannot be ordered is not added.
     let mut rules = Rules::default();
     let all = &|| true;

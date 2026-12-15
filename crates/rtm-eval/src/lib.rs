@@ -41,8 +41,10 @@
 //! # Performance
 //!
 //! `cargo bench -p rtm-eval` times the evaluation sequence on fresh
-//! expressions, attributes, built-in calls and failures; the results, and
-//! Mathematica's on the same inputs, are in RFC 0007 ("Performance").
+//! expressions, attributes, built-in calls and failures, then definitions
+//! (looked up, tried in turn, made), recursion through them, replacement
+//! and the matching functions; the results, and Mathematica's on the same
+//! inputs, are in RFC 0007 ("Performance").
 //!
 //! # Not yet
 //!

@@ -397,9 +397,9 @@ impl<R: Fn() -> bool + ?Sized> Analysis<'_, R> {
             return Err(too_deep(e));
         }
         match e.kind() {
-            ExprKind::Normal { head, args } => match head.as_symbol() {
-                Some(id) if is_construct(id) => self.construct(id, e, args),
-                _ => self.call(head, args),
+            ExprKind::Normal { head, args } => match e.pattern_construct() {
+                Some(id) => self.construct(id, e, args),
+                None => self.call(head, args),
             },
             // An association with a pattern among its rules matches as
             // `Association[rules...]`, as in Mathematica.
@@ -635,32 +635,6 @@ impl<R: Fn() -> bool + ?Sized> Analysis<'_, R> {
 #[inline(never)]
 fn too_deep(e: &Expr) -> PatternError {
     PatternError::new(PatternErrorKind::TooDeep, e)
-}
-
-/// Whether `id[...]` is a pattern construct, analyzed by
-/// [`Analysis::construct`].
-fn is_construct(id: SymbolId) -> bool {
-    matches!(
-        id,
-        system::Blank
-            | system::BlankSequence
-            | system::BlankNullSequence
-            | system::Pattern
-            | system::Optional
-            | system::Condition
-            | system::PatternTest
-            | system::Alternatives
-            | system::Repeated
-            | system::RepeatedNull
-            | system::Except
-            | system::Verbatim
-            | system::HoldPattern
-            | system::PatternSequence
-            | system::Longest
-            | system::Shortest
-            | system::OrderlessPatternSequence
-            | system::KeyValuePattern
-    )
 }
 
 /// `node` where an element cannot be missing: an `Optional` is its pattern.

@@ -100,6 +100,11 @@ struct Normal {
 const HASH_MASK: u64 = (1 << 56) - 1;
 /// Flag: the expression contains a pattern construct.
 const CONTAINS_PATTERN: u64 = 1 << 56;
+/// Flag: the expression is a pattern construct, a call of one of the heads
+/// of [`is_pattern_head`]. Not passed on to the expressions containing it.
+const PATTERN_CONSTRUCT: u64 = 1 << 57;
+/// The flags a node passes on to the expressions containing it.
+const INHERITED: u64 = CONTAINS_PATTERN;
 
 /// Heads that make an expression a pattern construct: an expression without
 /// any of them matches only itself. Erring towards too many heads is safe;
@@ -221,6 +226,7 @@ impl Expr {
     }
 
     /// The expression's kind, with borrowed contents.
+    #[inline]
     pub fn kind(&self) -> ExprKind<'_> {
         match &*self.0 {
             Node::Symbol(s) => ExprKind::Symbol(s.id),
@@ -235,6 +241,7 @@ impl Expr {
     }
 
     /// The symbol, if the expression is one.
+    #[inline]
     pub fn as_symbol(&self) -> Option<SymbolId> {
         match &*self.0 {
             Node::Symbol(s) => Some(s.id),
@@ -243,6 +250,7 @@ impl Expr {
     }
 
     /// The number, if the expression is one.
+    #[inline]
     pub fn as_number(&self) -> Option<&Number> {
         match &*self.0 {
             Node::Number(n) => Some(n),
@@ -251,6 +259,7 @@ impl Expr {
     }
 
     /// The string's contents, if the expression is a string.
+    #[inline]
     pub fn as_str(&self) -> Option<&str> {
         match &*self.0 {
             Node::String(s) => Some(s),
@@ -259,6 +268,7 @@ impl Expr {
     }
 
     /// The association, if the expression is one.
+    #[inline]
     pub fn as_association(&self) -> Option<&Association> {
         match &*self.0 {
             Node::Association(a) => Some(a),
@@ -268,11 +278,13 @@ impl Expr {
 
     /// Whether the expression is an atom: a symbol, number, string or
     /// association.
+    #[inline]
     pub fn is_atom(&self) -> bool {
         !matches!(&*self.0, Node::Normal(_))
     }
 
     /// Whether the expression is the symbol `id`.
+    #[inline]
     pub fn is_symbol(&self, id: SymbolId) -> bool {
         self.as_symbol() == Some(id)
     }
@@ -280,6 +292,7 @@ impl Expr {
     /// The head of a normal expression; `None` for atoms. (Mathematica's
     /// `Head` also gives heads of atoms, such as `Integer`; that is the
     /// evaluator's job.)
+    #[inline]
     pub fn head(&self) -> Option<&Expr> {
         match &*self.0 {
             Node::Normal(n) => Some(&n.items[0]),
@@ -288,6 +301,7 @@ impl Expr {
     }
 
     /// The arguments of a normal expression; empty for atoms.
+    #[inline]
     pub fn args(&self) -> &[Expr] {
         match &*self.0 {
             Node::Normal(n) => &n.items[1..],
@@ -297,6 +311,7 @@ impl Expr {
 
     /// Whether the expression is a normal expression whose head is the
     /// symbol `id`, as in `e.has_head(system::Plus)`.
+    #[inline]
     pub fn has_head(&self, id: SymbolId) -> bool {
         self.head().is_some_and(|h| h.is_symbol(id))
     }
@@ -322,11 +337,24 @@ impl Expr {
     /// `Longest` or `Shortest`. When `false`, the expression matches only
     /// itself, so matching against it is a plain `==`. Known at
     /// construction, O(1).
+    #[inline]
     pub fn contains_pattern(&self) -> bool {
         self.flags() & CONTAINS_PATTERN != 0
     }
 
+    /// The head, if the expression is a pattern construct, a call of one of
+    /// the heads [`contains_pattern`](Self::contains_pattern) lists:
+    /// `Blank` for `_`, `Pattern` for `x_`. Known at construction, O(1).
+    #[inline]
+    pub fn pattern_construct(&self) -> Option<SymbolId> {
+        match &*self.0 {
+            Node::Normal(n) if n.hash & PATTERN_CONSTRUCT != 0 => n.items[0].as_symbol(),
+            _ => None,
+        }
+    }
+
     /// Flag bits of the node (none for atoms other than associations).
+    #[inline]
     fn flags(&self) -> u64 {
         match &*self.0 {
             Node::Normal(n) => n.hash & !HASH_MASK,
@@ -342,6 +370,7 @@ impl Expr {
     ///
     /// Takes `&self`: the stamp is the one part of a node that changes after
     /// construction. Clones share the node and so the stamp.
+    #[inline]
     pub fn mark_evaluated(&self, stamp: EvalStamp) {
         if let Node::Normal(n) = &*self.0 {
             n.stamp.store(stamp.0.get(), Relaxed);
@@ -350,6 +379,7 @@ impl Expr {
 
     /// Whether the expression was marked evaluated under `stamp` and not
     /// re-marked since. Always `false` for atoms.
+    #[inline]
     pub fn is_evaluated(&self, stamp: EvalStamp) -> bool {
         match &*self.0 {
             Node::Normal(n) => n.stamp.load(Relaxed) == stamp.0.get(),
@@ -359,6 +389,7 @@ impl Expr {
 
     /// Whether two expressions are the same node in memory. `true` implies
     /// `a == b`; the converse does not hold.
+    #[inline]
     pub fn ptr_eq(a: &Expr, b: &Expr) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
     }
@@ -382,10 +413,10 @@ impl Normal {
         let mut flags = 0;
         for item in &items {
             h.add(item.structural_hash());
-            flags |= item.flags();
+            flags |= item.flags() & INHERITED;
         }
         if is_pattern_head(&items[0]) {
-            flags |= CONTAINS_PATTERN;
+            flags |= CONTAINS_PATTERN | PATTERN_CONSTRUCT;
         }
         h.add(items.len() as u64);
         Normal {
@@ -439,7 +470,12 @@ impl Expr {
 }
 
 impl PartialEq for Expr {
+    #[inline]
     fn eq(&self, other: &Expr) -> bool {
+        // Two symbols, the commonest comparison (heads), without a call.
+        if let (Node::Symbol(x), Node::Symbol(y)) = (&*self.0, &*other.0) {
+            return x.id == y.id;
+        }
         eq_at(self, other, 0)
     }
 }
