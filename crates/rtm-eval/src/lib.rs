@@ -42,13 +42,14 @@
 //!
 //! Phase 2 builds the evaluator in steps (RFC 0007, "Phase 2 steps"). So
 //! far it follows Mathematica's evaluation sequence (holding, `Evaluate`,
-//! `Unevaluated`, `Sequence`, stamps, `$IterationLimit`, `$RecursionLimit`,
-//! aborts) and has `Evaluate`, `CompoundExpression`, `Attributes`,
-//! `SetAttributes` and `ClearAttributes`. Still to come in step 5: `Flat`,
-//! `Orderless` and `Listable` (so `Attributes[{f, g}]` fails for now), and
-//! messages: a `Failure` is not printed yet, and a limit gives a bare
-//! `Failure["RecursionLimit", <||>]`.
+//! `Unevaluated`, `Sequence`, `Flat`, `Listable`, `Orderless`, stamps,
+//! `$IterationLimit`, `$RecursionLimit`, aborts) and has `Evaluate`,
+//! `CompoundExpression`, `Attributes`, `SetAttributes`, `ClearAttributes`
+//! and `Association` (which makes `<|…|>`; functions on associations come
+//! in step 10). Still to come in step 5: messages. A `Failure` is not
+//! printed yet, and a limit gives a bare `Failure["RecursionLimit", <||>]`.
 
+mod attributes;
 mod builtins;
 mod eval;
 mod failure;

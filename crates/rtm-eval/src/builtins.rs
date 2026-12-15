@@ -16,6 +16,7 @@
 //!
 //! The modules register by area; [`TABLE`] lists them.
 
+mod association;
 mod attributes;
 mod control;
 mod structure;
@@ -67,10 +68,6 @@ pub(crate) type Function = fn(&mut Evaluator<'_>, &Expr) -> eval::Result<Outcome
 
 /// What a built-in function does with a call.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "built-ins that do not apply come with step 5d")
-)]
 pub(crate) enum Outcome {
     /// Nothing: the call stays as it is.
     Unevaluated,
@@ -87,7 +84,12 @@ impl From<Failure> for Outcome {
 }
 
 /// The modules' registrations.
-const TABLE: &[&[Builtin]] = &[structure::BUILTINS, control::BUILTINS, attributes::BUILTINS];
+const TABLE: &[&[Builtin]] = &[
+    structure::BUILTINS,
+    control::BUILTINS,
+    attributes::BUILTINS,
+    association::BUILTINS,
+];
 
 /// The messages of `General`, the fallback for every symbol.
 const GENERAL: &[Message] = &[
@@ -157,6 +159,12 @@ impl Registry {
             registry
                 .messages
                 .insert((system::General, message.tag), message);
+        }
+        // Messages of the evaluator itself, under symbols registered or not.
+        for &(symbol, messages) in crate::attributes::MESSAGES {
+            for message in messages {
+                registry.messages.insert((symbol, message.tag), message);
+            }
         }
         for builtin in TABLE.iter().flat_map(|b| b.iter()) {
             let i = builtin.symbol.index();

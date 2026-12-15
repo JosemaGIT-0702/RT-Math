@@ -131,7 +131,9 @@ RT-Math follows Mathematica's standard evaluation sequence:
    order (RFC 0001).
 6. **Failures.** A head with the `NumericFunction` attribute returns a
    `Failure` argument unchanged; several failures combine into one that
-   lists them (RFC 0002, deviation 4).
+   lists them (RFC 0002, deviation 4). The same failure twice counts once,
+   and the lists of combined failures are merged, so the result is never
+   nested.
 7. **Rules**, in Mathematica's order: up-values of the arguments' symbols,
    then the head symbol's down-values (user definitions, also on built-in
    symbols after `Unprotect`), then the built-in function; sub-values for

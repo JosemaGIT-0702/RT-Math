@@ -17,8 +17,9 @@
 //!    is `HoldAllComplete`; `Unevaluated[x]` evaluates to itself.
 //! 4. `Sequence[...]` arguments are spliced in, held ones too, unless the
 //!    head is `SequenceHold` or `HoldAllComplete`.
-//! 5. Attributes reshape the call (Phase 2 step 5d).
-//! 6. Failures (step 5d).
+//! 5. Attributes reshape the call: `Flat`, `Listable`, `Orderless`
+//!    ([`attributes`]).
+//! 6. A `Failure` argument of a `NumericFunction` is its value.
 //! 7. Rules apply: built-in functions now, definitions from step 6. They
 //!    see each `Unevaluated[x]` argument as `x`, except under
 //!    `HoldAllComplete`; when none applies, the wrappers stay.
@@ -31,6 +32,7 @@ mod limits;
 
 use rtm_core::{Attribute, Attributes, Expr, ExprKind, system};
 
+use crate::attributes::{self, Reshaped};
 use crate::builtins::{Kind, Outcome, REGISTRY, unavailable};
 use crate::session::Session;
 
@@ -133,6 +135,10 @@ impl<'s> Evaluator<'s> {
             self.recursion -= 1;
         }
         let (e, attributes) = parts?;
+        let e = match attributes::reshape(e, attributes) {
+            Reshaped::Call(e) => e,
+            Reshaped::Value(value) => return Ok((value.clone(), Some(value))),
+        };
         let applied = self.apply(&e, attributes)?;
         Ok((e, applied))
     }
