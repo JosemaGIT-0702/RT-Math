@@ -4,6 +4,37 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The evaluator: rule application, attributes, held evaluation.
+//! The evaluator: sessions, the evaluation sequence, attributes and the
+//! built-in functions. The design is RFC 0007.
 //!
-//! Status: skeleton (Phase 0). See `ARCHITECTURE.md`.
+//! A [`Kernel`] runs one session on a thread of its own, with a stack large
+//! enough for deep evaluations; the session is never touched from other
+//! threads. Programs hand it inputs, source text or expressions, with
+//! [`Kernel::evaluate`], and read the [`Event`]s of each input as they
+//! happen (the [`Evaluation`] iterator): messages arrive while the
+//! evaluation runs, before its result. An [`AbortHandle`] stops the running
+//! evaluation, as Ctrl-C does.
+//!
+//! ```
+//! use rtm_eval::{Event, Kernel};
+//!
+//! let kernel = Kernel::start()?;
+//! for event in kernel.evaluate("f[x]") {
+//!     match event {
+//!         Event::Result(e) => assert_eq!(kernel.input_form(&e), "f[x]"),
+//!         other => panic!("{other:?}"),
+//!     }
+//! }
+//! # Ok::<(), std::io::Error>(())
+//! ```
+//!
+//! # Not yet
+//!
+//! Phase 2 builds the evaluator in steps (RFC 0007, "Phase 2 steps"). So
+//! far an expression is its own value; the evaluation sequence, attributes
+//! and built-in functions come in the rest of step 5.
+
+mod kernel;
+mod session;
+
+pub use kernel::{AbortHandle, Evaluation, Event, Input, Kernel};

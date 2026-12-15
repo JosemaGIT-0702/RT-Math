@@ -100,6 +100,15 @@ untouched pages cost no memory). Callers hand inputs to that thread. An
 so Ctrl-C in the REPL stops a running evaluation, which then gives
 `$Aborted` as in Mathematica.
 
+**The kernel** *(decided 2026-12-15)*. Programs reach a session only
+through a `Kernel` handle, which owns the session's thread: no session is
+ever evaluated on another thread, so the depth guard always matches the real
+stack, and tests use the kernel too. An input (source text or an
+expression) is handed to the thread and evaluated after the inputs given
+before it. Its **events stream** back as they happen: messages (and later
+`Print` output) arrive while the evaluation runs, before its result, so a
+REPL shows them at once, even for an evaluation that is then aborted.
+
 ### The evaluation sequence
 
 RT-Math follows Mathematica's standard evaluation sequence:
@@ -383,7 +392,11 @@ deliberately frees (`C`, `K`; RFC 0002, deviation 7). All of them are
 - **unimplemented ones are `Protected`**, and calling one gives a `Failure`
   with the message ``General::unavail``: "`` `1` `` is not available in
   RT-Math yet." Used as a bare symbol (an
-  option name, say), such a name stays itself.
+  option name, say), such a name stays itself. They have no other
+  attribute, not even Mathematica's *(decided 2026-12-15)*: their arguments
+  are evaluated before the `Failure`, and the notation symbols Mathematica
+  leaves unprotected for users (`CirclePlus`, `Subscript`, …) cannot be
+  defined until RT-Math gives them a meaning.
 
 Scripts that use a missing function therefore fail clearly instead of
 running silently with a `Global` symbol, user code cannot take a name the

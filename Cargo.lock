@@ -609,6 +609,11 @@ dependencies = [
 [[package]]
 name = "rtm-eval"
 version = "0.0.0"
+dependencies = [
+ "rtm-core",
+ "rtm-lang",
+ "rtm-num",
+]
 
 [[package]]
 name = "rtm-lang"

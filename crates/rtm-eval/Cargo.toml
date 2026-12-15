@@ -1,6 +1,6 @@
 [package]
 name = "rtm-eval"
-description = "The evaluator: rule application, attributes, held evaluation."
+description = "The evaluator: sessions, the evaluation sequence, attributes, built-in functions."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rtm-core = { path = "../rtm-core" }
+rtm-num = { path = "../rtm-num" }
+rtm-lang = { path = "../rtm-lang" }
 
 [lints]
 workspace = true
