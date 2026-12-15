@@ -48,11 +48,10 @@
 //!
 //! # Not yet
 //!
-//! - `Repeated`, `RepeatedNull`, `Longest` and `Shortest`: Phase 2 step
-//!   4d. Until then they match nothing.
 //! - `Flat`, `Orderless` and `OneIdentity` heads: Phase 2 step 7.
-//! - `OrderlessPatternSequence` and `KeyValuePattern`: later; analysis
-//!   reports them as unavailable.
+//! - `OrderlessPatternSequence`, `KeyValuePattern`, and priorities in
+//!   `Longest[p, n]` and `Shortest[p, n]`: later; analysis reports them as
+//!   unavailable.
 
 mod error;
 mod matcher;

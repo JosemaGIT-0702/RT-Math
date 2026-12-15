@@ -101,17 +101,74 @@ pub(crate) struct Item {
     pub(crate) len: Len,
     /// How many elements the items after this one can match together.
     pub(crate) rest: Len,
+    /// In which order the lengths of `node` are tried.
+    pub(crate) order: Order,
 }
 
-/// The items of a sequence of patterns.
-fn items(nodes: Vec<Node>) -> Box<[Item]> {
+/// In which order the lengths of a sequence item, or of the repetitions
+/// of a repeat, are tried.
+///
+/// As in Mathematica, `Longest[p]` and `Shortest[p]` order the item they
+/// are, also inside a name, condition, test, repeat or alternative
+/// (`x : Longest[__]`, `Longest[x__] | y_`), and they are the order of
+/// every item and repeat inside `p` that has none of its own, down into
+/// calls and `PatternSequence` (`Longest[f[x__, y__]]` takes `x` longest
+/// first). The innermost one counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// Shortest first, Mathematica's default and `Shortest[p]`.
+    Shortest,
+    /// Longest first.
+    Longest,
+    /// An `Optional` element by default: present first, shortest first,
+    /// then missing.
+    Present,
+}
+
+/// The order `Longest` or `Shortest` gives `node`, if it has one of its
+/// own.
+fn extremum(node: &Node) -> Option<Order> {
+    match node {
+        Node::Longest(_) => Some(Order::Longest),
+        Node::Shortest(_) => Some(Order::Shortest),
+        Node::Named { pattern, .. }
+        | Node::Condition { pattern, .. }
+        | Node::PatternTest { pattern, .. }
+        | Node::Optional { pattern, .. }
+        | Node::Repeated { pattern, .. } => extremum(pattern),
+        Node::Alternatives { alts, .. } => alts.iter().find_map(extremum),
+        _ => None,
+    }
+}
+
+/// The order of `node` as a sequence item, inside a `Longest` or
+/// `Shortest` giving `scope`.
+fn order(node: &Node, scope: Option<Order>) -> Order {
+    extremum(node)
+        .or(scope)
+        .unwrap_or(if matches!(node, Node::Optional { .. }) {
+            Order::Present
+        } else {
+            Order::Shortest
+        })
+}
+
+/// The items of a sequence of patterns, inside a `Longest` or `Shortest`
+/// giving `scope`.
+fn items(nodes: Vec<Node>, scope: Option<Order>) -> Box<[Item]> {
     let mut rest = Len::NONE;
     let mut items: Vec<Item> = nodes
         .into_iter()
         .rev()
         .map(|node| {
             let len = node.len();
-            let item = Item { node, len, rest };
+            let order = order(&node, scope);
+            let item = Item {
+                node,
+                len,
+                rest,
+                order,
+            };
             rest = len.then(rest);
             item
         })
@@ -168,11 +225,15 @@ pub(crate) enum Node {
         pattern: Box<Node>,
         default: Option<Default>,
     },
-    /// `p..`, `p...` and their counts.
+    /// `p..`, `p...`: `min` to `max` repetitions of `p`, each of one
+    /// element or more, their lengths tried in `order`; `named` when a
+    /// pattern name appears in `p`.
     Repeated {
         pattern: Box<Node>,
         min: usize,
         max: usize,
+        named: bool,
+        order: Order,
     },
     /// `PatternSequence[p1, p2, ...]`.
     Sequence(Box<[Item]>),
@@ -209,7 +270,9 @@ impl Node {
                 min: 0,
                 ..pattern.len()
             },
-            Node::Repeated { pattern, min, max } => pattern.len().times(*min, *max),
+            Node::Repeated {
+                pattern, min, max, ..
+            } => pattern.len().times(*min, *max),
             Node::Sequence(items) => items_len(items),
         }
     }
@@ -278,6 +341,9 @@ struct Analysis {
     patterns: usize,
     /// The slot of each `Pattern` construct analyzed so far, in order.
     trace: Vec<usize>,
+    /// The order given by the innermost `Longest` or `Shortest` around the
+    /// part being analyzed.
+    scope: Option<Order>,
 }
 
 // The analysis recurses once per level of the pattern, so the functions on
@@ -299,10 +365,8 @@ impl Analysis {
             // `Association[rules...]`, as in Mathematica.
             ExprKind::Association(a) => {
                 let rules = self.nodes(a.rules())?;
-                Ok(call(
-                    Node::Literal(Expr::symbol(system::Association)),
-                    rules,
-                ))
+                let head = Node::Literal(Expr::symbol(system::Association));
+                Ok(call(head, rules, self.scope))
             }
             _ => Ok(Node::Literal(e.clone())),
         }
@@ -329,7 +393,7 @@ impl Analysis {
             // Mathematica matches `PatternSequence[p]` as `p`: an
             // `Optional` in it takes the enclosing call's `Default`.
             system::PatternSequence if args.len() == 1 => self.node(&args[0]),
-            system::PatternSequence => Ok(Node::Sequence(items(self.nodes(args)?))),
+            system::PatternSequence => Ok(Node::Sequence(items(self.nodes(args)?, self.scope))),
             system::Longest | system::Shortest => self.extremum(id, e, args),
             _ => Err(PatternError::new(PatternErrorKind::Unavailable, e)),
         }
@@ -339,9 +403,9 @@ impl Analysis {
         self.node(e).map(Box::new)
     }
 
-    /// The pattern `e` of a `Pattern`, `PatternTest`, `Condition` or
-    /// `Optional` construct `outer`, which must not be an `Optional`
-    /// (`General::patop`): `x:(_:1)`, `(x_:1)?test`.
+    /// The pattern `e` of a `Pattern`, `PatternTest`, `Condition`,
+    /// `Optional` or `Repeated` construct `outer`, which must not be an
+    /// `Optional` (`General::patop`): `x:(_:1)`, `(x_:1)?test`, `(x_:1)..`.
     fn inner(&mut self, outer: &Expr, e: &Expr) -> Result<Box<Node>, PatternError> {
         let node = self.node(e)?;
         if matches!(node, Node::Optional { .. }) {
@@ -379,7 +443,7 @@ impl Analysis {
                 }
             }
         }
-        Ok(call(head, args))
+        Ok(call(head, args, self.scope))
     }
 
     /// `Pattern[name, p]`.
@@ -443,10 +507,15 @@ impl Analysis {
             None => (least, usize::MAX),
             Some(spec) => repeat_count(spec, least, e)?,
         };
+        let before = self.patterns;
+        let pattern = self.inner(e, &args[0])?;
+        let order = extremum(&pattern).or(self.scope).unwrap_or(Order::Shortest);
         Ok(Node::Repeated {
-            pattern: self.boxed(&args[0])?,
+            pattern,
             min,
             max,
+            named: self.patterns > before,
+            order,
         })
     }
 
@@ -468,12 +537,24 @@ impl Analysis {
         Ok(Node::Except { except, pattern })
     }
 
-    /// `Longest[p]`, `Shortest[p]`. Their second argument, a priority, is
-    /// not used.
+    /// `Longest[p]`, `Shortest[p]`. With a second argument, a priority,
+    /// they are not available yet.
     fn extremum(&mut self, id: SymbolId, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
         count(e, args, 1, 2)?;
-        let p = self.boxed(&args[0])?;
-        Ok(if id == system::Longest {
+        if args.len() == 2 {
+            return Err(PatternError::new(PatternErrorKind::Unavailable, e));
+        }
+        let longest = id == system::Longest;
+        let outer = self.scope;
+        self.scope = Some(if longest {
+            Order::Longest
+        } else {
+            Order::Shortest
+        });
+        let p = self.boxed(&args[0]);
+        self.scope = outer;
+        let p = p?;
+        Ok(if longest {
             Node::Longest(p)
         } else {
             Node::Shortest(p)
@@ -579,8 +660,8 @@ fn blank(id: SymbolId, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
     })
 }
 
-fn call(head: Node, args: Vec<Node>) -> Node {
-    let args = items(args);
+fn call(head: Node, args: Vec<Node>, scope: Option<Order>) -> Node {
+    let args = items(args, scope);
     let len = items_len(&args);
     Node::Call {
         head: Box::new(head),

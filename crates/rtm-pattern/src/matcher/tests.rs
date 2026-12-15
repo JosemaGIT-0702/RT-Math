@@ -376,6 +376,88 @@ const CASES: &[(&str, &str, &str, &str)] = &[
     ("g1[]", "_[x_.]", "x", "{}"),
     ("g1[]", "HoldPattern[g1][x_.]", "x", "{{{0}}}"),
     ("f[]", "f[x_.]", "x", "{}"),
+    // Repeats, Longest and Shortest (Phase 2 step 4d).
+    ("f[a, a, a, b]", "f[x : a .., y___]", "x y", "{{{a}, {a, a, b}}, {{a, a}, {a, b}}, {{a, a, a}, {b}}}"),
+    ("f[a, a, a]", "f[x : a ..., y___]", "x y", "{{{}, {a, a, a}}, {{a}, {a, a}}, {{a, a}, {a}}, {{a, a, a}, {}}}"),
+    ("f[a, b, c, d]", "f[(__) ..]", "", "{{}}"),
+    ("f[a, b, c]", "f[x : (y__ ..)]", "x y", "{{{a, b, c}, {a, b, c}}}"),
+    ("f[a, b, a, b]", "f[x : (y__ ..)]", "x y", "{{{a, b, a, b}, {a, b}}, {{a, b, a, b}, {a, b, a, b}}}"),
+    ("f[a, b, c]", "f[(PatternSequence[u_, v___]) ..]", "u v", "{{{a}, {b, c}}}"),
+    ("f[a, b, c, d]", "f[(x__) .., y___]", "x y", "{{{a}, {b, c, d}}, {{a, b}, {c, d}}, {{a, b, c}, {d}}, {{a, b, c, d}, {}}}"),
+    ("{a, b}", "{(x_ | y_) ..}", "x y", "{{{a}, {b}}, {{b}, {a}}}"),
+    ("a", "a ..", "", "{{}}"),
+    ("a", "Repeated[a, {2}]", "", "{}"),
+    ("a", "Repeated[a, {0, 1}]", "", "{{}}"),
+    ("f[]", "f[(___) ..]", "", "{{}}"),
+    ("f[a, b]", "f[x : (___ ..)]", "x", "{{{a, b}}}"),
+    ("f[a, b]", "f[x : (PatternSequence[] ..)]", "x", "{}"),
+    ("f[]", "f[x : (PatternSequence[] ...)]", "x", "{{{}}}"),
+    ("f[]", "f[x : (PatternSequence[] ..)]", "x", "{{{}}}"),
+    ("f[]", "f[a ..]", "", "{}"),
+    ("f[]", "f[a ...]", "", "{{}}"),
+    ("f[a, b, c]", "f[Longest[x__], y__]", "x y", "{{{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c]", "f[x__, Longest[y__]]", "x y", "{{{a}, {b, c}}, {{a, b}, {c}}}"),
+    ("f[a, b, c]", "f[Shortest[x___], y___]", "x y", "{{{}, {a, b, c}}, {{a}, {b, c}}, {{a, b}, {c}}, {{a, b, c}, {}}}"),
+    ("f[a, b, c]", "f[Longest[x___], Longest[y___]]", "x y", "{{{a, b, c}, {}}, {{a, b}, {c}}, {{a}, {b, c}}, {{}, {a, b, c}}}"),
+    ("f[a]", "f[Shortest[x_ : 1], y___]", "x y", "{{{1}, {a}}, {{a}, {}}}"),
+    ("f[a]", "f[Longest[x_ : 1], y___]", "x y", "{{{a}, {}}, {{1}, {a}}}"),
+    ("f[a, a, b]", "f[Longest[x : a ..], y___]", "x y", "{{{a, a}, {b}}, {{a}, {a, b}}}"),
+    ("f[a, a, a]", "f[x : Repeated[a, {1, 2}], y___]", "x y", "{{{a}, {a, a}}, {{a, a}, {a}}}"),
+    ("f[a, b, c, d]", "f[x : Repeated[_, {2, 3}], y___]", "x y", "{{{a, b}, {c, d}}, {{a, b, c}, {d}}}"),
+    ("f[a, b, c]", "f[Longest[x : PatternSequence[_, ___]], y___]", "x y", "{{{a, b, c}, {}}, {{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c]", "f[PatternSequence[Longest[x__], y__], z___]", "x y z", "{{{a}, {b}, {c}}, {{a, b}, {c}, {}}, {{a}, {b, c}, {}}}"),
+    ("f[a, b, c]", "Longest[f[x__, y__]]", "x y", "{{{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c]", "f[x__ | Longest[y__], z___]", "x y z", "{{{a, b, c}, {}, {}}, {{}, {a, b, c}, {}}, {{a, b}, {}, {c}}, {{}, {a, b}, {c}}, {{a}, {}, {b, c}}, {{}, {a}, {b, c}}}"),
+    ("f[a, b, c]", "f[Longest[x__ | y__], z___]", "x y z", "{{{a, b, c}, {}, {}}, {{}, {a, b, c}, {}}, {{a, b}, {}, {c}}, {{}, {a, b}, {c}}, {{a}, {}, {b, c}}, {{}, {a}, {b, c}}}"),
+    ("f[a, b, c]", "f[(PatternSequence[__, __]) ..]", "", "{{}, {}}"),
+    ("f[a, a, a]", "f[(PatternSequence[a, x___]) ..]", "x", "{{{}}, {{a, a}}}"),
+    ("f[a, b, c]", "f[x : Longest[y__], z___]", "y z", "{{{a, b, c}, {}}, {{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c]", "f[Longest[y__] /; True, z___]", "y z", "{{{a, b, c}, {}}, {{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c]", "f[(Longest[__]) .., y___]", "y", "{{{}}, {{c}}, {{b, c}}}"),
+    ("f[]", "f[x : Repeated[___, {3}]]", "x", "{{{}}}"),
+    ("f[a]", "f[x : (a | PatternSequence[]) .., y___]", "x y", "{{{}, {a}}, {{a}, {}}}"),
+    ("f[a, a, b]", "f[x : (a | PatternSequence[]) .., y___]", "x y", "{{{}, {a, a, b}}, {{a}, {a, b}}, {{a, a}, {b}}}"),
+    ("f[a, b]", "f[x : (_ ...), y : (_ ...)]", "x y", "{{{}, {a, b}}, {{a}, {b}}, {{a, b}, {}}}"),
+    ("f[a, a, a]", "f[x : (a ..), x : (a ..), y___]", "x y", "{{{a}, {a}}}"),
+    ("f[a, b, c]", "f[Shortest[x__], Longest[y__], z___]", "x y z", "{{{a}, {b, c}, {}}, {{a}, {b}, {c}}, {{a, b}, {c}, {}}}"),
+    ("f[a, b, c]", "f[Longest[x__], Longest[y___]]", "x y", "{{{a, b, c}, {}}, {{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[1, 2, 3]", "f[(x_ /; x < 3) .., y___]", "x y", "{{{1}, {2, 3}}}"),
+    ("f[1, 2, 3]", "f[(_?IntegerQ) .., y___]", "y", "{{{2, 3}}, {{3}}, {{}}}"),
+    ("f[g[1], g[2], h[3]]", "f[(g[_]) .., y___]", "y", "{{{g[2], h[3]}}, {{h[3]}}}"),
+    ("f[a, b, a, b, a, b]", "f[x : (PatternSequence[a, b] ..)]", "x", "{{{a, b, a, b, a, b}}}"),
+    ("f[a, b, a, b, a, b]", "f[Repeated[PatternSequence[a, b], {2}], y___]", "y", "{{{a, b}}}"),
+    ("f[1, 2, a]", "f[x : (_Integer ..), y___]", "x y", "{{{1}, {2, a}}, {{1, 2}, {a}}}"),
+    ("f[a, a, a]", "f[x_ .., y___]", "x y", "{{{a}, {a, a}}, {{a}, {a}}, {{a}, {}}}"),
+    ("f[a, b, a]", "f[x_ .., y___]", "x y", "{{{a}, {b, a}}}"),
+    ("f[a, b, b]", "f[(x_ | y_) .., z___]", "x y z", "{{{a}, {}, {b, b}}, {{}, {a}, {b, b}}, {{a}, {b}, {b}}, {{b}, {a}, {b}}, {{a}, {b}, {}}, {{b}, {a}, {}}}"),
+    ("f[a, b, c]", "f[x : Repeated[_, {0, 1}], y___]", "x y", "{{{}, {a, b, c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c]", "f[x : RepeatedNull[_, 2], y___]", "x y", "{{{}, {a, b, c}}, {{a}, {b, c}}, {{a, b}, {c}}}"),
+    ("f[a, b, c]", "f[x : Repeated[_, 2], y___]", "x y", "{{{a}, {b, c}}, {{a, b}, {c}}}"),
+    ("f[a, b, c]", "f[x : Repeated[_, {0}], y___]", "x y", "{{{}, {a, b, c}}}"),
+    ("f[g[a, a], g[b]]", "f[g[x : a ..], g[y : b ..]]", "x y", "{{{a, a}, {b}}}"),
+    ("f[a, b]", "f[x : Longest[(_ | __) ..]]", "x", "{{{a, b}}}"),
+    ("f[a, b, c]", "f[Shortest[x : (_ ..)], y___]", "x y", "{{{a}, {b, c}}, {{a, b}, {c}}, {{a, b, c}, {}}}"),
+    ("f[a, b, c]", "f[Longest[x : (_ ...)], y___]", "x y", "{{{a, b, c}, {}}, {{a, b}, {c}}, {{a}, {b, c}}, {{}, {a, b, c}}}"),
+    ("f[a, b, c, d]", "Longest[f[x__, y__, z___]]", "x y z", "{{{a, b, c}, {d}, {}}, {{a, b}, {c, d}, {}}, {{a, b}, {c}, {d}}, {{a}, {b, c, d}, {}}, {{a}, {b, c}, {d}}, {{a}, {b}, {c, d}}}"),
+    ("f[g[a, b, c]]", "f[Longest[g[x__, y__]]]", "x y", "{{{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c, d]", "f[Longest[PatternSequence[x__, y__]], z___]", "x y z", "{{{a, b, c}, {d}, {}}, {{a, b}, {c, d}, {}}, {{a}, {b, c, d}, {}}, {{a, b}, {c}, {d}}, {{a}, {b, c}, {d}}, {{a}, {b}, {c, d}}}"),
+    ("f[a, b, c]", "Shortest[f[Longest[x__], y__]]", "x y", "{{{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c]", "Longest[f[Shortest[x__], y__]]", "x y", "{{{a}, {b, c}}, {{a, b}, {c}}}"),
+    ("f[g[a, b, c], h[a, b]]", "Longest[f[g[x__, ___], h[y__, ___]]]", "x y", "{{{a, b, c}, {a, b}}, {{a, b, c}, {a}}, {{a, b}, {a, b}}, {{a, b}, {a}}, {{a}, {a, b}}, {{a}, {a}}}"),
+    ("f[g[a, b, c]]", "f[x : Longest[g[y__, z__]]]", "y z", "{{{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c]", "f[Longest[x__ /; True], y__]", "x y", "{{{a, b}, {c}}, {{a}, {b, c}}}"),
+    ("f[a, b, c, d]", "f[Longest[x : (PatternSequence[_, _] | _) ..], y___]", "x y", "{{{a, b, c, d}, {}}, {{a, b, c}, {d}}, {{a, b}, {c, d}}, {{a}, {b, c, d}}}"),
+    ("f[a, b, c, d]", "f[x : Longest[PatternSequence[_, u___]], y___]", "x u y", "{{{a, b, c, d}, {b, c, d}, {}}, {{a, b, c}, {b, c}, {d}}, {{a, b}, {b}, {c, d}}, {{a}, {}, {b, c, d}}}"),
+    ("f[a, b, a, b]", "Longest[f[x : (y__ ..)]]", "x y", "{{{a, b, a, b}, {a, b, a, b}}, {{a, b, a, b}, {a, b}}}"),
+    ("f[a, b, a, b]", "f[Longest[x : (y__ ..)]]", "x y", "{{{a, b, a, b}, {a, b, a, b}}, {{a, b, a, b}, {a, b}}}"),
+    ("f[a, b, a, b]", "f[x : (Longest[y__] ..)]", "x y", "{{{a, b, a, b}, {a, b, a, b}}, {{a, b, a, b}, {a, b}}}"),
+    ("f[a, a, a, a]", "Longest[f[(PatternSequence[a, u___]) ..]]", "u", "{{{a, a, a}}, {{a}}, {{}}}"),
+    ("f[a, a, a, a]", "f[(PatternSequence[a, u___]) ..]", "u", "{{{}}, {{a}}, {{a, a, a}}}"),
+    ("f[a, a, a, a]", "f[Longest[(PatternSequence[a, u___]) ..]]", "u", "{{{a, a, a}}, {{a}}, {{}}}"),
+    ("f[a]", "Longest[f[x_ : 1, y___]]", "x y", "{{{a}, {}}, {{1}, {a}}}"),
+    ("f[a]", "Shortest[f[x_ : 1, y___]]", "x y", "{{{1}, {a}}, {{a}, {}}}"),
+    ("f[a, b]", "f[a | Longest[__], y___]", "y", "{{{}}, {{b}}}"),
+    ("f[a, b, c]", "f[Longest[x__], Shortest[y__], z___]", "x y z", "{{{a, b}, {c}, {}}, {{a}, {b}, {c}}, {{a}, {b, c}, {}}}"),
 ];
 
 #[test]
@@ -563,4 +645,24 @@ fn no_evaluation() {
     assert!(!matches(&pattern("f[_?IntegerQ]"), &expr("f[1]")));
     assert!(!matches(&pattern("g1[x_.]"), &expr("g1[]")));
     assert!(matches(&pattern("g1[x_:0]"), &expr("g1[]")));
+}
+
+#[test]
+fn long_repeats() {
+    let f = || Expr::symbol(name("f"));
+    // a.. and _Integer.. are checked in a loop.
+    let n = 100_000;
+    let e = Expr::normal(f(), (0..n).map(|_| expr("a")));
+    assert!(matches(&pattern("f[a..]"), &e));
+    assert!(matches(&pattern("f[x:(_Symbol..)]"), &e));
+    let ints = Expr::normal(f(), (0..n).map(Expr::from));
+    assert!(matches(&pattern("f[_Integer..]"), &ints));
+    assert!(!matches(&pattern("f[_Integer.., a]"), &ints));
+    // Other repeats nest one level per repetition.
+    let pairs = Expr::normal(f(), (0..400).map(|i| Expr::from(i % 2)));
+    assert!(matches(&pattern("f[PatternSequence[0, 1]..]"), &pairs));
+    assert!(matches(
+        &pattern("f[(x : PatternSequence[0, _])..]"),
+        &pairs
+    ));
 }

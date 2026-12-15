@@ -22,12 +22,16 @@
 //!   of them, the first that matches is the only one tried, since the others
 //!   could only give the same match again (`f[a | _, y___]` matches
 //!   `f[a, b]` once).
+//! - An `Optional` element is tried present first, then missing.
+//! - `Longest` and `Shortest` change the order of lengths ([`Order`]).
+//! - A repeat's first repetition takes as few elements as it can first;
+//!   without names, only the first way of splitting that matches is used.
 
 use core::ops::ControlFlow::{self, Break, Continue};
 
 use rtm_core::{Expr, ExprKind, SymbolId, system};
 
-use crate::pattern::{Blank, Default, Item, Len, Node, Pattern};
+use crate::pattern::{Blank, Default, Item, Len, Node, Order, Pattern};
 
 /// The value of a pattern name in a match: the elements it matched.
 #[derive(Debug, Clone)]
@@ -458,8 +462,24 @@ impl<'p, H: Host> Matcher<'p, H> {
                     },
                 }
             }
-            // Phase 2 step 4d: they match nothing until then.
-            Node::Repeated { .. } | Node::Longest(_) | Node::Shortest(_) => Continue(()),
+            Node::Repeated {
+                pattern,
+                min,
+                max,
+                named,
+                order,
+            } => {
+                let r = Repeat {
+                    pattern,
+                    min: *min,
+                    max: *max,
+                    named: *named,
+                    order: *order,
+                };
+                self.repeat(&r, s, 0, next)
+            }
+            // Their order is the sequence's business (`Item::order`).
+            Node::Longest(p) | Node::Shortest(p) => self.span(p, s, next),
         }
     }
 
@@ -560,16 +580,8 @@ impl<'p, H: Host> Matcher<'p, H> {
         // Leading items with a single way to match one element are checked
         // in a loop, so long literal argument lists do not nest calls.
         while let Some((first, rest)) = items.split_first() {
-            let single = match &first.node {
-                Node::Literal(l) => s.items.first().is_some_and(|e| e == l),
-                Node::Blank {
-                    kind: Blank::One,
-                    head,
-                } => s
-                    .items
-                    .first()
-                    .is_some_and(|e| head.as_ref().is_none_or(|h| has_head(e, h))),
-                _ => break,
+            let Some(single) = single(&first.node, s.items.first()) else {
+                break;
             };
             host(self.host.step())?;
             if !single {
@@ -589,28 +601,131 @@ impl<'p, H: Host> Matcher<'p, H> {
         if first.rest.min > n {
             return Continue(());
         }
-        // The lengths that leave the rest enough elements, shortest first;
-        // an Optional element tries to be there before taking its default.
+        // The lengths that leave the rest enough elements, in the item's
+        // order.
         let shortest = first.len.min.max(n.saturating_sub(first.rest.max));
         let longest = first.len.max.min(n - first.rest.min);
-        let optional = shortest == 0 && is_optional(&first.node);
-        let from = if optional { 1 } else { shortest };
-        for k in (from..=longest).chain(optional.then_some(0)) {
-            self.span(&first.node, s.sub(0, k), &mut |m| {
+        let mut length = |m: &mut Self, k: usize| {
+            m.span(&first.node, s.sub(0, k), &mut |m| {
                 m.seq(rest, s.sub(k, n), &mut *next)
+            })
+        };
+        match first.order {
+            Order::Shortest => {
+                for k in shortest..=longest {
+                    length(self, k)?;
+                }
+            }
+            Order::Longest => {
+                for k in (shortest..=longest).rev() {
+                    length(self, k)?;
+                }
+            }
+            Order::Present => {
+                for k in shortest.max(1)..=longest {
+                    length(self, k)?;
+                }
+                if shortest == 0 {
+                    length(self, 0)?;
+                }
+            }
+        }
+        Continue(())
+    }
+
+    /// Matches `min` to `max` repetitions of `p` against all of `s`, `done`
+    /// of them being matched already. Each repetition takes one element or
+    /// more, the first ones as few as they can; a missing repetition can
+    /// only match nothing at the end. Without names in `p`, only the first
+    /// way to split `s` that matches is used, as in Mathematica: `(__)..`
+    /// matches `f[a, b, c]` once.
+    fn repeat<B>(
+        &mut self,
+        r: &Repeat<'_>,
+        s: Span<'_>,
+        done: usize,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let &Repeat {
+            pattern: p,
+            min,
+            max,
+            named,
+            order,
+        } = r;
+        let n = s.items.len();
+        if n == 0 {
+            if done >= min {
+                return next(self);
+            }
+            // One empty repetition stands for all that are missing:
+            // `Repeated[___, {3}]` matches `f[]`.
+            return self.span(p, s, next);
+        }
+        let len = p.len();
+        if len.max.saturating_mul(max - done) < n {
+            return Continue(());
+        }
+        // A pattern with a single way to match one element, such as `a..`
+        // or `_Integer..`: a loop, so long repeats do not nest calls.
+        if done == 0 && single(p, s.items.first()).is_some() {
+            for e in s.items {
+                host(self.host.step())?;
+                if single(p, Some(e)) != Some(true) {
+                    return Continue(());
+                }
+            }
+            return if (min..=max).contains(&n) {
+                next(self)
+            } else {
+                Continue(())
+            };
+        }
+        // The length of the next repetition, in the repeat's order.
+        let (shortest, longest) = (len.min.max(1), len.max.min(n));
+        if shortest > longest {
+            return Continue(());
+        }
+        for i in 0..=longest - shortest {
+            let k = if order == Order::Longest {
+                longest - i
+            } else {
+                shortest + i
+            };
+            let mut matched = false;
+            self.span(p, s.sub(0, k), &mut |m| {
+                m.repeat(r, s.sub(k, n), done + 1, &mut |m| {
+                    matched = true;
+                    next(m)
+                })
             })?;
+            if matched && !named {
+                break;
+            }
         }
         Continue(())
     }
 }
 
-/// Whether `node` is an `Optional` element, directly or under `Longest` or
-/// `Shortest`.
-fn is_optional(node: &Node) -> bool {
+/// A repeat being matched: the fields of `Node::Repeated`.
+struct Repeat<'n> {
+    pattern: &'n Node,
+    min: usize,
+    max: usize,
+    named: bool,
+    order: Order,
+}
+
+/// Whether `node`, which has a single way to match one element, matches
+/// `e`; `None` when `node` is not such a pattern (a literal or `_h`).
+fn single(node: &Node, e: Option<&Expr>) -> Option<bool> {
     match node {
-        Node::Optional { .. } => true,
-        Node::Longest(p) | Node::Shortest(p) => is_optional(p),
-        _ => false,
+        Node::Literal(l) => Some(e.is_some_and(|e| e == l)),
+        Node::Blank {
+            kind: Blank::One,
+            head,
+        } => Some(e.is_some_and(|e| head.as_ref().is_none_or(|h| has_head(e, h)))),
+        _ => None,
     }
 }
 

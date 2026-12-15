@@ -50,15 +50,16 @@ pub enum PatternErrorKind {
     /// The second argument of `Except` cannot match exactly one element:
     /// `Except[a, __]`, `Except[a, PatternSequence[]]` (`Except::lenmod`).
     ExceptLength,
-    /// An `Optional` directly inside `Pattern`, `PatternTest`, `Condition`
-    /// or `Optional`, where it can never be missing: `x:(_:1)`,
-    /// `(x_:1)?test`, `(x_:1) /; test` (`General::patop`).
+    /// An `Optional` directly inside `Pattern`, `PatternTest`, `Condition`,
+    /// `Optional`, `Repeated` or `RepeatedNull`, where it can never be
+    /// missing: `x:(_:1)`, `(x_:1)?test`, `(x_:1)..` (`General::patop`).
     OptionalPlacement,
     /// One name stands for a single element and for a sequence:
     /// `f[x_, x__]` (`Pattern::patv`).
     MixedLength(SymbolId),
     /// A construct RT-Math does not have yet: `OrderlessPatternSequence`,
-    /// `KeyValuePattern` (`General::unavail`).
+    /// `KeyValuePattern`, and `Longest` or `Shortest` with a priority
+    /// (`unavail`, under the construct's head).
     Unavailable,
 }
 

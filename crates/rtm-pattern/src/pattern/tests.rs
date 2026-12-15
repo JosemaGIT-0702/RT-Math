@@ -80,7 +80,7 @@ fn lengths() {
         ("Repeated[_, {0}]", (0, Some(0))),
         ("RepeatedNull[a, 2]", (0, Some(2))),
         ("Repeated[__, 2]", (1, None)),
-        ("Repeated[x_:0, 3]", (0, Some(3))),
+        ("Repeated[_ | PatternSequence[_, _], 3]", (1, Some(6))),
         ("PatternSequence[_, __, a]", (3, None)),
         ("PatternSequence[]", (0, Some(0))),
         ("Except[a]", (1, Some(1))),
@@ -184,6 +184,10 @@ fn malformed_patterns() {
         ("f[(x_:1)?IntegerQ]", (system::General, "patop")),
         ("f[Condition[x_:1, True]]", (system::General, "patop")),
         ("f[Optional[x_:1, 2]]", (system::General, "patop")),
+        ("f[(x_:1)..]", (system::General, "patop")),
+        ("f[Repeated[x_:1, 2]]", (system::General, "patop")),
+        ("f[Longest[x__, 1]]", (system::Longest, "unavail")),
+        ("f[Shortest[_, 2]]", (system::Shortest, "unavail")),
         ("f[x_, x__]", (pattern_, "patv")),
         ("f[x___, g[x_]]", (pattern_, "patv")),
         (
@@ -283,4 +287,44 @@ fn defaults() {
         panic!()
     };
     assert!(matches!(alts[0], Node::Named { .. }));
+}
+
+#[test]
+fn orders() {
+    let order = |src: &str| {
+        let Node::Call { args, .. } = pattern(src).root else {
+            panic!("{src}")
+        };
+        args.iter().map(|i| i.order).collect::<Vec<_>>()
+    };
+    use Order::{Longest, Present, Shortest};
+    assert_eq!(
+        order("f[x__, y_:1, Longest[z___]]"),
+        [Shortest, Present, Longest]
+    );
+    // Through a name, condition, repeat or alternative.
+    assert_eq!(
+        order("f[x : Longest[__], Longest[_] /; True, Longest[_].., a | Longest[_]]"),
+        [Longest; 4]
+    );
+    // Shortest on an Optional: missing first.
+    assert_eq!(order("f[Shortest[x_:1]]"), [Shortest]);
+    // Inward, down into calls; the innermost wins.
+    let Node::Longest(call) = pattern("Longest[f[x__, Shortest[y__], g[z__]]]").root else {
+        panic!()
+    };
+    let Node::Call { args, .. } = *call else {
+        panic!()
+    };
+    assert_eq!(args[0].order, Longest);
+    assert_eq!(args[1].order, Shortest);
+    let Node::Call { args: inner, .. } = &args[2].node else {
+        panic!()
+    };
+    assert_eq!(inner[0].order, Longest);
+    // Not outward through PatternSequence.
+    assert_eq!(
+        order("f[PatternSequence[Longest[x__], y_], z___]")[0],
+        Shortest
+    );
 }

@@ -209,6 +209,21 @@ matches `f[a]` twice). A number with parts matches as a call:
 unevaluated `Rational[1, 2]` and the number `1/2` do not match each other
 (RFC 0002 deviation 16).
 
+**Repeats, `Longest` and `Shortest`** (checked against `ReplaceList`). The
+repetitions of `p..` each take one element or more, the first as few as
+it can; an empty repetition can only end the repeat (`Repeated[___, {3}]`
+matches `f[]`). Without pattern names in `p`, only the first way of
+splitting the elements that matches is used (`(__)..` matches `f[a, b, c]`
+once). `Longest[p]` tries longest first the item it is, also through a
+name, condition, test, repeat or alternative (`f[a | Longest[__], y___]`),
+and it is the order of everything inside `p` that has none of its own, down
+into calls (`Longest[f[x__, y__]]` takes `x` longest first); the innermost
+`Longest` or `Shortest` counts. `Shortest[x_:1]` tries the default first.
+A priority, `Longest[p, n]`, is reported as unavailable for now
+(`Longest::unavail`): in Mathematica it reorders the whole search, and a
+silently different order would be worse than an error *(decided
+2026-12-15)*.
+
 **Algorithm.** A backtracking matcher. Each definition's left side is
 analyzed once, when the definition is made: argument count range, literal
 positions, required heads. Literal parts are compared with `==` (the
