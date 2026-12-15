@@ -81,7 +81,8 @@ fn lengths() {
         ("PatternSequence[_, __, a]", (3, None)),
         ("PatternSequence[]", (0, Some(0))),
         ("Except[a]", (1, Some(1))),
-        ("Except[a, __]", (1, None)),
+        ("Except[a, x_:0]", (1, Some(1))),
+        ("Except[a, _ | PatternSequence[_]]", (1, Some(1))),
         ("Longest[x__] /; True", (1, None)),
         ("f[__, x_]", (1, Some(1))),
     ];
@@ -167,6 +168,15 @@ fn malformed_patterns() {
         ("Repeated[a, {3, 1}]", (system::Repeated, "order")),
         ("Repeated[a, 0]", (system::Repeated, "order")),
         ("Repeated[a, {Infinity}]", (system::Repeated, "order")),
+        ("Except[b, __]", (system::Except, "lenmod")),
+        ("Except[b, ___]", (system::Except, "lenmod")),
+        ("Except[b, a..]", (system::Except, "lenmod")),
+        ("Except[b, PatternSequence[]]", (system::Except, "lenmod")),
+        (
+            "Except[b, PatternSequence[_, _]]",
+            (system::Except, "lenmod"),
+        ),
+        ("Except[b, a | __]", (system::Except, "lenmod")),
         ("f[x_, x__]", (pattern_, "patv")),
         ("f[x___, g[x_]]", (pattern_, "patv")),
         (

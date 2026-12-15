@@ -47,6 +47,9 @@ pub enum PatternErrorKind {
     /// its maximum: `Repeated[a, {3, 1}]`, `Repeated[a, 0]`
     /// (`Repeated::order`).
     RepeatedOrder,
+    /// The second argument of `Except` cannot match exactly one element:
+    /// `Except[a, __]`, `Except[a, PatternSequence[]]` (`Except::lenmod`).
+    ExceptLength,
     /// One name stands for a single element and for a sequence:
     /// `f[x_, x__]` (`Pattern::patv`).
     MixedLength(SymbolId),
@@ -102,6 +105,7 @@ impl PatternError {
             PatternErrorKind::PatternName => (system::Pattern, "patvar"),
             PatternErrorKind::RepeatedRange => (system::Repeated, "range"),
             PatternErrorKind::RepeatedOrder => (system::Repeated, "order"),
+            PatternErrorKind::ExceptLength => (system::Except, "lenmod"),
             PatternErrorKind::MixedLength(_) => (system::Pattern, "patv"),
             PatternErrorKind::Unavailable => (head(), "unavail"),
         }
@@ -131,6 +135,9 @@ impl fmt::Display for PatternError {
                 "range specification in integers (max or {min, max}) expected in Repeated",
             ),
             PatternErrorKind::RepeatedOrder => f.write_str("range out of order in Repeated"),
+            PatternErrorKind::ExceptLength => f.write_str(
+                "a variable-length pattern is not allowed as the second argument in Except",
+            ),
             PatternErrorKind::MixedLength(name) => write!(
                 f,
                 "name {} used for both fixed and variable length patterns",

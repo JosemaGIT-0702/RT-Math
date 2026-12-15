@@ -294,6 +294,17 @@ The following deviation comes from the evaluator design of
     `TerminatedEvaluation[…]` *(decided 2026-12-11)*.
     *Reason: an error is never carried along silently as an unevaluated
     call.*
+16. **Unevaluated `Rational` and `Complex` calls are not numbers to
+    matching.** A held call `Rational[1, 2]` or `Complex[2, 3]` is a
+    different expression from the number `1/2` or `2 + 3 I`, so neither
+    matches the other as a literal: `MatchQ[1/2, HoldPattern[Rational[1, 2]]]`
+    is `False`, where Mathematica gives `True` (it does not do the same for
+    `Association[…]`). A pattern with blanks still matches a number by its
+    parts, as in Mathematica: `1/2` matches `Rational[x_, 2]`. Only held
+    input is affected, since evaluation turns these calls into numbers
+    *(decided 2026-12-15)*.
+    *Reason: literal parts of a pattern are compared with `==`, which keeps
+    them fast.*
 
 ### Parser implementation
 
@@ -614,3 +625,6 @@ print upright, as reserved names (RFC 0007).
 
 Amended on 2026-12-14 (per-node spans): the side table of spans for
 single nodes, which nodes get one, and parentheses left out of them.
+
+Amended on 2026-12-15 (pattern matching): deviation 16, unevaluated
+`Rational` and `Complex` calls against numbers.

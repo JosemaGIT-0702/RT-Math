@@ -37,6 +37,7 @@ pub(crate) struct Len {
 
 impl Len {
     const ONE: Len = Len { min: 1, max: 1 };
+    const NONE: Len = Len { min: 0, max: 0 };
     const ANY: Len = Len {
         min: 0,
         max: usize::MAX,
@@ -76,9 +77,41 @@ pub(crate) enum Blank {
     NullSequence,
 }
 
+/// An element of a sequence of patterns: an argument of a call, or of
+/// `PatternSequence`.
+#[derive(Debug, Clone)]
+pub(crate) struct Item {
+    pub(crate) node: Node,
+    /// How many elements `node` can match.
+    pub(crate) len: Len,
+    /// How many elements the items after this one can match together.
+    pub(crate) rest: Len,
+}
+
+/// The items of a sequence of patterns.
+fn items(nodes: Vec<Node>) -> Box<[Item]> {
+    let mut rest = Len::NONE;
+    let mut items: Vec<Item> = nodes
+        .into_iter()
+        .rev()
+        .map(|node| {
+            let len = node.len();
+            let item = Item { node, len, rest };
+            rest = len.then(rest);
+            item
+        })
+        .collect();
+    items.reverse();
+    items.into_boxed_slice()
+}
+
+/// How many elements a sequence of items can match.
+fn items_len(items: &[Item]) -> Len {
+    items.first().map_or(Len::NONE, |i| i.len.then(i.rest))
+}
+
 /// A part of an analyzed pattern.
 #[derive(Debug, Clone)]
-#[allow(dead_code, reason = "read by the matcher, Phase 2 step 4b")]
 pub(crate) enum Node {
     /// An expression with no pattern construct, or `Verbatim[e]`: matches
     /// what is `==` to it.
@@ -91,24 +124,33 @@ pub(crate) enum Node {
     /// arguments the call can have.
     Call {
         head: Box<Node>,
-        args: Box<[Node]>,
+        args: Box<[Item]>,
         len: Len,
     },
-    /// `p1 | p2 | ...`.
-    Alternatives(Box<[Node]>),
-    /// `Except[c]`, or `Except[c, p]`: anything `p` matches that `c` does
-    /// not.
+    /// `p1 | p2 | ...`; `named` when a pattern name appears in one of them.
+    Alternatives { alts: Box<[Node]>, named: bool },
+    /// `Except[c]`, or `Except[c, p]`: one element that `p` matches and `c`
+    /// does not.
     Except {
         except: Box<Node>,
         pattern: Option<Box<Node>>,
     },
     /// `p /; test`.
-    Condition { pattern: Box<Node>, test: Expr },
+    Condition {
+        pattern: Box<Node>,
+        #[expect(dead_code, reason = "read by the matcher from Phase 2 step 4c")]
+        test: Expr,
+    },
     /// `p ? test`.
-    PatternTest { pattern: Box<Node>, test: Expr },
+    PatternTest {
+        pattern: Box<Node>,
+        #[expect(dead_code, reason = "read by the matcher from Phase 2 step 4c")]
+        test: Expr,
+    },
     /// `p : default`, or `Optional[p]` for the head's `Default`.
     Optional {
         pattern: Box<Node>,
+        #[expect(dead_code, reason = "read by the matcher from Phase 2 step 4c")]
         default: Option<Expr>,
     },
     /// `p..`, `p...` and their counts.
@@ -118,7 +160,7 @@ pub(crate) enum Node {
         max: usize,
     },
     /// `PatternSequence[p1, p2, ...]`.
-    Sequence(Box<[Node]>),
+    Sequence(Box<[Item]>),
     /// `Longest[p]`.
     Longest(Box<Node>),
     /// `Shortest[p]`.
@@ -129,7 +171,7 @@ impl Node {
     /// How many elements of a sequence the node can match.
     pub(crate) fn len(&self) -> Len {
         match self {
-            Node::Literal(_) | Node::Call { .. } => Len::ONE,
+            Node::Literal(_) | Node::Call { .. } | Node::Except { .. } => Len::ONE,
             Node::Blank { kind, .. } => match kind {
                 Blank::One => Len::ONE,
                 Blank::Sequence => Len {
@@ -143,17 +185,17 @@ impl Node {
             | Node::PatternTest { pattern, .. }
             | Node::Longest(pattern)
             | Node::Shortest(pattern) => pattern.len(),
-            Node::Alternatives(ps) => ps.iter().map(Node::len).reduce(Len::or).unwrap_or(Len::ONE),
-            Node::Except { pattern, .. } => pattern.as_ref().map_or(Len::ONE, |p| p.len()),
+            Node::Alternatives { alts, .. } => alts
+                .iter()
+                .map(Node::len)
+                .reduce(Len::or)
+                .unwrap_or(Len::ONE),
             Node::Optional { pattern, .. } => Len {
                 min: 0,
                 ..pattern.len()
             },
             Node::Repeated { pattern, min, max } => pattern.len().times(*min, *max),
-            Node::Sequence(ps) => ps
-                .iter()
-                .map(Node::len)
-                .fold(Len { min: 0, max: 0 }, Len::then),
+            Node::Sequence(items) => items_len(items),
         }
     }
 }
@@ -215,150 +257,167 @@ struct Analysis {
     names: Vec<(SymbolId, Shape)>,
     /// Names seen with both shapes.
     mixed: Vec<SymbolId>,
+    /// How many `Pattern` constructs were analyzed so far.
+    patterns: usize,
 }
 
+// The analysis recurses once per level of the pattern, so the functions on
+// that path keep their stack frames small, as the parser's do: a pattern
+// as deep as the parser allows (`rtm_lang::MAX_DEPTH`) must fit a 2 MiB
+// thread in debug builds. `node` only dispatches, each construct has its
+// own function, and sequences are analyzed by a plain loop.
 impl Analysis {
     fn node(&mut self, e: &Expr) -> Result<Node, PatternError> {
         if !e.contains_pattern() {
             return Ok(Node::Literal(e.clone()));
         }
-        let (head, args) = match e.kind() {
-            ExprKind::Normal { head, args } => (head, args),
+        match e.kind() {
+            ExprKind::Normal { head, args } => match head.as_symbol() {
+                Some(id) if is_construct(id) => self.construct(id, e, args),
+                _ => self.call(head, args),
+            },
             // An association with a pattern among its rules matches as
             // `Association[rules...]`, as in Mathematica.
             ExprKind::Association(a) => {
-                let rules = a
-                    .rules()
-                    .iter()
-                    .map(|r| self.node(r))
-                    .collect::<Result<_, _>>()?;
-                return Ok(call(
+                let rules = self.nodes(a.rules())?;
+                Ok(call(
                     Node::Literal(Expr::symbol(system::Association)),
                     rules,
-                ));
-            }
-            _ => return Ok(Node::Literal(e.clone())),
-        };
-        let Some(id) = head.as_symbol() else {
-            return self.call(head, args);
-        };
-        let count = |min: usize, max: usize| {
-            if (min..=max).contains(&args.len()) {
-                Ok(())
-            } else {
-                Err(PatternError::new(
-                    PatternErrorKind::ArgumentCount {
-                        given: args.len(),
-                        min,
-                        max,
-                    },
-                    e,
                 ))
             }
-        };
-        let boxed = |this: &mut Analysis, e: &Expr| this.node(e).map(Box::new);
-        Ok(match id {
-            system::Blank | system::BlankSequence | system::BlankNullSequence => {
-                count(0, 1)?;
-                let kind = match id {
-                    system::Blank => Blank::One,
-                    system::BlankSequence => Blank::Sequence,
-                    _ => Blank::NullSequence,
-                };
-                Node::Blank {
-                    kind,
-                    head: args.first().cloned(),
-                }
-            }
-            system::Pattern => {
-                count(2, 2)?;
-                let Some(name) = args[0].as_symbol() else {
-                    return Err(PatternError::new(PatternErrorKind::PatternName, e));
-                };
-                let slot = self.name(name, &args[1]);
-                Node::Named {
-                    slot,
-                    pattern: boxed(self, &args[1])?,
-                }
-            }
-            system::Optional => {
-                count(1, 2)?;
-                Node::Optional {
-                    pattern: boxed(self, &args[0])?,
-                    default: args.get(1).cloned(),
-                }
-            }
-            system::Condition => {
-                count(2, 2)?;
-                Node::Condition {
-                    pattern: boxed(self, &args[0])?,
-                    test: args[1].clone(),
-                }
-            }
-            system::PatternTest => {
-                count(2, 2)?;
-                Node::PatternTest {
-                    pattern: boxed(self, &args[0])?,
-                    test: args[1].clone(),
-                }
-            }
-            system::Alternatives => Node::Alternatives(self.nodes(args)?),
-            system::Repeated | system::RepeatedNull => {
-                count(1, 2)?;
-                let least = usize::from(id == system::Repeated);
-                let (min, max) = match args.get(1) {
-                    None => (least, usize::MAX),
-                    Some(spec) => repeat_count(spec, least, e)?,
-                };
-                Node::Repeated {
-                    pattern: boxed(self, &args[0])?,
-                    min,
-                    max,
-                }
-            }
-            system::Except => {
-                count(1, 2)?;
-                // Names inside the exception are never bound, but they
-                // still get slots, so a match has a value for each name.
-                Node::Except {
-                    except: boxed(self, &args[0])?,
-                    pattern: args.get(1).map(|p| boxed(self, p)).transpose()?,
-                }
-            }
-            system::Verbatim => {
-                count(1, 1)?;
-                Node::Literal(args[0].clone())
-            }
-            system::HoldPattern => {
-                count(1, 1)?;
-                self.node(&args[0])?
-            }
-            system::PatternSequence => Node::Sequence(self.nodes(args)?),
-            // The second argument of Longest and Shortest, a priority, is
-            // not used.
-            system::Longest => {
-                count(1, 2)?;
-                Node::Longest(boxed(self, &args[0])?)
-            }
-            system::Shortest => {
-                count(1, 2)?;
-                Node::Shortest(boxed(self, &args[0])?)
-            }
-            system::OrderlessPatternSequence | system::KeyValuePattern => {
-                return Err(PatternError::new(PatternErrorKind::Unavailable, e));
-            }
-            _ => self.call(head, args)?,
-        })
+            _ => Ok(Node::Literal(e.clone())),
+        }
     }
 
-    fn nodes(&mut self, es: &[Expr]) -> Result<Box<[Node]>, PatternError> {
-        es.iter().map(|e| self.node(e)).collect()
+    /// The construct `e`, which is `id[args]`.
+    fn construct(&mut self, id: SymbolId, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
+        match id {
+            system::Blank | system::BlankSequence | system::BlankNullSequence => blank(id, e, args),
+            system::Pattern => self.named(e, args),
+            system::Optional => self.optional(e, args),
+            system::Condition | system::PatternTest => self.tested(id, e, args),
+            system::Alternatives => self.alternatives(args),
+            system::Repeated | system::RepeatedNull => self.repeated(id, e, args),
+            system::Except => self.except(e, args),
+            system::Verbatim => {
+                count(e, args, 1, 1)?;
+                Ok(Node::Literal(args[0].clone()))
+            }
+            system::HoldPattern => {
+                count(e, args, 1, 1)?;
+                self.node(&args[0])
+            }
+            system::PatternSequence => Ok(Node::Sequence(items(self.nodes(args)?))),
+            system::Longest | system::Shortest => self.extremum(id, e, args),
+            _ => Err(PatternError::new(PatternErrorKind::Unavailable, e)),
+        }
+    }
+
+    fn boxed(&mut self, e: &Expr) -> Result<Box<Node>, PatternError> {
+        self.node(e).map(Box::new)
+    }
+
+    fn nodes(&mut self, es: &[Expr]) -> Result<Vec<Node>, PatternError> {
+        let mut nodes = Vec::with_capacity(es.len());
+        for e in es {
+            nodes.push(self.node(e)?);
+        }
+        Ok(nodes)
     }
 
     fn call(&mut self, head: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
         let head = self.node(head)?;
         let args = self.nodes(args)?;
         Ok(call(head, args))
+    }
+
+    /// `Pattern[name, p]`.
+    fn named(&mut self, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
+        count(e, args, 2, 2)?;
+        let Some(name) = args[0].as_symbol() else {
+            return Err(PatternError::new(PatternErrorKind::PatternName, e));
+        };
+        self.patterns += 1;
+        let slot = self.name(name, &args[1]);
+        Ok(Node::Named {
+            slot,
+            pattern: self.boxed(&args[1])?,
+        })
+    }
+
+    /// `Optional[p]`, `Optional[p, default]`.
+    fn optional(&mut self, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
+        count(e, args, 1, 2)?;
+        Ok(Node::Optional {
+            pattern: self.boxed(&args[0])?,
+            default: args.get(1).cloned(),
+        })
+    }
+
+    /// `Condition[p, test]`, `PatternTest[p, test]`.
+    fn tested(&mut self, id: SymbolId, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
+        count(e, args, 2, 2)?;
+        let pattern = self.boxed(&args[0])?;
+        let test = args[1].clone();
+        Ok(if id == system::Condition {
+            Node::Condition { pattern, test }
+        } else {
+            Node::PatternTest { pattern, test }
+        })
+    }
+
+    fn alternatives(&mut self, args: &[Expr]) -> Result<Node, PatternError> {
+        let before = self.patterns;
+        let alts = self.nodes(args)?.into_boxed_slice();
+        Ok(Node::Alternatives {
+            alts,
+            named: self.patterns > before,
+        })
+    }
+
+    /// `Repeated[p]`, `RepeatedNull[p]`, with or without a count.
+    fn repeated(&mut self, id: SymbolId, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
+        count(e, args, 1, 2)?;
+        let least = usize::from(id == system::Repeated);
+        let (min, max) = match args.get(1) {
+            None => (least, usize::MAX),
+            Some(spec) => repeat_count(spec, least, e)?,
+        };
+        Ok(Node::Repeated {
+            pattern: self.boxed(&args[0])?,
+            min,
+            max,
+        })
+    }
+
+    /// `Except[c]`, `Except[c, p]`.
+    fn except(&mut self, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
+        count(e, args, 1, 2)?;
+        // Names inside the exception are never bound, but they still get
+        // slots, so a match has a value for each name.
+        let except = self.boxed(&args[0])?;
+        let pattern = match args.get(1) {
+            Some(p) => Some(self.boxed(p)?),
+            None => None,
+        };
+        // Except matches one element, so its pattern must be able to;
+        // Mathematica allows `x_:0`, but not `PatternSequence[]`.
+        if pattern.as_ref().is_some_and(|p| p.len().max != 1) {
+            return Err(PatternError::new(PatternErrorKind::ExceptLength, e));
+        }
+        Ok(Node::Except { except, pattern })
+    }
+
+    /// `Longest[p]`, `Shortest[p]`. Their second argument, a priority, is
+    /// not used.
+    fn extremum(&mut self, id: SymbolId, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
+        count(e, args, 1, 2)?;
+        let p = self.boxed(&args[0])?;
+        Ok(if id == system::Longest {
+            Node::Longest(p)
+        } else {
+            Node::Shortest(p)
+        })
     }
 
     /// The slot of `name`, which stands for what `pattern` matches.
@@ -388,11 +447,63 @@ impl Analysis {
     }
 }
 
-fn call(head: Node, args: Box<[Node]>) -> Node {
-    let len = args
-        .iter()
-        .map(Node::len)
-        .fold(Len { min: 0, max: 0 }, Len::then);
+/// Whether `id[...]` is a pattern construct, analyzed by
+/// [`Analysis::construct`].
+fn is_construct(id: SymbolId) -> bool {
+    matches!(
+        id,
+        system::Blank
+            | system::BlankSequence
+            | system::BlankNullSequence
+            | system::Pattern
+            | system::Optional
+            | system::Condition
+            | system::PatternTest
+            | system::Alternatives
+            | system::Repeated
+            | system::RepeatedNull
+            | system::Except
+            | system::Verbatim
+            | system::HoldPattern
+            | system::PatternSequence
+            | system::Longest
+            | system::Shortest
+            | system::OrderlessPatternSequence
+            | system::KeyValuePattern
+    )
+}
+
+/// Checks that the construct `e` has `min` to `max` arguments `args`.
+fn count(e: &Expr, args: &[Expr], min: usize, max: usize) -> Result<(), PatternError> {
+    if (min..=max).contains(&args.len()) {
+        Ok(())
+    } else {
+        let kind = PatternErrorKind::ArgumentCount {
+            given: args.len(),
+            min,
+            max,
+        };
+        Err(PatternError::new(kind, e))
+    }
+}
+
+/// `Blank[]`, `BlankSequence[h]`, ...
+fn blank(id: SymbolId, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
+    count(e, args, 0, 1)?;
+    let kind = match id {
+        system::Blank => Blank::One,
+        system::BlankSequence => Blank::Sequence,
+        _ => Blank::NullSequence,
+    };
+    Ok(Node::Blank {
+        kind,
+        head: args.first().cloned(),
+    })
+}
+
+fn call(head: Node, args: Vec<Node>) -> Node {
+    let args = items(args);
+    let len = items_len(&args);
     Node::Call {
         head: Box::new(head),
         args,

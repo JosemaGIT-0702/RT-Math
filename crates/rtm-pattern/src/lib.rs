@@ -14,24 +14,31 @@
 //!
 //! A pattern is analyzed once into a [`Pattern`], which checks it and
 //! prepares it for matching; a malformed one is a [`PatternError`].
+//! [`Pattern::for_each_match`] then gives every match, in Mathematica's
+//! order, with the [`Bindings`] of its names.
 //!
 //! ```
-//! use rtm_core::{Expr, SymbolId, system};
-//! use rtm_pattern::{Pattern, PatternErrorKind};
+//! use core::ops::ControlFlow;
+//! use rtm_core::{SymbolId, system};
+//! use rtm_lang::{Contexts, parse};
+//! use rtm_pattern::Pattern;
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let x = Expr::symbol(SymbolId::intern("Global`x")?);
-//! let blank = Expr::normal(system::Blank, []);
-//! let x_ = Expr::normal(system::Pattern, [x.clone(), blank]);
-//! let f = Expr::symbol(SymbolId::intern("Global`f")?);
+//! let ctx = Contexts::default();
+//! let p = Pattern::new(&parse("f[x__, y__]", &ctx)?)?;
+//! let e = parse("f[a, b, c]", &ctx)?;
+//! assert!(p.matches(&e));
 //!
-//! // f[x_, x_]: one name, one slot.
-//! let p = Pattern::new(&Expr::normal(f, [x_.clone(), x_]))?;
-//! assert_eq!(p.names(), [SymbolId::intern("Global`x")?]);
+//! // Every match, as ReplaceList gives them: x is a, then a, b.
+//! let x = SymbolId::intern("Global`x")?;
+//! let mut lengths = Vec::new();
+//! let _ = p.for_each_match(&e, |b| {
+//!     lengths.push(b.get(x).map_or(0, <[_]>::len));
+//!     ControlFlow::<()>::Continue(())
+//! });
+//! assert_eq!(lengths, [1, 2]);
 //!
-//! // Pattern[f[x], _]: a name must be a symbol (Pattern::patvar).
-//! let bad = Expr::normal(system::Pattern, [Expr::normal(x, []), Expr::normal(system::Blank, [])]);
-//! let err = Pattern::new(&bad).unwrap_err();
-//! assert_eq!(err.kind(), PatternErrorKind::PatternName);
+//! // A name must be a symbol (Pattern::patvar).
+//! let err = Pattern::new(&parse("Pattern[f[x], _]", &ctx)?).unwrap_err();
 //! assert_eq!(err.tag(), (system::Pattern, "patvar"));
 //! # Ok(())
 //! # }
@@ -39,14 +46,17 @@
 //!
 //! # Not yet
 //!
-//! - Matching itself, `Condition`, `PatternTest`, defaults and repeats:
-//!   the rest of Phase 2 step 4.
+//! - `Condition`, `PatternTest` and `Optional`: Phase 2 step 4c; `Repeated`,
+//!   `RepeatedNull`, `Longest` and `Shortest`: step 4d. Until then they
+//!   match nothing.
 //! - `Flat`, `Orderless` and `OneIdentity` heads: Phase 2 step 7.
 //! - `OrderlessPatternSequence` and `KeyValuePattern`: later; analysis
 //!   reports them as unavailable.
 
 mod error;
+mod matcher;
 mod pattern;
 
 pub use error::{PatternError, PatternErrorKind};
+pub use matcher::Bindings;
 pub use pattern::Pattern;

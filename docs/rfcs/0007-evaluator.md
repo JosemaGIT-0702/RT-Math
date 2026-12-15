@@ -194,6 +194,20 @@ sub-sequence of arguments wrapped in the head (`f[a, b, c]` matches
 and defaults combine with `Flat` as in Mathematica, and `Orderless` heads
 match their arguments in any order.
 
+**Order of matches** (checked against Mathematica's `ReplaceList`). In a
+sequence, each element's length is chosen first, shortest first, and the
+element is then matched against exactly that many elements: in
+`f[x__ | y_, z___]` both alternatives are tried with one element before
+either is tried with two. A call's arguments are matched before its head.
+Alternatives are tried in order, but when none of them contains a pattern
+name, only the first that matches is used (`f[a | _, y___]` matches
+`f[a, b]` once); with names, each one is a separate match (`f[y_ | y_]`
+matches `f[a]` twice). A number with parts matches as a call:
+`1/2` as `Rational[1, 2]`, `2 + 3 I` as `Complex[2, 3]`, an association as
+`Association[rules…]`; literal parts are compared with `==`, so a held,
+unevaluated `Rational[1, 2]` and the number `1/2` do not match each other
+(RFC 0002 deviation 16).
+
 **Algorithm.** A backtracking matcher. Each definition's left side is
 analyzed once, when the definition is made: argument count range, literal
 positions, required heads. Literal parts are compared with `==` (the
