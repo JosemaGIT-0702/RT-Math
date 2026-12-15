@@ -38,6 +38,12 @@
 //! call's value a `Failure` in Mathematica's layout (RFC 0002, deviation
 //! 15), and its message is sent as an [`Event::Message`] before the value.
 //!
+//! # Performance
+//!
+//! `cargo bench -p rtm-eval` times the evaluation sequence on fresh
+//! expressions, attributes, built-in calls and failures; the results, and
+//! Mathematica's on the same inputs, are in RFC 0007 ("Performance").
+//!
 //! # Not yet
 //!
 //! Phase 2 builds the evaluator in steps (RFC 0007, "Phase 2 steps"). So

@@ -12,10 +12,11 @@ sciences.
 > language (`rtm-lang`: the parser and the `FullForm`, `InputForm` and
 > `TeXForm` printers). So is the `rtm` command, a REPL that reads
 > statements and writes them back, but does not evaluate them yet. The
-> evaluator ([RFC 0007](docs/rfcs/0007-evaluator.md)) is being built; what
-> it needs from the libraries is in place: complex numbers, associations
-> (`<|a -> 1|>`), the reserved ``System` `` names, temporary symbols that are
-> freed once unused, and the source position of each node for messages.
+> evaluator ([RFC 0007](docs/rfcs/0007-evaluator.md)) is being built: its
+> library (`rtm-eval`) runs sessions on a thread of their own and follows
+> Mathematica's evaluation sequence, with attributes, the evaluation
+> limits and messages located in the source, but has no definitions or
+> arithmetic yet.
 
 ## Goals
 

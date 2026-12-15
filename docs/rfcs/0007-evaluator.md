@@ -501,6 +501,42 @@ against Mathematica with the same inputs. Representation choices RFC 0001
 left to Phase 2 (symbols and small integers inside `Expr`, a cached node per
 symbol) are decided by these benchmarks.
 
+**The evaluation sequence** *(measured 2026-12-15, Apple Silicon,
+`cargo bench -p rtm-eval`, against Mathematica 15.0.1 on the same
+machine)*. Before definitions and arithmetic, the benchmarks time the
+sequence itself on fresh, unevaluated expressions: Mathematica's on copies
+read with `ToExpression[text, InputForm, Hold]` and evaluated with
+`ReleaseHold` (median of 5), RT-Math's through a `Kernel`, so with the
+trip to its thread and back (3 µs). Both keep the input alive, so neither
+times freeing it.
+
+| Input (n = 10³ / 10⁵) | RT-Math | Mathematica |
+|---|---|---|
+| `f[g[0], …, g[n − 1]]`, no definitions | 47 µs / 3.5 ms | 47 µs / 4.5 ms |
+| `f[f[…f[0]…]]`, n = 10³ / 10⁴ deep | 62 µs / 0.51 ms | 92 µs / 0.73 ms |
+| `li[{0, …, n − 1}]`, `Listable` | 87 µs / 7.5 ms | 84 µs / 8.2 ms |
+| `or[…]`, `Orderless`, n integers shuffled | 81 µs / 10.1 ms | 69 µs / 10.3 ms |
+| `fl[fl[0, 1], fl[2, 3], …]`, `Flat` | 45 µs / 3.0 ms | 33 µs / 3.4 ms |
+| `{Attributes[f], …}`, n calls | 117 µs / 10.7 ms | 73 µs / 7.4 ms |
+| `{Attributes[1], …}`, n failures and their messages | 0.59 ms / 59 ms | 4.2 ms / 396 ms |
+| `f[g[0], …]` as text, read and evaluated | 0.43 ms / 49 ms | 0.45 ms / 52 ms |
+
+An expression evaluated before comes back at once (its stamp), and a
+10⁵-deep one evaluates in 5.5 ms; Mathematica's parser refuses text 10³
+deep, so its deep trees were built by replacement inside `Hold`. The
+benchmarks found and fixed two costs *(decided 2026-12-15)*: the path of
+expressions being evaluated, which locates failures, holds node addresses
+instead of clones (two atomic operations per evaluation: 6% of plain
+descent, 15% of deep descent; now 3% and none), and counting a message for
+`General::stop` allocated a key. What remains is the representation: a
+built-in's result allocates a node for each symbol in it (`{}` is two
+allocations, one for `List`), which makes `Attributes` calls 1.45× slower
+than Mathematica's, and three quarters of a failure's cost is its
+`Failure` expression, about a dozen nodes. Symbols and small integers
+inside `Expr` (RFC 0001, resolved question 1) are decided with the
+arithmetic benchmarks of step 8, the real evaluation that question waits
+for.
+
 ### Phase 2 steps
 
 Each step is designed, implemented and reviewed on its own, like the Phase 1

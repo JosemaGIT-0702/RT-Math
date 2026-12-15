@@ -610,6 +610,7 @@ dependencies = [
 name = "rtm-eval"
 version = "0.0.0"
 dependencies = [
+ "divan",
  "rtm-core",
  "rtm-lang",
  "rtm-num",

@@ -8,6 +8,7 @@
 //! `$MessageList` and logging them as failures in `$MessageFailures`.
 //! Both describe the statement being evaluated *(decided 2026-12-15)*.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use rtm_core::{EvalStamp, Expr, SymbolId, system};
@@ -30,7 +31,7 @@ pub(crate) struct Log {
     /// `$MessageFailures`: the failure each message is logged as.
     pub(crate) failures: Vec<Expr>,
     /// How many times each message was issued.
-    counts: HashMap<(SymbolId, String), u32>,
+    counts: HashMap<(SymbolId, Cow<'static, str>), u32>,
 }
 
 impl Log {
@@ -45,7 +46,8 @@ impl Session {
     /// silenced it, and logs it. Its text is the registered one, or
     /// `text` if given.
     pub(crate) fn message(&mut self, failure: &Failure, severity: Severity, text: Option<&str>) {
-        let key = (failure.symbol, failure.tag.to_string());
+        // A built-in's tag is borrowed: counting allocates nothing.
+        let key = (failure.symbol, failure.tag.clone());
         let count = self.log.counts.entry(key).or_insert(0);
         *count += 1;
         let count = *count;

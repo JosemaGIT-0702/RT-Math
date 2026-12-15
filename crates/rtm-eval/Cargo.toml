@@ -12,5 +12,13 @@ rtm-core = { path = "../rtm-core" }
 rtm-num = { path = "../rtm-num" }
 rtm-lang = { path = "../rtm-lang" }
 
+[dev-dependencies]
+divan.workspace = true
+
 [lints]
 workspace = true
+
+# Benchmarks: `cargo bench -p rtm-eval`.
+[[bench]]
+name = "eval"
+harness = false

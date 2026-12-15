@@ -105,7 +105,15 @@ pub struct Spans {
 impl Spans {
     /// The span of this node, if the text wrote it.
     pub fn get(&self, node: &Expr) -> Option<Span> {
-        self.spans.get(&(node.as_ptr() as usize)).copied()
+        self.at(node.as_ptr())
+    }
+
+    /// The span of the node at `address` ([`Expr::as_ptr`]), if the text
+    /// wrote it. The table keeps its nodes alive, so an address it knows
+    /// names no other node: one that may have been dropped since can be
+    /// looked up without holding a clone of it.
+    pub fn at(&self, address: *const ()) -> Option<Span> {
+        self.spans.get(&(address as usize)).copied()
     }
 
     /// How many nodes have a span.

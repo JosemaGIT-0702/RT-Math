@@ -65,9 +65,13 @@ pub(crate) struct Evaluator<'s> {
     pub(crate) session: &'s mut Session,
     /// The text of the statement, if it was read from one.
     source: Option<Source<'s>>,
-    /// The normal expressions being evaluated, outermost first. A failure
-    /// is located at the innermost of them written in the source.
-    path: Vec<Expr>,
+    /// The addresses of the normal expressions being evaluated, outermost
+    /// first ([`Expr::as_ptr`]). A failure is located at the innermost of
+    /// them written in the source. Addresses rather than clones: a clone
+    /// would cost two atomic operations per evaluation.
+    path: Vec<*const ()>,
+    /// The innermost expression being evaluated when a limit was reached.
+    stopped_at: Option<Expr>,
     /// How deeply evaluations nest, as `$RecursionLimit` counts them.
     recursion: usize,
     stack: StackGuard,
@@ -82,6 +86,7 @@ impl<'s> Evaluator<'s> {
             session,
             source,
             path: Vec::new(),
+            stopped_at: None,
             recursion: 0,
             stack: StackGuard::here(),
         };
@@ -90,9 +95,7 @@ impl<'s> Evaluator<'s> {
             Err(stop) => match stop.failure(&ev.session.settings) {
                 None => Expr::symbol(system::DollarAborted),
                 Some(failure) => {
-                    // The path stays as it was where the evaluation
-                    // stopped.
-                    let at = ev.path.last().cloned().unwrap_or_else(|| e.clone());
+                    let at = ev.stopped_at.take().unwrap_or_else(|| e.clone());
                     ev.fail(failure, &at)
                 }
             },
@@ -120,7 +123,7 @@ impl<'s> Evaluator<'s> {
             .path
             .iter()
             .rev()
-            .find_map(|e| source.spans.get(e))
+            .find_map(|&address| source.spans.at(address))
             .unwrap_or(source.statement);
         Some(location(source.text, span))
     }
@@ -155,12 +158,19 @@ impl<'s> Evaluator<'s> {
         if e.is_evaluated(self.session.stamp) {
             return Ok(e.clone());
         }
-        self.path.push(e.clone());
-        // On a stop, `e` stays on the path: the statement's failure is
-        // located where the evaluation stopped.
-        let value = self.rewrite(e)?;
-        self.path.pop();
-        Ok(value)
+        self.path.push(e.as_ptr());
+        match self.rewrite(e) {
+            Ok(value) => {
+                self.path.pop();
+                Ok(value)
+            }
+            // On a stop, the path stays as it is: the statement's failure
+            // is located where the evaluation stopped.
+            Err(stop) => {
+                self.stopped_at.get_or_insert_with(|| e.clone());
+                Err(stop)
+            }
+        }
     }
 
     /// Evaluates `e` until no rule applies.
