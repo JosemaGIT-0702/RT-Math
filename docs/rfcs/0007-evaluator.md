@@ -203,6 +203,17 @@ ones. For `Orderless` heads the candidates are tried in canonical order.
 Indexing definitions by their first argument, or automaton-based matching,
 is added only if benchmarks call for it.
 
+**Malformed patterns and long matches** *(decided 2026-12-15)*. A pattern
+is checked when it is analyzed. A malformed construct (a name that is not a
+symbol, a wrong argument count, a bad `Repeated` count, one name for both
+`x_` and `x__`) gives a `Failure` with Mathematica's message
+(`Pattern::patvar`, `Blank::argt`, `Repeated::range`, `Pattern::patv`, …),
+where Mathematica prints the message and lets the pattern match nothing
+(deviation 15). A match that backtracks for long is stopped by the abort
+flag, as in Mathematica, and also by a step limit, a session setting that
+gives a `Failure` when reached (its name and default are set with the
+matcher's callbacks).
+
 **Consequence of deviation 9.** When a pattern can match an `Orderless`
 expression in several ways, the **first** match found follows RT-Math's
 canonical order and may differ from Mathematica's. The **set** of matches

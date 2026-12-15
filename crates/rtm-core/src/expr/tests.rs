@@ -265,6 +265,10 @@ fn patterns_are_flagged() {
     assert!(Expr::normal(system::Alternatives, [x.clone(), y.clone()]).contains_pattern());
     // In a head: _[x].
     assert!(Expr::normal(blank, [x.clone()]).contains_pattern());
+    // Verbatim[x] and HoldPattern[x] match x, not themselves.
+    for head in [system::Verbatim, system::HoldPattern, system::Except] {
+        assert!(Expr::normal(head, [x.clone()]).contains_pattern());
+    }
     // No pattern: atoms, f[x, y], and the bare symbol Blank.
     for e in [
         x.clone(),

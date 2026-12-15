@@ -86,7 +86,9 @@ system_symbols! {
 
     // Patterns.
     Blank, BlankSequence, BlankNullSequence, Pattern, Optional, Condition,
-    PatternTest, Alternatives, Repeated, RepeatedNull, StringExpression,
+    PatternTest, Alternatives, Repeated, RepeatedNull, Except, Verbatim,
+    PatternSequence, OrderlessPatternSequence, KeyValuePattern, Longest,
+    Shortest, Default, StringExpression,
 
     // Functions and parts.
     Function, Slot, SlotSequence, Map, MapAll, Apply, MapApply, Composition,

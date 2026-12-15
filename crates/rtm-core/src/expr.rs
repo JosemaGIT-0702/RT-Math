@@ -102,7 +102,9 @@ const HASH_MASK: u64 = (1 << 56) - 1;
 const CONTAINS_PATTERN: u64 = 1 << 56;
 
 /// Heads that make an expression a pattern construct: an expression without
-/// any of them matches only itself. Erring towards too many heads is safe.
+/// any of them matches only itself. Erring towards too many heads is safe;
+/// too few is not, so `Verbatim` and `HoldPattern` count: `Verbatim[a]` and
+/// `HoldPattern[a]` match `a`, not themselves.
 fn is_pattern_head(head: &Expr) -> bool {
     head.as_symbol().is_some_and(|id| {
         matches!(
@@ -117,6 +119,14 @@ fn is_pattern_head(head: &Expr) -> bool {
                 | system::Alternatives
                 | system::Repeated
                 | system::RepeatedNull
+                | system::Except
+                | system::Verbatim
+                | system::HoldPattern
+                | system::PatternSequence
+                | system::OrderlessPatternSequence
+                | system::KeyValuePattern
+                | system::Longest
+                | system::Shortest
         )
     })
 }
@@ -304,10 +314,12 @@ impl Expr {
         }
     }
 
-    /// Whether the expression contains a pattern construct: a `Blank`
-    /// (`_`, `__`, `___`), `Pattern`, `Optional`, `Condition`,
-    /// `PatternTest`, `Alternatives`, `Repeated` or `RepeatedNull`
-    /// anywhere, heads included. When `false`, the expression matches only
+    /// Whether the expression contains a pattern construct anywhere, heads
+    /// included: a call of `Blank` (`_`, `__`, `___`), `Pattern`,
+    /// `Optional`, `Condition`, `PatternTest`, `Alternatives`, `Repeated`,
+    /// `RepeatedNull`, `Except`, `Verbatim`, `HoldPattern`,
+    /// `PatternSequence`, `OrderlessPatternSequence`, `KeyValuePattern`,
+    /// `Longest` or `Shortest`. When `false`, the expression matches only
     /// itself, so matching against it is a plain `==`. Known at
     /// construction, O(1).
     pub fn contains_pattern(&self) -> bool {
