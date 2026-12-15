@@ -172,16 +172,30 @@ pub(super) fn rule(e: &Expr, room: &dyn Fn() -> bool) -> Option<Result<Rule, Fai
     Some(rule.map_err(|error| pattern_failure(&error)))
 }
 
-/// The result of the first of `rules` that matches `e`, if any.
-fn first(ev: &mut Evaluator<'_>, rules: &[Rule], e: &Expr) -> eval::Result<Option<Expr>> {
+/// The result of the first of `rules` that matches `e`, if any. When the
+/// head of `e` is among `flat` (see [`flat_heads`]), as `ReplaceAll` and
+/// `ReplaceRepeated` have it, a rule can match part of `e`, after the
+/// whole and before the next rule: `fl[a, b, c] /. fl[a, b] -> x` gives
+/// `fl[x, c]`.
+fn first(
+    ev: &mut Evaluator<'_>,
+    rules: &[Rule],
+    e: &Expr,
+    flat: &[SymbolId],
+) -> eval::Result<Option<Expr>> {
+    let parts = !flat.is_empty()
+        && e.head()
+            .and_then(Expr::as_symbol)
+            .is_some_and(|h| flat.contains(&h));
     for rule in rules {
         if let Some(key) = rule.pattern.literal() {
             if key == e {
                 return Ok(Some(rule.rhs.expr().clone()));
             }
-            continue;
+        } else if let Some(value) = ev.apply_rule(rule, e)? {
+            return Ok(Some(value));
         }
-        if let Some(value) = ev.apply_rule(rule, e)? {
+        if parts && let Some(value) = ev.apply_part(rule, e)? {
             return Ok(Some(value));
         }
     }
@@ -203,21 +217,45 @@ fn replace_all(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         Ok(r) => r,
         Err(failure) => return Ok(failure.into()),
     };
-    replacements.each(|rules| Ok(Ok(everywhere(ev, rules, x)?.unwrap_or_else(|| x.clone()))))
+    replacements.each(|rules| {
+        let flat = flat_heads(ev, rules);
+        Ok(Ok(
+            everywhere(ev, rules, &flat, x)?.unwrap_or_else(|| x.clone())
+        ))
+    })
+}
+
+/// The heads of `rules` whose calls they can match part of (see
+/// [`Pattern::part_head`](rtm_pattern::Pattern::part_head)) and that are
+/// `Flat`: looked up once for a pass of [`everywhere`], usually none.
+fn flat_heads(ev: &Evaluator<'_>, rules: &[Rule]) -> Vec<SymbolId> {
+    let mut heads: Vec<SymbolId> = Vec::new();
+    for head in rules.iter().filter_map(|rule| rule.pattern.part_head()) {
+        if !heads.contains(&head) && ev.is_flat(head) {
+            heads.push(head);
+        }
+    }
+    heads
 }
 
 /// `e` with [`replace_all`]'s replacements; `None` when none applied.
-fn everywhere(ev: &mut Evaluator<'_>, rules: &[Rule], e: &Expr) -> eval::Result<Option<Expr>> {
+/// `flat` is [`flat_heads`] of `rules`.
+fn everywhere(
+    ev: &mut Evaluator<'_>,
+    rules: &[Rule],
+    flat: &[SymbolId],
+    e: &Expr,
+) -> eval::Result<Option<Expr>> {
     ev.check_stack()?;
-    if let Some(value) = first(ev, rules, e)? {
+    if let Some(value) = first(ev, rules, e, flat)? {
         return Ok(Some(value));
     }
     match e.kind() {
         ExprKind::Normal { head, args } => {
-            let new_head = everywhere(ev, rules, head)?;
+            let new_head = everywhere(ev, rules, flat, head)?;
             let mut new_args: Option<Vec<Expr>> = None;
             for (i, arg) in args.iter().enumerate() {
-                if let Some(new) = everywhere(ev, rules, arg)? {
+                if let Some(new) = everywhere(ev, rules, flat, arg)? {
                     new_args.get_or_insert_with(|| args.to_vec())[i] = new;
                 }
             }
@@ -234,7 +272,7 @@ fn everywhere(ev: &mut Evaluator<'_>, rules: &[Rule], e: &Expr) -> eval::Result<
             let mut new_rules: Option<Vec<Expr>> = None;
             for (i, rule) in association.rules().iter().enumerate() {
                 let [key, value] = rule.args() else { continue };
-                if let Some(new) = everywhere(ev, rules, value)? {
+                if let Some(new) = everywhere(ev, rules, flat, value)? {
                     let head = rule.head().expect("a rule").clone();
                     new_rules.get_or_insert_with(|| association.rules().to_vec())[i] =
                         Expr::normal(head, [key.clone(), new]);
@@ -293,7 +331,7 @@ fn replace(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         let guard = ev.stack_guard();
         let mut replace = |part: &Expr| {
             ev.check_abort()?;
-            first(ev, rules, part)
+            first(ev, rules, part, &[])
         };
         let new = levels.map(x, &guard, &mut replace)?;
         Ok(Ok(new.unwrap_or_else(|| x.clone())))
@@ -336,7 +374,9 @@ fn replace_repeated(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         let mut done = 0;
         while done < max {
             ev.check_abort()?;
-            let Some(new) = everywhere(ev, rules, &current)? else {
+            // Evaluation in between can change attributes.
+            let flat = flat_heads(ev, rules);
+            let Some(new) = everywhere(ev, rules, &flat, &current)? else {
                 return Ok(Ok(current));
             };
             let new = ev.evaluate_nested(&new)?;

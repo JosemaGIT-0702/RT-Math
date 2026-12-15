@@ -447,6 +447,44 @@ b]}`, and likewise with `Orderless` and `Flat`, which give out the
 elements as above. Without defaults, or without `Optional` arguments,
 `OneIdentity` changes nothing in matching.
 
+**Parts of `Flat` calls** *(checked against `ReplaceAll` and definitions
+2026-12-16)*. In `ReplaceAll`, `ReplaceRepeated` and definitions, and
+nowhere else (not `Replace`, `ReplaceList`, `Cases` or `MatchQ`), a rule
+whose left side is a call of a `Flat` head `f`, possibly named, with a
+condition or a test, under `HoldPattern`, in `Except[c, p]`, `Longest` or
+`Shortest` but not among alternatives, can match part of a call of `f`
+when it does not match the whole: some of its arguments, matched as a
+call of `f` of their own. `fl[a, b, c] /. fl[a, b] -> x` gives `fl[x,
+c]`. Each rule tries the whole call and then its parts before the next
+rule is tried (`fl[a, b, c] /. {fl[b, c] -> y, fl[a, b, c] -> w}` gives
+`fl[a, y]`; definitions likewise, the literal ones first); the parts are
+tried the longest first, down to none, and of one length the earliest
+first: runs of consecutive arguments, or for an `Orderless` head their
+combinations in order. The first match replaces the part, once: in its
+place (`fl[a, b, a, b] /. fl[a, b] -> x` gives `fl[x, a, b]`), or for an
+`Orderless` head after the other arguments (`fo[a, b, c] /. fo[a, c] ->
+x` gives `fo[b, x]`). `ReplaceAll` leaves the rest of that call alone.
+As in Mathematica, the empty part counts: `fl[a, b] /. fl[] -> x` gives
+`fl[x, a, b]`, so a definition `fl[] := 0` for a `Flat` head never stops
+and ends at `$IterationLimit`. One difference: Mathematica finds no part
+of a held `Orderless` call whose arguments are not sorted (`Hold[fo[c, b,
+a]] /. fo[a, c] -> x`), where RT-Math does; evaluation sorts them anyway.
+A pattern for one element with another head, `x_Integer`, never takes a
+run of two elements or more (it cannot match the head's call that wraps
+it), so a failing `fp[x_Integer, y_Integer] := …` tries only the pairs of
+neighbors, as Mathematica's time shows it does too.
+
+**`Verbatim` heads** *(checked 2026-12-16)*. In Mathematica a call
+pattern whose head is written `Verbatim[f]` matches as if `f` had no
+attributes: no `Orderless`, `Flat` or `OneIdentity` matching, and no
+parts. RT-Math reads `Verbatim[f]` as the literal head `f` and gives it
+`f`'s attributes: `Verbatim[o][a, x_]` matches `o[b, a]` with `x = b` for
+an `Orderless` `o`, `Verbatim[fl][x_, y_]` matches `fl[a, b, c]` as
+`fl[x_, y_]` does, and `fl[a, b, c] /. Verbatim[fl][a, b] -> x` gives
+`fl[x, c]`, where Mathematica finds no match in each case. `Verbatim` is
+meant for the pattern constructs themselves (`Verbatim[_]`), where the two
+agree.
+
 **Consequence of deviation 9.** When a pattern can match an `Orderless`
 expression in several ways, the **first** match found follows RT-Math's
 canonical order and may differ from Mathematica's: a left side is sorted
@@ -734,6 +772,7 @@ deep inputs stop at 10⁴.
 | Making n definitions `f[x_, _hj] := j`, then `ClearAll[f]` (10² / 10³) | 0.51 ms / 43 ms | 0.63 ms / 61 ms |
 | `plus[s[…z…], z]`, n nested calls (10³ / 10⁴) | 0.51 ms / 5.0 ms | 0.37 ms / 4.8 ms |
 | `len[c[0, c[1, …nil…]], z]`, n tail calls (10³ / 10⁴) | 0.38 ms / 3.7 ms | 0.34 ms / 3.4 ms |
+| `fp[s0, …]` for `Flat` `fp`, `fp[x_Integer, y_Integer] := …` failing on the call and its parts (n = 50 / 100 / 200) | 17 / 25 / 43 µs | 28 / 64 / 110 µs |
 | `{f[0], …} /. f[x_] :> g[x]` (10³ / 10⁵) | 0.20 ms / 18.3 ms | 0.20 ms / 21.6 ms |
 | 1000 parts `/.` k literal rules (k = 10 / 100) | 138 µs / 0.69 ms | 0.52 ms / 3.2 ms |
 | Peano addition by `//.`, n + 1 passes (10² / 10³) | 1.0 ms / 98 ms | 2.4 ms / 1.68 s |

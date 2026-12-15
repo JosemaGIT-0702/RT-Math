@@ -528,6 +528,11 @@ const FLAT: &[(&str, &str, &str, &str)] = &[
     ("fo[a, b, c, d]", "fo[x_, PatternSequence[y_, z_]]", "x y z", "{{{fo[a, b]}, {c}, {d}}, {{fo[a, b]}, {d}, {c}}, {{fo[a, c]}, {b}, {d}}, {{fo[a, c]}, {d}, {b}}, {{fo[a, d]}, {b}, {c}}, {{fo[a, d]}, {c}, {b}}, {{fo[b, c]}, {a}, {d}}, {{fo[b, c]}, {d}, {a}}, {{fo[b, d]}, {a}, {c}}, {{fo[b, d]}, {c}, {a}}, {{fo[c, d]}, {a}, {b}}, {{fo[c, d]}, {b}, {a}}}"),
     ("fo[1, 2, a]", "fo[x_Integer, y_]", "x y", "{{{1}, {fo[2, a]}}, {{2}, {fo[1, a]}}}"),
     ("fo[a, b, c]", "fo[x_ /; Length[{x}] == 1, y_]", "x y", "{{{a}, {fo[b, c]}}, {{b}, {fo[a, c]}}, {{c}, {fo[a, b]}}, {{fo[a, b]}, {c}}, {{fo[a, c]}, {b}}, {{fo[b, c]}, {a}}}"),
+    // `x_Integer` takes no run of two elements or more, but is ordered as
+    // an argument that takes runs.
+    ("fo[1, 2, b]", "fo[a_, x_Integer]", "a x", "{{{fo[1, b]}, {2}}, {{fo[2, b]}, {1}}}"),
+    ("fo[1, b, w]", "fo[a_, x_Integer]", "a x", "{{{fo[b, w]}, {1}}}"),
+    ("fo[1, 2, b, w]", "fo[a_, x_Integer, z_]", "a x z", "{{{1}, {2}, {fo[b, w]}}, {{2}, {1}, {fo[b, w]}}, {{b}, {1}, {fo[2, w]}}, {{b}, {2}, {fo[1, w]}}, {{w}, {1}, {fo[2, b]}}, {{w}, {2}, {fo[1, b]}}, {{fo[1, b]}, {2}, {w}}, {{fo[1, w]}, {2}, {b}}, {{fo[2, b]}, {1}, {w}}, {{fo[2, w]}, {1}, {b}}, {{fo[b, w]}, {1}, {2}}, {{fo[b, w]}, {2}, {1}}}"),
     // Not a call of the head.
     ("a", "fl[x_]", "x", "{}"),
     // Mathematica's second pass for `Flat` without `OneIdentity`, which
@@ -831,4 +836,113 @@ fn long_repeats() {
         &pattern("f[(x : PatternSequence[0, _])..]"),
         &pairs
     ));
+}
+
+/// `expr /. pattern :> rhs` at the top only: the first match of the
+/// whole, else of a part; `none` when nothing matches.
+fn replace_part(e: &str, p: &str, rhs: &str) -> String {
+    let (e, p) = (expr(e), pattern(p));
+    let rhs = Template::new(&expr(rhs), p.names());
+    let toy = &mut Toy::default();
+    let whole = p.for_each_match(&e, toy, |b| ControlFlow::Break(rhs.instantiate(b)));
+    if let ControlFlow::Break(value) = whole.unwrap() {
+        return print(&value);
+    }
+    let part = p.for_each_part_match(&e, toy, |part, b| {
+        ControlFlow::Break(part.replaced(rhs.instantiate(b)))
+    });
+    match part.unwrap() {
+        ControlFlow::Break(value) => print(&value),
+        ControlFlow::Continue(()) => "none".to_owned(),
+    }
+}
+
+/// Expression, pattern, right side, and Mathematica 15.0's
+/// `Hold[expr] /. pattern :> rhs` (`none` for no change), with `fl` `Flat`,
+/// `fo` `Flat` and `Orderless`, `fdi` `Flat` and `OneIdentity`.
+#[rustfmt::skip]
+const PARTS: &[(&str, &str, &str, &str)] = &[
+    ("fl[a, b, c]", "fl[a, b]", "x", "fl[x, c]"),
+    ("fl[a, b, c]", "fl[b, c]", "x", "fl[a, x]"),
+    ("fl[a, b, a, b]", "fl[a, b]", "x", "fl[x, a, b]"),
+    ("fl[a, b, c]", "fl[b]", "x", "fl[a, x, c]"),
+    ("fl[a, b, c]", "fl[]", "x", "fl[x, a, b, c]"),
+    ("fl[a, 1, 2, b]", "fl[x_Integer, y_Integer]", "g[x, y]", "fl[a, g[1, 2], b]"),
+    ("fl[a, 1, 2, 3, b]", "fl[x_Integer, y_Integer]", "g[x, y]", "fl[a, g[1, 2], 3, b]"),
+    ("fl[1, 2, 3, 4]", "fl[x_Integer, y_Integer] /; x > 1", "g[x, y]", "fl[1, g[2, 3], 4]"),
+    ("fl[1, a, 2, 3]", "fl[x__Integer]", "g[x]", "fl[1, a, g[2, 3]]"),
+    ("fl[a, b]", "fl[x___] /; SameQ[{x}, {}]", "e", "fl[e, a, b]"),
+    ("fl[a, fl[a, b], b, c]", "fl[a, b]", "x", "none"),
+    ("fo[a, b, c]", "fo[a, c]", "x", "fo[b, x]"),
+    ("fo[a, 1, b, 2]", "fo[x_Integer, y_Integer]", "g[x, y]", "fo[a, b, g[1, 2]]"),
+    ("fo[a, b]", "fo[]", "x", "fo[a, b, x]"),
+    ("fdi[a, b, c]", "fdi[a, b]", "x", "fdi[x, c]"),
+    // Not `Flat`.
+    ("o[a, b, c]", "o[a, c]", "x", "none"),
+    // Wrappers.
+    ("fl[a, b, c]", "p : fl[a, b]", "g[p]", "fl[g[fl[a, b]], c]"),
+    ("fl[a, b, c]", "(p : fl[x_, y_]) /; SameQ[x, b]", "g[p]", "fl[a, g[fl[b, c]]]"),
+    ("fl[a, b, c]", "Except[q, fl[a, b]]", "x", "fl[x, c]"),
+    ("fl[a, b, c]", "Longest[fl[a, b]]", "x", "fl[x, c]"),
+    ("fl[a, b, c]", "HoldPattern[fl[a, b]]", "x", "fl[x, c]"),
+    ("fl[a, b, c]", "fl[a, b] | fl[q]", "x", "none"),
+    ("fl[a, b, c]", "x_fl /; SameQ[x, fl[a, b]]", "x", "none"),
+    ("fl[a, b, c]", "(h : fl)[a, b]", "h", "none"),
+    ("fl[a, b, c]", "_[a, b]", "x", "none"),
+];
+
+#[test]
+fn parts_of_flat_calls_match_as_in_mathematica() {
+    let wrong: Vec<String> = PARTS
+        .iter()
+        .filter_map(|&(e, p, rhs, expected)| {
+            let got = replace_part(e, p, rhs);
+            (got != expected).then(|| format!("{e} /. {p} :> {rhs}: {got}, expected {expected}"))
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The order of the tries, the whole first, as Mathematica's conditions
+/// show it for a `Flat`, `Orderless` and `OneIdentity` head.
+#[test]
+fn parts_are_tried_longest_first() {
+    let p = pattern("fo[x_, y_] /; SameQ[{x, y}, q]");
+    let e = expr("fo[a, b, c]");
+    let mut toy = Toy::default();
+    let whole = p.for_each_match(&e, &mut toy, |_| ControlFlow::Break(()));
+    assert!(whole.unwrap().is_continue());
+    let part = p.for_each_part_match(&e, &mut toy, |_, _| ControlFlow::Break(()));
+    assert!(part.unwrap().is_continue());
+    let pairs: Vec<&str> = toy
+        .log
+        .iter()
+        .map(|l| {
+            l.strip_prefix("condition ")
+                .and_then(|l| l.strip_suffix(" === q"))
+                .unwrap_or(l)
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            "{a, fo[b, c]}",
+            "{b, fo[a, c]}",
+            "{c, fo[a, b]}",
+            "{fo[a, b], c}",
+            "{fo[a, c], b}",
+            "{fo[b, c], a}",
+            "{a, b}",
+            "{b, a}",
+            "{a, c}",
+            "{c, a}",
+            "{b, c}",
+            "{c, b}",
+        ]
+    );
 }

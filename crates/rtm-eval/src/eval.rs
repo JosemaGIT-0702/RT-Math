@@ -389,10 +389,16 @@ impl<'s> Evaluator<'s> {
                 None => Ok(None),
             };
         };
-        if let Some(rules) = self.session.symbols.rules(f, Place::Down)
-            && let Some(value) = self.apply_rules(&rules, call)?
-        {
-            return Ok(Some(value));
+        if let Some(rules) = self.session.symbols.rules(f, Place::Down) {
+            // A rule can match part of the call of a `Flat` head.
+            let value = if attributes.contains(Attribute::Flat) {
+                self.apply_flat_rules(&rules, call)?
+            } else {
+                self.apply_rules(&rules, call)?
+            };
+            if value.is_some() {
+                return Ok(value);
+            }
         }
         let function = match REGISTRY.kind(f) {
             Kind::Plain | Kind::Inert => return Ok(None),

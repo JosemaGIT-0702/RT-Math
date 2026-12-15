@@ -427,3 +427,47 @@ fn one_identity_heads() {
         "False"
     );
 }
+
+/// Rules matching part of a call of a `Flat` head, in `/.`, `//.` and
+/// definitions only; Mathematica 15's results.
+#[test]
+fn parts_of_flat_calls() {
+    let k = kernel(&[]);
+    let run = |input: &str| value(&k, input);
+    run(
+        "SetAttributes[fl, Flat]; SetAttributes[fo, {Flat, Orderless}]; SetAttributes[o, Orderless]",
+    );
+    assert_eq!(run("fl[a, b, c] /. fl[a, b] -> x"), "fl[x, c]");
+    // Each rule tries the whole and its parts before the next rule.
+    assert_eq!(
+        run("fl[a, b, c] /. {fl[b, c] -> y, fl[a, b, c] -> w}"),
+        "fl[a, y]"
+    );
+    // The rest of a replaced call is left as it is.
+    assert_eq!(
+        run("fl[a, b, g[a]] /. {fl[a, b] -> x, g[a] -> z}"),
+        "fl[x, g[a]]"
+    );
+    assert_eq!(
+        run("fl[a, b, c] /. fl[x_, y_] /; MatchQ[y, b] :> g[x, y]"),
+        "fl[g[a, b], c]"
+    );
+    assert_eq!(run("fo[c, b, a] /. fo[a, c] -> x"), "fo[b, x]");
+    assert_eq!(run("o[a, b, c] /. o[a, c] -> x"), "o[a, b, c]");
+    assert_eq!(run("fl[a, b, c] //. fl[a, b] -> fl[b, a]"), "fl[b, a, c]");
+    assert_eq!(run("fl[a, b, c, a, b] //. fl[a, b] -> x"), "fl[x, c, x]");
+    // Nowhere else.
+    assert_eq!(run("Replace[fl[a, b, c], fl[a, b] -> x]"), "fl[a, b, c]");
+    assert_eq!(run("MatchQ[fl[a, b, c], fl[a, b]]"), "False");
+    assert_eq!(run("Cases[{fl[a, b, c]}, fl[a, b]]"), "{}");
+    // Definitions, literal ones too, each rule in turn.
+    run("SetAttributes[fd, Flat]; fd[b, c] := y; fd[a, b] := x");
+    assert_eq!(run("fd[a, b, c]"), "fd[a, y]");
+    run("SetAttributes[fd2, Flat]; fd2[x_Integer, y_Integer] := g[x, y]");
+    assert_eq!(run("fd2[a, 1, 2, b]"), "fd2[a, g[1, 2], b]");
+    assert_eq!(run("fd2[1, 2, 3]"), "fd2[g[1, 2], 3]");
+    run("SetAttributes[fod, {Flat, Orderless}]; fod[a, c] := x");
+    assert_eq!(run("fod[c, d, a, e]"), "fod[d, e, x]");
+    run("SetAttributes[fe, Flat]; fe[a, b] = 7");
+    assert_eq!(run("fe[c, a, b]"), "fe[c, 7]");
+}

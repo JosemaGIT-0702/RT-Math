@@ -219,6 +219,19 @@ mod definitions {
         .bench_refs(|e| evaluate(&kernel, e.clone()));
     }
 
+    /// `fp[s0, …, s(n − 1)]` for the `Flat` head `fp` with
+    /// `fp[x_Integer, y_Integer] := g[x, y]`, which matches neither the call
+    /// nor any part of it (Mathematica 15.0.1: 28 µs at 50, 64 µs at 100,
+    /// 110 µs at 200).
+    #[divan::bench(args = [50, 100, 200])]
+    fn flat_parts(b: Bencher, n: usize) {
+        let kernel = kernel("SetAttributes[fp, Flat]; fp[x_Integer, y_Integer] := g[x, y]");
+        let fp = sym("fp");
+        let symbols: Vec<SymbolId> = (0..n).map(|i| sym(&format!("s{i}"))).collect();
+        b.with_inputs(|| Expr::normal(fp, symbols.iter().map(|&s| Expr::symbol(s))))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
     /// Making `n` definitions `f[x_, _hj] := j`, each compared with those
     /// made before to find its place, then clearing them.
     #[divan::bench(args = [100, 1000])]

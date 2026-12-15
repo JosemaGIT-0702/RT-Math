@@ -20,8 +20,10 @@
 //! heads (the arguments of an `Orderless` head match in any order, those
 //! of a `Flat` head take runs of arguments, and a `OneIdentity` head with
 //! `Optional` arguments matches as its one present argument), and can stop
-//! matching;
-//! [`NoEvaluation`] serves when there is no evaluator. A [`Template`] puts
+//! matching; [`NoEvaluation`] serves when there is no evaluator.
+//! [`Pattern::for_each_part_match`] matches part of a call of a `Flat`
+//! head, as rules do in `ReplaceAll` and definitions, and [`Part`] puts a
+//! value in its place. A [`Template`] puts
 //! the values of a match into an expression, such as a rule's right side,
 //! and [`substitute`] does it once.
 //!
@@ -71,6 +73,6 @@ mod pattern;
 mod template;
 
 pub use error::{PatternError, PatternErrorKind};
-pub use matcher::{Bindings, Host, NoEvaluation};
+pub use matcher::{Bindings, Host, NoEvaluation, Part};
 pub use pattern::Pattern;
 pub use template::{Template, substitute};

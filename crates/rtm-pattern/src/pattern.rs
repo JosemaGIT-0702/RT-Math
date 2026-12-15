@@ -20,7 +20,9 @@ use crate::template::Template;
 /// compared with `==`.
 ///
 /// `HoldPattern[p]` is analyzed as `p` and `Verbatim[e]` as the literal
-/// `e`: they only matter to evaluation, which has happened by now.
+/// `e`: they only matter to evaluation, which has happened by now. Unlike
+/// Mathematica, a call pattern with the head `Verbatim[f]` therefore
+/// matches with `f`'s attributes (RFC 0007, "`Verbatim` heads").
 #[derive(Debug, Clone)]
 pub struct Pattern {
     expr: Expr,
@@ -358,6 +360,50 @@ impl Pattern {
             Node::Literal(e) => Some(e),
             _ => None,
         }
+    }
+
+    /// The head `f` when the pattern is a call `f[...]` of a symbol,
+    /// possibly named, with a condition or a test, or in `Except[c, p]`,
+    /// `Longest` or `Shortest` (not among alternatives): if `f` is `Flat`,
+    /// the pattern can match part of a call of `f` (see
+    /// [`for_each_part_match`](Self::for_each_part_match)).
+    pub fn part_head(&self) -> Option<SymbolId> {
+        // Not stored: a larger `Pattern` makes a lookup among 100 000
+        // literal definitions a third slower.
+        part_call(&self.root).and_then(call_head)
+    }
+}
+
+/// The call pattern `node` is, through the wrappers
+/// [`Pattern::part_head`] looks through: a [`Node::Call`] with a literal
+/// symbol head, or a literal call of a symbol.
+pub(crate) fn part_call(node: &Node) -> Option<&Node> {
+    match node {
+        Node::Call { .. } | Node::Literal(_) => call_head(node).map(|_| node),
+        Node::Named { pattern, .. }
+        | Node::Condition { pattern, .. }
+        | Node::PatternTest { pattern, .. }
+        | Node::Longest(pattern)
+        | Node::Shortest(pattern)
+        | Node::Except {
+            pattern: Some(pattern),
+            ..
+        } => part_call(pattern),
+        _ => None,
+    }
+}
+
+/// The symbol head of the call pattern or literal call `node`.
+fn call_head(node: &Node) -> Option<SymbolId> {
+    match node {
+        Node::Call { head, .. } => match &**head {
+            Node::Literal(h) => h.as_symbol(),
+            _ => None,
+        },
+        Node::Literal(e) if matches!(e.kind(), ExprKind::Normal { .. }) => {
+            e.head().and_then(Expr::as_symbol)
+        }
+        _ => None,
     }
 }
 

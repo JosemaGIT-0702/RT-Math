@@ -322,6 +322,16 @@ impl Rules {
         self.index.get(e).map(|&i| &*self.literal[i])
     }
 
+    /// Where the literal rule for `e` is among [`literals`](Self::literals).
+    pub(crate) fn literal_position(&self, e: &Expr) -> Option<usize> {
+        self.index.get(e).copied()
+    }
+
+    /// The rules with a literal left side, in the order entered.
+    pub(crate) fn literals(&self) -> impl Iterator<Item = &Rule> {
+        self.literal.iter().map(|r| &**r)
+    }
+
     /// The rules with patterns, in the order they are tried.
     pub(crate) fn patterns(&self) -> impl Iterator<Item = &Rule> {
         self.patterns.iter().map(|r| &**r)

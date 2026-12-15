@@ -12,7 +12,7 @@
 use std::ops::ControlFlow::{self, Break, Continue};
 
 use rtm_core::{Attributes, Expr, SymbolId, system};
-use rtm_pattern::{Bindings, Host, Pattern, Template};
+use rtm_pattern::{Bindings, Host, Part, Pattern, Template};
 
 use super::{Evaluator, Result, Stop};
 use crate::definitions::{Place, Rule, Rules};
@@ -112,6 +112,21 @@ impl Evaluator<'_> {
         Ok(self.for_each_match(pattern, e, |_| Break(()))?.is_break())
     }
 
+    /// Calls `f` with each match of `pattern` against a part of the `Flat`
+    /// call `e`, as [`Pattern::for_each_part_match`] does, the steps
+    /// counted afresh for all the parts together.
+    pub(crate) fn for_each_part_match<B>(
+        &mut self,
+        pattern: &Pattern,
+        e: &Expr,
+        f: impl FnMut(Part<'_>, &Bindings<'_>) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>> {
+        let outer = std::mem::replace(&mut self.match_steps, 0);
+        let result = pattern.for_each_part_match(e, self, f);
+        self.match_steps = outer;
+        result
+    }
+
     /// The result of the first rule of `rules` that applies to `e`: the
     /// literal one for `e`, else the first pattern rule that matches, its
     /// right side given the values of the first match.
@@ -125,6 +140,63 @@ impl Evaluator<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the symbol `head` has the `Flat` attribute.
+    pub(crate) fn is_flat(&self, head: SymbolId) -> bool {
+        self.session
+            .symbols
+            .attributes(head)
+            .contains(rtm_core::Attribute::Flat)
+    }
+
+    /// [`apply_rules`](Self::apply_rules) for a call `e` of a `Flat` head:
+    /// as in Mathematica, each rule in turn matches the whole of `e` or
+    /// else a part of it (see [`apply_part`](Self::apply_part)) before
+    /// the next rule is tried, the literal rules first.
+    pub(crate) fn apply_flat_rules(&mut self, rules: &Rules, e: &Expr) -> Result<Option<Expr>> {
+        let whole = rules.literal_position(e);
+        for (i, rule) in rules.literals().enumerate() {
+            if whole == Some(i) {
+                return Ok(Some(rule.rhs.expr().clone()));
+            }
+            if let Some(value) = self.apply_part(rule, e)? {
+                return Ok(Some(value));
+            }
+        }
+        for rule in rules.patterns() {
+            if let Some(value) = self.apply_rule(rule, e)? {
+                return Ok(Some(value));
+            }
+            if let Some(value) = self.apply_part(rule, e)? {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `e` with the part that `rule` first matches replaced by its right
+    /// side, if it matches a part of the `Flat` call `e`: `fl[a, b] -> x`
+    /// turns `fl[a, b, c]` into `fl[x, c]`.
+    pub(crate) fn apply_part(&mut self, rule: &Rule, e: &Expr) -> Result<Option<Expr>> {
+        let Some(head) = rule.pattern.part_head() else {
+            return Ok(None);
+        };
+        if !e.head().is_some_and(|h| h.is_symbol(head)) {
+            return Ok(None);
+        }
+        let room = self.room();
+        let found = self.for_each_part_match(&rule.pattern, e, |part, b| {
+            Break(
+                rule.rhs
+                    .instantiate_guarded(b, &room)
+                    .map(|v| part.replaced(v)),
+            )
+        })?;
+        match found {
+            Break(value) => value.map(Some).ok_or(Stop::StackLimit),
+            Continue(()) => Ok(None),
+        }
     }
 
     /// The right side of `rule` given the values of its first match

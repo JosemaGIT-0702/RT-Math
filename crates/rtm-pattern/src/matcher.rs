@@ -36,7 +36,7 @@ use core::ops::ControlFlow::{self, Break, Continue};
 
 use rtm_core::{Attribute, Attributes, Expr, ExprKind, SymbolId, system};
 
-use crate::pattern::{Blank, Default, Item, Len, Node, Order, Pattern, is_optional};
+use crate::pattern::{Blank, Default, Item, Len, Node, Order, Pattern, is_optional, part_call};
 use crate::template::Template;
 
 /// The value of a pattern name in a match: the elements it matched.
@@ -154,6 +154,13 @@ pub struct Bindings<'m> {
 }
 
 impl<'m> Bindings<'m> {
+    /// No names.
+    const NONE: Bindings<'static> = Bindings {
+        names: &[],
+        values: &[],
+        visible: None,
+    };
+
     /// The value of `name`: the elements it matched, one for `x_`, any
     /// number for `x__` or `x___`.
     ///
@@ -367,6 +374,226 @@ impl Pattern {
     }
 }
 
+impl Pattern {
+    /// Calls `f` with each match of the pattern against a part of `expr`,
+    /// as [`for_each_match`](Self::for_each_match) does with the whole:
+    /// when the pattern is a call of a `Flat` head `f` (see
+    /// [`part_head`](Self::part_head)) and `expr` a call `f[...]`, a part
+    /// is some of its arguments, fewer than all, matched as a call of `f`
+    /// of its own. As in Mathematica (checked against `ReplaceAll`), the
+    /// parts are tried the longest first, down to none, and of one length
+    /// the earliest first: runs of consecutive arguments, or for an
+    /// `Orderless` head their combinations in order (`{a, b}`, `{a, c}`,
+    /// `{b, c}`). So `fl[a, b]` matches the part `a, b` of `fl[a, b, c]`,
+    /// and [`Part::replaced`] puts a value in its place. Mathematica does
+    /// this in `ReplaceAll`, `ReplaceRepeated` and definitions, after the
+    /// whole failed, and nowhere else.
+    ///
+    /// Matching stops at the host's step limit as one search: a pattern
+    /// that fails tries every combination of the arguments of an
+    /// `Orderless` head.
+    ///
+    /// # Errors
+    ///
+    /// The host's error, if it stopped matching.
+    pub fn for_each_part_match<H: Host, B>(
+        &self,
+        expr: &Expr,
+        host: &mut H,
+        mut f: impl FnMut(Part<'_>, &Bindings<'_>) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, H::Error> {
+        let Some(id) = self.part_head() else {
+            return Ok(Continue(()));
+        };
+        let (Some(head), args) = (expr.head(), expr.args()) else {
+            return Ok(Continue(()));
+        };
+        if !head.is_symbol(id) || args.is_empty() {
+            return Ok(Continue(()));
+        }
+        let attributes = host.attributes(id);
+        if !attributes.contains(Attribute::Flat) {
+            return Ok(Continue(()));
+        }
+        let orderless = attributes.contains(Attribute::Orderless);
+        let n = args.len();
+        let call = part_call(&self.root).expect("a call pattern");
+        // Which lengths the part can have.
+        let (shortest, longest) = match call {
+            Node::Literal(lit) => (lit.args().len(), lit.args().len()),
+            Node::Call {
+                args: items,
+                optional,
+                ..
+            } => {
+                let runs = Runs::new(items, head);
+                let all = (0..items.len()).fold(Len::NONE, |all, i| all.then(runs.len(i)));
+                if *optional && attributes.contains(Attribute::OneIdentity) {
+                    // The whole part can match one argument.
+                    (0, usize::MAX)
+                } else {
+                    (all.min, all.max)
+                }
+            }
+            _ => unreachable!("a call pattern"),
+        };
+        let longest = longest.min(n - 1);
+        if shortest > longest {
+            return Ok(Continue(()));
+        }
+        if let Node::Literal(lit) = &self.root {
+            return Ok(literal_part(expr, lit.args(), orderless, |part| {
+                f(part, &Bindings::NONE)
+            }));
+        }
+        let names = self.names();
+        let mut values = Vec::with_capacity(names.len());
+        values.resize_with(names.len(), || None);
+        let mut m = Matcher {
+            values,
+            names,
+            host,
+            relaxed: 0,
+        };
+        let mut taken: Vec<usize> = Vec::with_capacity(longest);
+        for len in (shortest..=longest).rev() {
+            let flow = if orderless {
+                // The combinations of `len` arguments, in order.
+                taken.clear();
+                taken.extend(0..len);
+                loop {
+                    let sub = Expr::normal(head.clone(), taken.iter().map(|&i| args[i].clone()));
+                    let part = Part {
+                        expr,
+                        start: 0,
+                        taken: &taken,
+                        orderless,
+                    };
+                    if let Break(b) = m.part(&self.root, &sub, part, &mut f) {
+                        break Break(b);
+                    }
+                    let Some(at) = (0..len).rev().find(|&at| taken[at] < n - len + at) else {
+                        break Continue(());
+                    };
+                    taken[at] += 1;
+                    for after in at + 1..len {
+                        taken[after] = taken[after - 1] + 1;
+                    }
+                }
+            } else {
+                // The runs of `len` arguments; the empty one only once.
+                let starts = if len == 0 { 0 } else { n - len };
+                (0..=starts).try_for_each(|start| {
+                    taken.clear();
+                    taken.extend(start..start + len);
+                    let sub = Expr::normal(head.clone(), args[start..start + len].iter().cloned());
+                    let part = Part {
+                        expr,
+                        start,
+                        taken: &taken,
+                        orderless,
+                    };
+                    m.part(&self.root, &sub, part, &mut f)
+                })
+            };
+            match flow {
+                Break(Ok(b)) => return Ok(Break(b)),
+                Break(Err(e)) => return Err(e),
+                Continue(()) => {}
+            }
+        }
+        Ok(Continue(()))
+    }
+}
+
+/// [`Pattern::for_each_part_match`] for the literal call pattern with
+/// arguments `literal`: the runs of `expr`'s arguments equal to them, or
+/// for an `Orderless` head the first combination equal to them in some
+/// order (the others give the same result).
+fn literal_part<B>(
+    expr: &Expr,
+    literal: &[Expr],
+    orderless: bool,
+    mut f: impl FnMut(Part<'_>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    let args = expr.args();
+    let k = literal.len();
+    if orderless {
+        let mut used = vec![false; args.len()];
+        for l in literal {
+            match (0..args.len()).find(|&i| !used[i] && args[i] == *l) {
+                Some(i) => used[i] = true,
+                None => return Continue(()),
+            }
+        }
+        let taken: Vec<usize> = (0..args.len()).filter(|&i| used[i]).collect();
+        return f(Part {
+            expr,
+            start: 0,
+            taken: &taken,
+            orderless,
+        });
+    }
+    let starts = if k == 0 { 0 } else { args.len() - k };
+    for start in 0..=starts {
+        if args[start..start + k] == *literal {
+            let taken: Vec<usize> = (start..start + k).collect();
+            f(Part {
+                expr,
+                start,
+                taken: &taken,
+                orderless,
+            })?;
+        }
+    }
+    Continue(())
+}
+
+/// Some arguments of a `Flat` call matched by a pattern: see
+/// [`Pattern::for_each_part_match`].
+#[derive(Debug, Clone, Copy)]
+pub struct Part<'a> {
+    expr: &'a Expr,
+    /// Where the run starts, for a head that is not `Orderless`.
+    start: usize,
+    /// The positions of the arguments, ascending.
+    taken: &'a [usize],
+    orderless: bool,
+}
+
+impl Part<'_> {
+    /// The positions (from 0) of the arguments in the part, ascending.
+    pub fn taken(&self) -> &[usize] {
+        self.taken
+    }
+
+    /// The call with the part replaced by `value`, as Mathematica does:
+    /// in its place, or for an `Orderless` head after the other arguments
+    /// (`fo[a, b, c] /. fo[a, c] -> x` gives `fo[b, x]`). An empty part
+    /// is at the start.
+    pub fn replaced(&self, value: Expr) -> Expr {
+        let args = self.expr.args();
+        let head = self.expr.head().expect("a call").clone();
+        if self.orderless {
+            let mut taken = self.taken.iter().peekable();
+            let rest = args.iter().enumerate().filter_map(|(i, arg)| {
+                if taken.peek() == Some(&&i) {
+                    taken.next();
+                    None
+                } else {
+                    Some(arg.clone())
+                }
+            });
+            let rest: Vec<Expr> = rest.collect();
+            return Expr::normal(head, rest.into_iter().chain([value]));
+        }
+        let end = self.start + self.taken.len();
+        let before = args[..self.start].iter().cloned();
+        let after = args[end..].iter().cloned();
+        Expr::normal(head, before.chain([value]).chain(after))
+    }
+}
+
 /// The matcher's control flow: [`Break`] with `Ok` when the caller's
 /// function broke, with `Err` when the host stopped matching.
 type Flow<B, E> = ControlFlow<Result<B, E>>;
@@ -399,6 +626,25 @@ impl<'p, H: Host> Matcher<'p, H> {
             values: &self.values,
             visible: None,
         }
+    }
+
+    /// Matches the pattern `root` against `sub`, the arguments of `part`
+    /// as a call of their own, calling `f` with each match.
+    fn part<B>(
+        &mut self,
+        root: &Node,
+        sub: &Expr,
+        part: Part<'_>,
+        f: &mut impl FnMut(Part<'_>, &Bindings<'_>) -> ControlFlow<B>,
+    ) -> Flow<B, H::Error> {
+        self.span(
+            root,
+            Span::one(sub),
+            &mut |m| match f(part, &m.bindings()) {
+                Break(b) => Break(Ok(b)),
+                Continue(()) => Continue(()),
+            },
+        )
     }
 
     /// Goes on with the rest of the pattern, `next`, after a part matched.
@@ -998,7 +1244,7 @@ impl<'p, H: Host> Matcher<'p, H> {
         if whole.is_none() && (n < all.min || n > all.max) {
             return Continue(());
         }
-        let fixed = |i: usize| runs.len(i) == Len::ONE;
+        let fixed = |i: usize| runs.fixed(i);
         let early = |i: usize| first(&items[i].node) && !runs.runs[i];
         let mut plan: Vec<usize> = (0..items.len()).filter(|&i| early(i)).collect();
         plan.extend((0..items.len()).filter(|&i| !early(i)));
@@ -1039,7 +1285,7 @@ impl<'p, H: Host> Matcher<'p, H> {
         lens: &mut Vec<usize>,
         next: Next<'_, 'p, H, B>,
     ) -> Flow<B, H::Error> {
-        let Some(i) = (i..u.runs.items.len()).find(|&i| u.runs.len(i) != Len::ONE) else {
+        let Some(i) = (i..u.runs.items.len()).find(|&i| !u.runs.fixed(i)) else {
             if left != 0 {
                 return Continue(());
             }
@@ -1264,12 +1510,12 @@ impl<'p, H: Host> Matcher<'p, H> {
         next: Next<'_, 'p, H, B>,
     ) -> Flow<B, H::Error> {
         let items = u.runs.items;
-        let Some(i) = (i..items.len()).find(|&i| u.runs.len(i) != Len::ONE) else {
+        let Some(i) = (i..items.len()).find(|&i| !u.runs.fixed(i)) else {
             let all = fixed.count + present;
             if all == 1 && fixed.count == 1 {
                 // The one item of a single element, with the whole.
                 let at = (0..items.len())
-                    .find(|&i| u.runs.len(i) == Len::ONE)
+                    .find(|&i| u.runs.fixed(i))
                     .expect("a fixed item");
                 return self.whole_at(w, items, 0, at, next);
             }
@@ -1521,7 +1767,13 @@ struct Runs<'r> {
     items: &'r [Item],
     /// The `Flat` head runs are wrapped in; `None` when not `Flat`.
     head: Option<&'r Expr>,
+    /// Which items take runs, as Mathematica has it: they are not fixed
+    /// to one element when the order of matches is worked out.
     runs: Vec<bool>,
+    /// Which of those can match a run of two elements or more: not
+    /// `x_Integer`, which cannot match a call of the head. Only the
+    /// lengths tried depend on it, so that it leaves out failures alone.
+    wide: Vec<bool>,
 }
 
 impl<'r> Runs<'r> {
@@ -1530,7 +1782,14 @@ impl<'r> Runs<'r> {
         Runs {
             items,
             head: Some(head),
-            runs: items.iter().map(|item| takes_runs(&item.node)).collect(),
+            runs: items
+                .iter()
+                .map(|item| takes_runs(&item.node, None))
+                .collect(),
+            wide: items
+                .iter()
+                .map(|item| takes_runs(&item.node, Some(head)))
+                .collect(),
         }
     }
 
@@ -1540,13 +1799,20 @@ impl<'r> Runs<'r> {
             items,
             head: None,
             runs: vec![false; items.len()],
+            wide: vec![false; items.len()],
         }
+    }
+
+    /// Whether item `i` takes exactly one element, for the order of
+    /// matches.
+    fn fixed(&self, i: usize) -> bool {
+        !self.runs[i] && self.items[i].len == Len::ONE
     }
 
     /// How many elements item `i` can take.
     fn len(&self, i: usize) -> Len {
         let len = self.items[i].len;
-        if self.runs[i] {
+        if self.wide[i] {
             Len {
                 min: len.min,
                 max: usize::MAX,
@@ -1570,11 +1836,21 @@ impl<'r> Runs<'r> {
 /// has it. Literals and calls take one element (`fl[fl[x_, y_], z_]`
 /// does not match `fl[a, b, c]`, even held), and so do `Except[c]`, the
 /// items of a `PatternSequence` and the repetitions of a repeat.
-fn takes_runs(node: &Node) -> bool {
+///
+/// Given the `Flat` head `head`, a blank with another head, `x_Integer`,
+/// is left out: a run of two elements or more is wrapped in `head`, which
+/// it cannot match. Parts with a fixed number of arguments are then tried
+/// only at that length, as Mathematica does (`fl[x_Integer, y_Integer]`
+/// on 200 symbols takes it 0.1 ms).
+fn takes_runs(node: &Node, head: Option<&Expr>) -> bool {
     match node {
         Node::Blank {
-            kind: Blank::One, ..
-        } => true,
+            kind: Blank::One,
+            head: h,
+        } => match (h, head) {
+            (Some(h), Some(head)) => h == head,
+            _ => true,
+        },
         Node::Named { pattern, .. }
         | Node::Condition { pattern, .. }
         | Node::PatternTest { pattern, .. }
@@ -1584,8 +1860,10 @@ fn takes_runs(node: &Node) -> bool {
         | Node::Except {
             pattern: Some(pattern),
             ..
-        } => takes_runs(pattern),
-        Node::Alternatives { alts, .. } => node.len() == Len::ONE && alts.iter().any(takes_runs),
+        } => takes_runs(pattern, head),
+        Node::Alternatives { alts, .. } => {
+            node.len() == Len::ONE && alts.iter().any(|alt| takes_runs(alt, head))
+        }
         _ => false,
     }
 }
