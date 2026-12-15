@@ -14,6 +14,8 @@
 //!   for its held arguments (`CompoundExpression`); evaluating the parts
 //!   of an expression as written costs nothing, so a deep expression
 //!   without definitions evaluates at any depth.
+//! - `$MatchStepLimit`: how many steps one match of a pattern against an
+//!   expression may take (RFC 0007, "Pattern matching").
 //! - The stack: an evaluation that would need more of the kernel thread's
 //!   stack than it has stops instead of crashing the process.
 //! - An abort, asked for through an `AbortHandle`.
@@ -23,7 +25,7 @@
 
 use std::hint::black_box;
 
-use rtm_core::{SymbolId, system};
+use rtm_core::{Expr, SymbolId, system};
 
 use crate::builtins::{MessageText, error};
 use crate::failure::{Failure, count};
@@ -40,6 +42,10 @@ pub(crate) const MESSAGES: &[(SymbolId, &[MessageText])] = &[
     (
         system::DollarIterationLimit,
         &[error("itlim", "Iteration limit of `1` exceeded.")],
+    ),
+    (
+        system::DollarMatchStepLimit,
+        &[error("mslim", "Match step limit of `1` exceeded.")],
     ),
     (
         system::General,
@@ -59,6 +65,8 @@ pub(crate) enum Stop {
     RecursionLimit,
     /// `$IterationLimit` was reached.
     IterationLimit,
+    /// A match took more steps than `$MatchStepLimit`.
+    MatchStepLimit,
     /// The stack of the kernel thread would not have been enough.
     StackLimit,
 }
@@ -79,6 +87,13 @@ impl Stop {
                 system::DollarIterationLimit,
                 "itlim",
                 [count(settings.iteration_limit)],
+            ),
+            Stop::MatchStepLimit => Failure::new(
+                system::DollarMatchStepLimit,
+                "mslim",
+                [Expr::number(rtm_num::Integer::from(
+                    settings.match_step_limit,
+                ))],
             ),
             Stop::StackLimit => Failure::new(system::General, "stack", []),
         })

@@ -188,27 +188,43 @@ tried in a **documented specificity order**:
 
 1. Definitions whose left side contains no pattern (`f[1] = 5`) live in a
    hash table and are tried first, by exact lookup.
-2. Pattern definitions follow, **more specific first**, by this relation
-   (`p` before `q`):
-   - a literal expression is more specific than a pattern that matches it;
-   - `_h` is more specific than `_`; pattern names do not matter (`x_` is
-     `_`);
-   - `_` is more specific than `__`, which is more specific than `___`;
-   - `p /; c` and `p ? t` are more specific than `p`;
-   - two calls with the same head and argument count compare argument by
-     argument: `p` is more specific if each argument is at least as
-     specific and one is more specific (`f[0, y_]` before `f[x_, y_]`);
-   - anything else (`Alternatives`, `Repeated`, `Optional`, different
-     lengths, …) is not comparable.
+2. Pattern definitions follow, **more specific first**: `p` is more
+   specific than `q` when everything `p` matches is matched by `q`, and not
+   the other way round. That `p` is within `q` is shown by these rules
+   only; when they cannot show it either way, the two are not comparable:
+   - a literal part is within `q` when `q` matches it, conditions and
+     tests in `q` counting as failing;
+   - `p /; c` and `p ? t` are within `q` when `p` is (so `f[x_] /; c` and
+     `f[x_?t]` come before `f[x_]`);
+   - `p1 | p2` is within `q` when each alternative is (`f[a | b]` before
+     `f[x_]`), and `p` is within `q1 | q2` when it is within one of them;
+   - every single element is within `_`, and one that always has head `h`
+     (`_h`, a call `h[…]`, a literal with that head) within `_h`
+     (`f[g[x_]]` before `f[x_g]` before `f[x_]`);
+   - two calls compare their heads and their argument sequences, which are
+     aligned: an element of `q` takes one element of `p` within it, and
+     `__`, `___`, `x_:d` and `p..` take a run of `p`'s elements of a
+     length they allow, each within their element (`f[0, y_]` before
+     `f[x_, y_]`, `f[x_, y_]` before `f[x_, y_:0]` and before `f[x__]`,
+     `x_` before `x__` before `x___`);
+   - pattern names do not matter (`x_` is `_`), except that a name `q`
+     repeats asks `p` to be the same pattern, repeating its names at least
+     where `q` does (`f[x_, x_]` before `f[x_, y_]`);
+   - otherwise `p` is within `q` only when they are the same pattern.
 3. A new definition goes before the first existing one that is less specific
    than it, else at the end; definitions that are not comparable keep the
    order in which they were entered. A definition whose left side is the
-   same as an existing one replaces it (whether `f[x_]` and `f[y_]` count as
-   the same left side follows Mathematica, checked in the definitions step).
+   same as an existing one replaces it in place. As in Mathematica, left
+   sides are the same when one becomes the other by renaming its pattern
+   names, conditions included (`f[x_] /; x > 0` and `f[y_] /; y > 0`), a
+   name used only once counting as none (`x_g` and `_g`), and
+   `HoldPattern` counting as nothing.
 
-This gives Mathematica's order in the common cases (`f[x_Integer]` before
-`f[x_]` whatever the input order), with a written rule instead of an
-undocumented heuristic. The rule is part of the user documentation.
+This gives Mathematica's order: the rule, its extension to calls,
+alignment, alternatives and repeated names, and sameness were checked
+against Mathematica's `DownValues` on 21 sets of definitions *(decided
+2026-12-15)*, with a written rule instead of an undocumented heuristic.
+The rule is part of the user documentation.
 
 ### Pattern matching (`rtm-pattern`)
 
@@ -272,7 +288,10 @@ where Mathematica prints the message and lets the pattern match nothing
 (deviation 15). A match that backtracks for long is stopped by the abort
 flag, as in Mathematica, and also by a step limit, a session setting that
 gives a `Failure` when reached: **`$MatchStepLimit`**, 10⁸ steps by default,
-counted afresh for each match of one pattern against one expression. A step
+counted afresh for each match of one pattern against one expression (a
+match inside a condition counts on its own). Like the other limits, it
+ends the statement, with RT-Math's message `$MatchStepLimit::mslim`; the
+name is RT-Math's own, reserved in ``System` ``. A step
 is one attempt to match a part of the pattern against some elements; it
 costs 12–24 ns in a release build, so the default allows 1–2.5 s of
 backtracking *(decided 2026-12-15)*.

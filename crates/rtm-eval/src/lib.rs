@@ -59,6 +59,11 @@
 
 mod attributes;
 mod builtins;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "definitions are made from step 6b")
+)]
+mod definitions;
 mod eval;
 mod failure;
 mod kernel;

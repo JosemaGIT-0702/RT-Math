@@ -614,6 +614,7 @@ dependencies = [
  "rtm-core",
  "rtm-lang",
  "rtm-num",
+ "rtm-pattern",
 ]
 
 [[package]]

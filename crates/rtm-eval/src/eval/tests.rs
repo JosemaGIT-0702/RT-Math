@@ -26,6 +26,10 @@ pub(crate) fn builtin(id: SymbolId) -> Option<Function> {
         "testBusy" => test_busy,
         "testHead" => test_head,
         "testNone" => |_, _| Ok(Outcome::Unevaluated),
+        "testInt" => super::host::tests::test_int,
+        "testMatchQ" => super::host::tests::test_match_q,
+        "testRules" => super::host::tests::test_rules,
+        "testSteps" => super::host::tests::test_steps,
         _ => return None,
     })
 }

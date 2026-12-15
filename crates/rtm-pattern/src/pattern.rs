@@ -321,6 +321,16 @@ impl Pattern {
     pub fn is_literal(&self) -> bool {
         matches!(self.root, Node::Literal(_))
     }
+
+    /// The one expression the pattern matches, when it is literal
+    /// ([`is_literal`](Self::is_literal)): `f[1]` for `HoldPattern[f[1]]`.
+    /// The evaluator keeps such definitions in a hash table by it.
+    pub fn literal(&self) -> Option<&Expr> {
+        match &self.root {
+            Node::Literal(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 /// Whether a name is bound by a plain blank, which tells whether it stands

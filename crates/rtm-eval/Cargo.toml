@@ -11,6 +11,7 @@ publish.workspace = true
 rtm-core = { path = "../rtm-core" }
 rtm-num = { path = "../rtm-num" }
 rtm-lang = { path = "../rtm-lang" }
+rtm-pattern = { path = "../rtm-pattern" }
 
 [dev-dependencies]
 divan.workspace = true

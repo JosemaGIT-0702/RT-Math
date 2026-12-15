@@ -33,6 +33,7 @@
 //! completed with where it happened and issued as a message, and its
 //! `Failure` becomes the value.
 
+mod host;
 mod limits;
 
 use rtm_core::{Attribute, Attributes, Expr, ExprKind, system};
@@ -74,6 +75,8 @@ pub(crate) struct Evaluator<'s> {
     stopped_at: Option<Expr>,
     /// How deeply evaluations nest, as `$RecursionLimit` counts them.
     recursion: usize,
+    /// The steps of the match in progress, for `$MatchStepLimit`.
+    match_steps: u64,
     stack: StackGuard,
 }
 
@@ -88,6 +91,7 @@ impl<'s> Evaluator<'s> {
             path: Vec::new(),
             stopped_at: None,
             recursion: 0,
+            match_steps: 0,
             stack: StackGuard::here(),
         };
         match ev.evaluate(e) {
