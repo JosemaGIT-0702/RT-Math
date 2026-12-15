@@ -305,6 +305,18 @@ The following deviation comes from the evaluator design of
     *(decided 2026-12-15)*.
     *Reason: literal parts of a pattern are compared with `==`, which keeps
     them fast.*
+17. **`Flat` heads match in one pass.** An argument of a `Flat` head's
+    pattern that stands for one element, such as `x_`, can take a run of
+    arguments, wrapped in the head when there are two or more. RT-Math
+    gives a run of one element bare, as Mathematica does when the head also
+    has `OneIdentity` (as `Plus` and `Times` do). Without `OneIdentity`,
+    Mathematica first tries every run wrapped, a single element too, and
+    then all of them again bare: `fl[x_, y_] := g[x, y]` turns `fl[a, b]`
+    into `g[fl[a], fl[b]]` there and into `g[a, b]` in RT-Math, and
+    `ReplaceList[fl[a, b], fl[x_] :> x]` gives `{fl[a, b], fl[a, b]}` there
+    and `{fl[a, b]}` here *(decided 2026-12-16)*.
+    *Reason: `fl[a]` for one element surprises, and the second pass only
+    repeats matches.*
 
 ### Parser implementation
 
@@ -628,3 +640,6 @@ single nodes, which nodes get one, and parentheses left out of them.
 
 Amended on 2026-12-15 (pattern matching): deviation 16, unevaluated
 `Rational` and `Complex` calls against numbers.
+
+Amended on 2026-12-16 (pattern matching): deviation 17, `Flat` heads
+match in one pass.

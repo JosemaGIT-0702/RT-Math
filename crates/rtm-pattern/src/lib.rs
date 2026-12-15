@@ -17,8 +17,8 @@
 //! [`Pattern::for_each_match`] then gives every match, in Mathematica's
 //! order, with the [`Bindings`] of its names. A [`Host`] evaluates
 //! conditions, pattern tests and `Default` values, gives the attributes of
-//! heads (the arguments of an `Orderless` head match in any order), and
-//! can stop matching;
+//! heads (the arguments of an `Orderless` head match in any order, those
+//! of a `Flat` head take runs of arguments), and can stop matching;
 //! [`NoEvaluation`] serves when there is no evaluator. A [`Template`] puts
 //! the values of a match into an expression, such as a rule's right side,
 //! and [`substitute`] does it once.
@@ -59,7 +59,7 @@
 //!
 //! # Not yet
 //!
-//! - `Flat` and `OneIdentity` heads: Phase 2 step 7.
+//! - `OneIdentity` with defaults: Phase 2 step 7.
 //! - `OrderlessPatternSequence`, `KeyValuePattern`, and priorities in
 //!   `Longest[p, n]` and `Shortest[p, n]`: later; analysis reports them as
 //!   unavailable.

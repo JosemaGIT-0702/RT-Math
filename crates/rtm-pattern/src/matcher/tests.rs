@@ -67,8 +67,8 @@ fn matches(p: &Pattern, e: &Expr) -> bool {
 /// `Positive`, `Length`, comparisons of integers and `SameQ` for the
 /// conditions and tests of [`CASES`]. It logs what it is asked, has the
 /// `Default` values `Default[g1] = 0`, `Default[g2, 2] = two` and
-/// `Default[g3, 2, 3] = twothree`, makes `o` `Orderless`, and stops after
-/// `limit` steps.
+/// `Default[g3, 2, 3] = twothree`, makes `o` `Orderless`, `fl` `Flat`
+/// and `fo` both, and stops after `limit` steps.
 #[derive(Default)]
 struct Toy {
     log: Vec<String>,
@@ -122,6 +122,8 @@ impl Host for Toy {
     fn attributes(&mut self, head: SymbolId) -> Attributes {
         match head.name().short() {
             "o" => Attributes::of(&[Attribute::Orderless]),
+            "fl" => Attributes::of(&[Attribute::Flat]),
+            "fo" => Attributes::of(&[Attribute::Flat, Attribute::Orderless]),
             _ => Attributes::EMPTY,
         }
     }
@@ -478,6 +480,60 @@ const ORDERLESS: &[(&str, &str, &str, &str)] = &[
     // A head that is not a literal symbol does not take its attributes.
     ("o[a, b]", "h_[x_, y_]", "h x y", "{{{o}, {a}, {b}}}"),
 ];
+
+/// As [`CASES`], for `Flat` heads: `fl` is `Flat` and `fo` is `Flat` and
+/// `Orderless`. With or without `OneIdentity`, they match as Mathematica
+/// matches heads that also have `OneIdentity` (RFC 0002, deviation 17), so
+/// the expected values are Mathematica's for such heads (`fi`, `foi`),
+/// renamed.
+#[rustfmt::skip]
+const FLAT: &[(&str, &str, &str, &str)] = &[
+    ("fl[a, b, c]", "fl[x_, y_]", "x y", "{{{a}, {fl[b, c]}}, {{fl[a, b]}, {c}}}"),
+    ("fl[a, b]", "fl[x_]", "x", "{{{fl[a, b]}}}"),
+    ("fl[a]", "fl[x_]", "x", "{{{a}}}"),
+    ("fl[a, b, c]", "HoldPattern[fl[fl[x_, y_], z_]]", "x y z", "{}"),
+    ("fl[a, b, c]", "fl[Except[a], y_]", "y", "{}"),
+    ("fl[a, b, c]", "fl[Except[c, w_], y_]", "w y", "{{{a}, {fl[b, c]}}, {{fl[a, b]}, {c}}}"),
+    ("fl[a, a, a]", "fl[x_ ..]", "x", "{{{a}}}"),
+    ("fl[a, b, c]", "fl[x : (_ ..)]", "x", "{{{a, b, c}}}"),
+    ("fl[a, b, c]", "fl[(x : _) .., y_]", "x y", "{{{a}, {fl[b, c]}}}"),
+    ("fl[a, b, c, d]", "fl[PatternSequence[x_, y_], z_]", "x y z", "{{{a}, {b}, {fl[c, d]}}}"),
+    ("fl[g[1], b, c]", "fl[g[x_], y_]", "x y", "{{{1}, {fl[b, c]}}}"),
+    ("fl[a, b, a, b]", "fl[x_, x_]", "x", "{{{fl[a, b]}}}"),
+    ("fl[a, b, c]", "fl[x_, y__]", "x y", "{{{a}, {b, c}}, {{fl[a, b]}, {c}}}"),
+    ("fl[a, b, c]", "fl[x__, y_]", "x y", "{{{a}, {fl[b, c]}}, {{a, b}, {c}}}"),
+    ("fl[a, b, c]", "fl[x___, y_]", "x y", "{{{}, {fl[a, b, c]}}, {{a}, {fl[b, c]}}, {{a, b}, {c}}}"),
+    ("fl[a, b, c]", "fl[Longest[x_], y_]", "x y", "{{{fl[a, b]}, {c}}, {{a}, {fl[b, c]}}}"),
+    ("fo[a, b, c]", "fo[x_, y_]", "x y", "{{{a}, {fo[b, c]}}, {{b}, {fo[a, c]}}, {{c}, {fo[a, b]}}, {{fo[a, b]}, {c}}, {{fo[a, c]}, {b}}, {{fo[b, c]}, {a}}}"),
+    ("fo[a, b, c]", "fo[x__, y_]", "x y", "{{{a}, {fo[b, c]}}, {{b}, {fo[a, c]}}, {{c}, {fo[a, b]}}, {{a, b}, {c}}, {{a, c}, {b}}, {{b, c}, {a}}}"),
+    ("fo[a, b, c]", "fo[x_, y__]", "x y", "{{{a}, {b, c}}, {{b}, {a, c}}, {{c}, {a, b}}, {{fo[a, b]}, {c}}, {{fo[a, c]}, {b}}, {{fo[b, c]}, {a}}}"),
+    ("fo[a, b, c]", "fo[a, x_]", "x", "{{{fo[b, c]}}}"),
+    ("fo[a, a, b, b]", "fo[x_, x_]", "x", "{{{fo[a, b]}}, {{fo[a, b]}}, {{fo[a, b]}}, {{fo[a, b]}}}"),
+    ("fo[a, b, g[1]]", "fo[g[x_], y_]", "x y", "{{{1}, {fo[a, b]}}}"),
+    ("fo[a, b, c, d]", "fo[x_, y_, z_]", "x y z", "{{{a}, {b}, {fo[c, d]}}, {{a}, {c}, {fo[b, d]}}, {{a}, {d}, {fo[b, c]}}, {{b}, {a}, {fo[c, d]}}, {{b}, {c}, {fo[a, d]}}, {{b}, {d}, {fo[a, c]}}, {{c}, {a}, {fo[b, d]}}, {{c}, {b}, {fo[a, d]}}, {{c}, {d}, {fo[a, b]}}, {{d}, {a}, {fo[b, c]}}, {{d}, {b}, {fo[a, c]}}, {{d}, {c}, {fo[a, b]}}, {{a}, {fo[b, c]}, {d}}, {{a}, {fo[b, d]}, {c}}, {{a}, {fo[c, d]}, {b}}, {{b}, {fo[a, c]}, {d}}, {{b}, {fo[a, d]}, {c}}, {{b}, {fo[c, d]}, {a}}, {{c}, {fo[a, b]}, {d}}, {{c}, {fo[a, d]}, {b}}, {{c}, {fo[b, d]}, {a}}, {{d}, {fo[a, b]}, {c}}, {{d}, {fo[a, c]}, {b}}, {{d}, {fo[b, c]}, {a}}, {{fo[a, b]}, {c}, {d}}, {{fo[a, b]}, {d}, {c}}, {{fo[a, c]}, {b}, {d}}, {{fo[a, c]}, {d}, {b}}, {{fo[a, d]}, {b}, {c}}, {{fo[a, d]}, {c}, {b}}, {{fo[b, c]}, {a}, {d}}, {{fo[b, c]}, {d}, {a}}, {{fo[b, d]}, {a}, {c}}, {{fo[b, d]}, {c}, {a}}, {{fo[c, d]}, {a}, {b}}, {{fo[c, d]}, {b}, {a}}}"),
+    ("fo[a, b, c, d]", "fo[x__, y_, z__]", "x y z", "{{{a}, {b}, {c, d}}, {{a}, {c}, {b, d}}, {{a}, {d}, {b, c}}, {{b}, {a}, {c, d}}, {{b}, {c}, {a, d}}, {{b}, {d}, {a, c}}, {{c}, {a}, {b, d}}, {{c}, {b}, {a, d}}, {{c}, {d}, {a, b}}, {{d}, {a}, {b, c}}, {{d}, {b}, {a, c}}, {{d}, {c}, {a, b}}, {{a}, {fo[b, c]}, {d}}, {{a}, {fo[b, d]}, {c}}, {{a}, {fo[c, d]}, {b}}, {{b}, {fo[a, c]}, {d}}, {{b}, {fo[a, d]}, {c}}, {{b}, {fo[c, d]}, {a}}, {{c}, {fo[a, b]}, {d}}, {{c}, {fo[a, d]}, {b}}, {{c}, {fo[b, d]}, {a}}, {{d}, {fo[a, b]}, {c}}, {{d}, {fo[a, c]}, {b}}, {{d}, {fo[b, c]}, {a}}, {{a, b}, {c}, {d}}, {{a, b}, {d}, {c}}, {{a, c}, {b}, {d}}, {{a, c}, {d}, {b}}, {{a, d}, {b}, {c}}, {{a, d}, {c}, {b}}, {{b, c}, {a}, {d}}, {{b, c}, {d}, {a}}, {{b, d}, {a}, {c}}, {{b, d}, {c}, {a}}, {{c, d}, {a}, {b}}, {{c, d}, {b}, {a}}}"),
+    ("fo[a, b, c]", "fo[x___, y_]", "x y", "{{{}, {fo[a, b, c]}}, {{a}, {fo[b, c]}}, {{b}, {fo[a, c]}}, {{c}, {fo[a, b]}}, {{a, b}, {c}}, {{a, c}, {b}}, {{b, c}, {a}}}"),
+    ("fo[a, b, c]", "fo[Longest[x_], y_]", "x y", "{{{fo[a, b]}, {c}}, {{fo[a, c]}, {b}}, {{fo[b, c]}, {a}}, {{a}, {fo[b, c]}}, {{b}, {fo[a, c]}}, {{c}, {fo[a, b]}}}"),
+    ("fo[a, b, c, d]", "fo[x_, PatternSequence[y_, z_]]", "x y z", "{{{fo[a, b]}, {c}, {d}}, {{fo[a, b]}, {d}, {c}}, {{fo[a, c]}, {b}, {d}}, {{fo[a, c]}, {d}, {b}}, {{fo[a, d]}, {b}, {c}}, {{fo[a, d]}, {c}, {b}}, {{fo[b, c]}, {a}, {d}}, {{fo[b, c]}, {d}, {a}}, {{fo[b, d]}, {a}, {c}}, {{fo[b, d]}, {c}, {a}}, {{fo[c, d]}, {a}, {b}}, {{fo[c, d]}, {b}, {a}}}"),
+    ("fo[1, 2, a]", "fo[x_Integer, y_]", "x y", "{{{1}, {fo[2, a]}}, {{2}, {fo[1, a]}}}"),
+    ("fo[a, b, c]", "fo[x_ /; Length[{x}] == 1, y_]", "x y", "{{{a}, {fo[b, c]}}, {{b}, {fo[a, c]}}, {{c}, {fo[a, b]}}, {{fo[a, b]}, {c}}, {{fo[a, c]}, {b}}, {{fo[b, c]}, {a}}}"),
+    // Not a call of the head.
+    ("a", "fl[x_]", "x", "{}"),
+    // Mathematica's second pass for `Flat` without `OneIdentity`, which
+    // gives the same with `fl[a]` wrapped first.
+    ("fl[a, b, c]", "fl[x_, y_ : 0]", "x y", "{{{a}, {fl[b, c]}}, {{fl[a, b]}, {c}}, {{fl[a, b, c]}, {0}}}"),
+];
+
+#[test]
+fn flat_matches_as_mathematica() {
+    let wrong = wrong(FLAT);
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
 
 /// The cases of `table` whose matches are not Mathematica's.
 fn wrong(table: &[(&str, &str, &str, &str)]) -> Vec<String> {

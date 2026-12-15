@@ -304,9 +304,9 @@ failing element.
 **Semantics are Mathematica's**: a name used twice must bind the same value,
 sequences try the shortest assignment first, `Flat` heads match a
 sub-sequence of arguments wrapped in the head (`f[a, b, c]` matches
-`f[x_, y_]` with `x` bound to `f[a, b]` when `f` is `Flat`), `OneIdentity`
-and defaults combine with `Flat` as in Mathematica, and `Orderless` heads
-match their arguments in any order.
+`f[x_, y_]` with `x` bound to `f[a, b]` when `f` is `Flat`; in one pass,
+RFC 0002 deviation 17), `OneIdentity` and defaults combine with `Flat` as
+in Mathematica, and `Orderless` heads match their arguments in any order.
 
 **Order of matches** (checked against Mathematica's `ReplaceList`). In a
 sequence, each element's length is chosen first, shortest first, and the
@@ -405,6 +405,29 @@ unlike Mathematica's definitions, which keep the attributes their head had
 when they were made (its documentation asks that `Orderless` and `Flat`
 be set first), a definition made before `SetAttributes` matches with
 them.
+
+**`Flat` heads** *(checked against `ReplaceList` 2026-12-16)*. An argument
+of a call pattern whose head is a symbol with the `Flat` attribute can take
+a run of the expression's arguments when it stands for one element through
+a blank: `x_`, `_h`, and these inside a name, a condition, a test,
+`Optional`, `Longest` or `Shortest`, alternatives of one element, or
+`Except[c, p]`. A run of one element is the element itself; two or more
+are wrapped in the head: `fl[x_, y_]` on `fl[a, b, c]` gives `x = a, y =
+fl[b, c]`, then `x = fl[a, b], y = c`. Lengths are tried in each
+argument's order, as in a sequence. As in Mathematica, literals and calls
+take one element (`HoldPattern[fl[fl[x_, y_], z_]]` does not match
+`fl[a, b, c]`), and so do `Except[c]`, the items of a `PatternSequence`
+and the repetitions of a repeat; sequences (`x__`) take runs as they always
+do, unwrapped. Mathematica matches this way when the head also has
+`OneIdentity`; without it, it tries every run wrapped first, one element
+too, and then again bare, which RT-Math does not (RFC 0002, deviation 17,
+*decided 2026-12-16*). One oddity is not followed either: an alternative
+that can be empty, `y_ | PatternSequence[]`, takes runs in Mathematica as
+an unwrapped sequence and gives duplicate matches; in RT-Math it takes one
+element or none. With `Orderless` too, an argument that takes runs takes
+any combination of elements, wrapped when two or more, and gets its
+elements in the order written with the other arguments of variable length
+(`foi[x__, y_]` gives `x = {a}, y = foi[b, c]` first).
 
 **Consequence of deviation 9.** When a pattern can match an `Orderless`
 expression in several ways, the **first** match found follows RT-Math's

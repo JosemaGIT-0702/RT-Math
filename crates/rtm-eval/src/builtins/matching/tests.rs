@@ -388,3 +388,22 @@ fn orderless_heads() {
         "a"
     );
 }
+
+#[test]
+fn flat_heads() {
+    let k = kernel(&[]);
+    let run = |input: &str| value(&k, input);
+    assert_eq!(
+        run("SetAttributes[fl, Flat]; ReplaceList[fl[a, b, c], fl[x_, y_] :> {x, y}]"),
+        "{{a, fl[b, c]}, {fl[a, b], c}}"
+    );
+    assert_eq!(run("MatchQ[fl[a, b, c], fl[a, _]]"), "True");
+    // One pass, a single element bare (RFC 0002, deviation 17): Mathematica
+    // gives g[fl[a], fl[b]] first.
+    assert_eq!(run("fl[x_, y_] := g[x, y]; fl[a, b]"), "g[a, b]");
+    assert_eq!(run("fl[a, b, c]"), "g[a, g[b, c]]");
+    assert_eq!(
+        run("SetAttributes[fo, {Flat, Orderless}]; Cases[{fo[c, a, b]}, fo[a, x_] :> x]"),
+        "{fo[b, c]}"
+    );
+}

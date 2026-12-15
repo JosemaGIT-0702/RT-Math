@@ -27,7 +27,8 @@
 //! - A repeat's first repetition takes as few elements as it can first;
 //!   without names, only the first way of splitting that matches is used.
 //! - The arguments of an `Orderless` head match in any order (see
-//!   [`Matcher::orderless`]).
+//!   [`Matcher::orderless`]), and those of a `Flat` head can take runs of
+//!   its arguments (see [`Matcher::flat`]).
 
 use core::ops::ControlFlow::{self, Break, Continue};
 
@@ -410,7 +411,7 @@ impl<'p, H: Host> Matcher<'p, H> {
             Node::Call { .. } => self.call_pattern(p, s, next),
             Node::Alternatives { .. } => self.alternatives(p, s, next),
             Node::Except { .. } => self.except(p, s, next),
-            Node::Sequence(items) if s.unordered => self.orderless(items, s.items, next),
+            Node::Sequence(items) if s.unordered => self.orderless(items, s.items, None, next),
             Node::Sequence(items) => self.seq(items, s, next),
             Node::Condition { .. } => self.condition(p, s, next),
             Node::PatternTest { .. } => self.pattern_test(p, s, next),
@@ -724,20 +725,28 @@ impl<'p, H: Host> Matcher<'p, H> {
         let (Some(h), n) = (e.head(), e.args().len()) else {
             return Continue(());
         };
-        if n < len.min || n > len.max {
+        if n < len.min {
             return Continue(());
         }
         // A literal head is checked first, which changes nothing but speed:
-        // it has a single way to match.
+        // it has a single way to match. Only a literal symbol head takes
+        // its attributes, as in Mathematica.
         if let Node::Literal(literal) = head {
             if h != literal {
                 return Continue(());
             }
-            if let Some(id) = literal.as_symbol()
-                && self.host.attributes(id).contains(Attribute::Orderless)
-            {
-                return self.orderless(args, e.args(), next);
+            if let Some(id) = literal.as_symbol() {
+                let attributes = self.host.attributes(id);
+                if attributes.contains(Attribute::Flat) || attributes.contains(Attribute::Orderless)
+                {
+                    return self.attributed(attributes, args, e, next);
+                }
             }
+        }
+        if n > len.max {
+            return Continue(());
+        }
+        if matches!(head, Node::Literal(_)) {
             return self.seq(args, Span::args(e), next);
         }
         self.seq(args, Span::args(e), &mut |m| {
@@ -824,6 +833,90 @@ impl<'p, H: Host> Matcher<'p, H> {
         })
     }
 
+    /// Matches the arguments `args` of a call pattern against those of `e`,
+    /// whose head has the `Flat` or `Orderless` attribute among
+    /// `attributes`.
+    #[inline(never)]
+    fn attributed<B>(
+        &mut self,
+        attributes: Attributes,
+        args: &[Item],
+        e: &Expr,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let head = e.head().expect("a call");
+        let flat = attributes.contains(Attribute::Flat).then_some(head);
+        if attributes.contains(Attribute::Orderless) {
+            return self.orderless(args, e.args(), flat, next);
+        }
+        self.flat(args, head, Span::args(e), next)
+    }
+
+    /// Matches the sequence of patterns `items`, the arguments of a call
+    /// pattern with the `Flat` head `head`, against all of `s`. As in
+    /// Mathematica for a head that also has `OneIdentity`, an argument
+    /// that stands for one element through a blank (`x_`, `_h`, `x_ /;
+    /// test`, `x_.`, …; see [`takes_runs`]) can take a run of elements: one
+    /// element is itself, two or more are wrapped in the head (`fl[x_, y_]`
+    /// on `fl[a, b, c]` gives `x = a, y = fl[b, c]`, then `x = fl[a, b],
+    /// y = c`). Without `OneIdentity`, Mathematica first tries every run
+    /// wrapped, one element too, and then again bare; RT-Math does not
+    /// (RFC 0002, deviation 17). Lengths are tried in each item's order.
+    #[inline(never)]
+    fn flat<B>(
+        &mut self,
+        items: &[Item],
+        head: &Expr,
+        s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let runs = Runs::new(items, head);
+        let mut rest = vec![Len::NONE; items.len() + 1];
+        for i in (0..items.len()).rev() {
+            rest[i] = runs.len(i).then(rest[i + 1]);
+        }
+        self.flat_seq(&runs, &rest, 0, s, next)
+    }
+
+    /// Matches the items of `f` from the `i`th on against all of `s`;
+    /// `rest[i]` is how many elements they can take together.
+    fn flat_seq<B>(
+        &mut self,
+        f: &Runs<'_>,
+        rest: &[Len],
+        i: usize,
+        s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let n = s.items.len();
+        let Some(item) = f.items.get(i) else {
+            return if n == 0 {
+                self.go(&mut *next)
+            } else {
+                Continue(())
+            };
+        };
+        let (len, after) = (f.len(i), rest[i + 1]);
+        if after.min > n {
+            return Continue(());
+        }
+        let lengths = Lengths {
+            shortest: len.min.max(n.saturating_sub(after.max)),
+            longest: len.max.min(n - after.min),
+            order: item.order,
+        };
+        for k in lengths.iter() {
+            let more = &mut |m: &mut Self| m.flat_seq(f, rest, i + 1, s.sub(k, n), &mut *next);
+            if f.runs[i] && k >= 2 {
+                let run = f.wrap(&s.items[..k]);
+                self.span(&item.node, Span::one(&run), more)?;
+            } else {
+                self.span(&item.node, s.sub(0, k), more)?;
+            }
+        }
+        Continue(())
+    }
+
     /// Matches the sequence of patterns `items` against all of `elements`,
     /// the arguments of an `Orderless` call, in any order. As in
     /// Mathematica (checked against `ReplaceList`):
@@ -840,6 +933,11 @@ impl<'p, H: Host> Matcher<'p, H> {
     /// - A `PatternSequence` matches the elements it was given in the same
     ///   way: `o[z_, PatternSequence[x_, y_]]` gives `x` and `y` in both
     ///   orders.
+    /// - When the head is also `Flat` (`flat` is the head), the arguments
+    ///   that take runs (see [`flat`](Self::flat)) take any number of
+    ///   elements, wrapped in the head when two or more, and are given
+    ///   their elements in the order written, with the other variable
+    ///   ones.
     ///
     /// Out of line, so as not to grow the frames of the recursion through
     /// [`span`](Self::span) and [`call`](Self::call).
@@ -848,30 +946,34 @@ impl<'p, H: Host> Matcher<'p, H> {
         &mut self,
         items: &[Item],
         elements: &[Expr],
+        flat: Option<&Expr>,
         next: Next<'_, 'p, H, B>,
     ) -> Flow<B, H::Error> {
         let n = elements.len();
-        let whole = pattern_len(items);
+        let runs = match flat {
+            Some(head) => Runs::new(items, head),
+            None => Runs::none(items),
+        };
+        let whole = (0..items.len()).fold(Len::NONE, |all, i| all.then(runs.len(i)));
         if n < whole.min || n > whole.max {
             return Continue(());
         }
-        let fixed = |item: &Item| item.len == Len::ONE;
-        let mut plan: Vec<usize> = (0..items.len())
-            .filter(|&i| first(&items[i].node))
-            .collect();
-        plan.extend((0..items.len()).filter(|&i| !first(&items[i].node)));
-        let singles = items.iter().filter(|&item| fixed(item)).count();
+        let fixed = |i: usize| runs.len(i) == Len::ONE;
+        let early = |i: usize| first(&items[i].node) && !runs.runs[i];
+        let mut plan: Vec<usize> = (0..items.len()).filter(|&i| early(i)).collect();
+        plan.extend((0..items.len()).filter(|&i| !early(i)));
+        let singles = (0..items.len()).filter(|&i| fixed(i)).count();
         // What the variable items from each one on can take together.
         let mut rest = vec![Len::NONE; items.len() + 1];
         for i in (0..items.len()).rev() {
-            rest[i] = if fixed(&items[i]) {
+            rest[i] = if fixed(i) {
                 rest[i + 1]
             } else {
-                items[i].len.then(rest[i + 1])
+                runs.len(i).then(rest[i + 1])
             };
         }
         let unordered = Unordered {
-            items,
+            runs: &runs,
             elements,
             plan: &plan,
             rest: &rest,
@@ -890,21 +992,21 @@ impl<'p, H: Host> Matcher<'p, H> {
         lens: &mut Vec<usize>,
         next: Next<'_, 'p, H, B>,
     ) -> Flow<B, H::Error> {
-        let Some(i) = (i..u.items.len()).find(|&i| u.items[i].len != Len::ONE) else {
+        let Some(i) = (i..u.runs.items.len()).find(|&i| u.runs.len(i) != Len::ONE) else {
             if left != 0 {
                 return Continue(());
             }
             let mut used = vec![false; u.elements.len()];
             return self.assign(u, 0, lens, &mut used, next);
         };
-        let (item, rest) = (&u.items[i], u.rest[i + 1]);
+        let (len, rest) = (u.runs.len(i), u.rest[i + 1]);
         if left < rest.min {
             return Continue(());
         }
         let lengths = Lengths {
-            shortest: item.len.min.max(left.saturating_sub(rest.max)),
-            longest: item.len.max.min(left - rest.min),
-            order: item.order,
+            shortest: len.min.max(left.saturating_sub(rest.max)),
+            longest: len.max.min(left - rest.min),
+            order: u.runs.items[i].order,
         };
         for k in lengths.iter() {
             lens[i] = k;
@@ -939,9 +1041,14 @@ impl<'p, H: Host> Matcher<'p, H> {
             for &p in &pick {
                 used[free[p]] = true;
             }
-            let flow = self.span(&u.items[i].node, Span::chosen(&chosen), &mut |m| {
-                m.assign(u, step + 1, lens, used, &mut *next)
-            });
+            let node = &u.runs.items[i].node;
+            let more = &mut |m: &mut Self| m.assign(u, step + 1, lens, used, &mut *next);
+            let flow = if u.runs.runs[i] && k >= 2 {
+                let run = u.runs.wrap(&chosen);
+                self.span(node, Span::one(&run), more)
+            } else {
+                self.span(node, Span::chosen(&chosen), more)
+            };
             for &p in &pick {
                 used[free[p]] = false;
             }
@@ -1099,7 +1206,8 @@ impl Iterator for LengthIter {
 /// The items of an `Orderless` call being matched against its arguments
 /// (see [`Matcher::orderless`]).
 struct Unordered<'u> {
-    items: &'u [Item],
+    /// The items, and which of them take runs.
+    runs: &'u Runs<'u>,
     elements: &'u [Expr],
     /// The order in which the items are given elements: single elements
     /// first.
@@ -1119,9 +1227,79 @@ fn first(node: &Node) -> bool {
     }
 }
 
-/// How many elements the sequence `items` can match.
-fn pattern_len(items: &[Item]) -> Len {
-    items.first().map_or(Len::NONE, |i| i.len.then(i.rest))
+/// The items of a call pattern, and which of them take runs of elements
+/// because the head is `Flat` (see [`Matcher::flat`]).
+struct Runs<'r> {
+    items: &'r [Item],
+    /// The `Flat` head runs are wrapped in; `None` when not `Flat`.
+    head: Option<&'r Expr>,
+    runs: Vec<bool>,
+}
+
+impl<'r> Runs<'r> {
+    /// The items of a call pattern with the `Flat` head `head`.
+    fn new(items: &'r [Item], head: &'r Expr) -> Runs<'r> {
+        Runs {
+            items,
+            head: Some(head),
+            runs: items.iter().map(|item| takes_runs(&item.node)).collect(),
+        }
+    }
+
+    /// The items of a call pattern whose head is not `Flat`.
+    fn none(items: &'r [Item]) -> Runs<'r> {
+        Runs {
+            items,
+            head: None,
+            runs: vec![false; items.len()],
+        }
+    }
+
+    /// How many elements item `i` can take.
+    fn len(&self, i: usize) -> Len {
+        let len = self.items[i].len;
+        if self.runs[i] {
+            Len {
+                min: len.min,
+                max: usize::MAX,
+            }
+        } else {
+            len
+        }
+    }
+
+    /// The run `elements`, wrapped in the head.
+    fn wrap(&self, elements: &[Expr]) -> Expr {
+        Expr::normal(
+            self.head.expect("a Flat head").clone(),
+            elements.iter().cloned(),
+        )
+    }
+}
+
+/// Whether an argument of a call pattern with a `Flat` head can take a run
+/// of elements: it stands for one element through a blank, as Mathematica
+/// has it. Literals and calls take one element (`fl[fl[x_, y_], z_]`
+/// does not match `fl[a, b, c]`, even held), and so do `Except[c]`, the
+/// items of a `PatternSequence` and the repetitions of a repeat.
+fn takes_runs(node: &Node) -> bool {
+    match node {
+        Node::Blank {
+            kind: Blank::One, ..
+        } => true,
+        Node::Named { pattern, .. }
+        | Node::Condition { pattern, .. }
+        | Node::PatternTest { pattern, .. }
+        | Node::Optional { pattern, .. }
+        | Node::Longest(pattern)
+        | Node::Shortest(pattern)
+        | Node::Except {
+            pattern: Some(pattern),
+            ..
+        } => takes_runs(pattern),
+        Node::Alternatives { alts, .. } => node.len() == Len::ONE && alts.iter().any(takes_runs),
+        _ => false,
+    }
 }
 
 /// A repeat being matched: the fields of `Node::Repeated`.
@@ -1150,7 +1328,8 @@ fn single(node: &Node, e: Option<&Expr>) -> Option<bool> {
 /// Whether the head of `e` is `h`. Atoms have the heads Mathematica gives
 /// them: `Integer`, `Rational`, `Real`, `Complex`, `String`, `Symbol`,
 /// `Association`.
-#[inline]
+// Not `#[inline]`: inlined, it slows down the loop over the elements of
+// a repeat such as `_Integer..` by a quarter.
 fn has_head(e: &Expr, h: &Expr) -> bool {
     match e.head() {
         Some(head) => head == h,
