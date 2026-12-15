@@ -31,9 +31,17 @@
 //! # Not yet
 //!
 //! Phase 2 builds the evaluator in steps (RFC 0007, "Phase 2 steps"). So
-//! far an expression is its own value; the evaluation sequence, attributes
-//! and built-in functions come in the rest of step 5.
+//! far the evaluator follows Mathematica's evaluation sequence (holding,
+//! `Evaluate`, `Unevaluated`, `Sequence`, stamps, `$IterationLimit`,
+//! `$RecursionLimit`, aborts), with only the attributes of the symbols that
+//! control evaluation and two built-ins, `Evaluate` and
+//! `CompoundExpression`. Still to come in step 5: the registration table of
+//! built-ins with their attributes and messages, `Flat`, `Orderless` and
+//! `Listable`, and `Failure` values with messages (a limit gives a bare
+//! `Failure["RecursionLimit", <||>]` for now).
 
+mod builtins;
+mod eval;
 mod kernel;
 mod session;
 

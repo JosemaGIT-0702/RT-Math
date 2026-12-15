@@ -127,10 +127,6 @@ impl AbortHandle {
     }
 
     /// Whether an abort was asked for and not yet handled.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the evaluation sequence checks it, step 5b")
-    )]
     pub(crate) fn is_set(&self) -> bool {
         self.0.load(Relaxed)
     }

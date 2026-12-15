@@ -7,10 +7,15 @@
 //! A session: everything a running RT-Math program changes (RFC 0007,
 //! "Sessions"). It lives on the kernel's thread and nowhere else.
 
+mod symbols;
+
 use rtm_core::{EvalStamp, Expr};
 use rtm_lang::{Contexts, Parser};
 
+use crate::eval::Evaluator;
 use crate::kernel::{AbortHandle, Event, Input, Request};
+
+pub(crate) use symbols::Symbols;
 
 /// The settings of a session, with Mathematica's names and defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +46,6 @@ impl Default for Settings {
 
 /// A session.
 #[derive(Debug)]
-#[expect(dead_code, reason = "the evaluation sequence uses them, step 5b")]
 pub(crate) struct Session {
     /// `$Context` and `$ContextPath`.
     pub(crate) contexts: Contexts,
@@ -50,6 +54,7 @@ pub(crate) struct Session {
     pub(crate) stamp: EvalStamp,
     pub(crate) settings: Settings,
     pub(crate) abort: AbortHandle,
+    pub(crate) symbols: Symbols,
 }
 
 impl Session {
@@ -59,6 +64,7 @@ impl Session {
             stamp: EvalStamp::fresh(),
             settings: Settings::default(),
             abort,
+            symbols: Symbols::new(),
         }
     }
 
@@ -87,10 +93,7 @@ impl Session {
     }
 
     /// Evaluates a top-level statement.
-    ///
-    /// Phase 2 step 5a: the evaluation sequence comes in step 5b; until
-    /// then an expression is its own value.
     fn evaluate(&mut self, e: &Expr) -> Expr {
-        e.clone()
+        Evaluator::top(self, e)
     }
 }

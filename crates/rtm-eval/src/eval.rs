@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The evaluation sequence (RFC 0007, "The evaluation sequence").
+//!
+//! An expression is evaluated as in Mathematica:
+//!
+//! 1. A number, string or association is itself; a symbol is its own value
+//!    (from Phase 2 step 6) or itself.
+//! 2. A normal expression stamped under the session's current stamp is
+//!    already evaluated.
+//! 3. The head is evaluated, then the arguments its attributes do not
+//!    hold. `Evaluate[...]` in a held argument is evaluated, unless the head
+//!    is `HoldAllComplete`; `Unevaluated[x]` evaluates to itself.
+//! 4. `Sequence[...]` arguments are spliced in, held ones too, unless the
+//!    head is `SequenceHold` or `HoldAllComplete`.
+//! 5. Attributes reshape the call (Phase 2 step 5d).
+//! 6. Failures (step 5d).
+//! 7. Rules apply: built-in functions now, definitions from step 6. They
+//!    see each `Unevaluated[x]` argument as `x`, except under
+//!    `HoldAllComplete`; when none applies, the wrappers stay.
+//! 8. If a rule applied, its result is evaluated again from step 1;
+//!    otherwise the expression is stamped and returned.
+//!
+//! The limits are in [`limits`].
+
+mod limits;
+
+use rtm_core::{Attribute, Attributes, Expr, ExprKind, system};
+
+use crate::builtins;
+use crate::session::Session;
+
+use limits::StackGuard;
+pub(crate) use limits::Stop;
+
+/// The result of evaluating: an expression, or why the whole evaluation
+/// stops.
+pub(crate) type Result<T = Expr> = core::result::Result<T, Stop>;
+
+/// The evaluation of one top-level statement in a session.
+pub(crate) struct Evaluator<'s> {
+    pub(crate) session: &'s mut Session,
+    /// How deeply evaluations nest, as `$RecursionLimit` counts them.
+    recursion: usize,
+    stack: StackGuard,
+}
+
+impl<'s> Evaluator<'s> {
+    /// The value of the statement `e`. Reaching a limit gives a `Failure`
+    /// and an abort `$Aborted`, for the whole statement.
+    pub(crate) fn top(session: &'s mut Session, e: &Expr) -> Expr {
+        let mut ev = Evaluator {
+            session,
+            recursion: 0,
+            stack: StackGuard::here(),
+        };
+        match ev.evaluate(e) {
+            Ok(value) => value,
+            Err(stop) => stop.value(),
+        }
+    }
+
+    /// Evaluates `e` where an evaluation in progress needs its value, as a
+    /// built-in does for its held arguments (`CompoundExpression`, `If`):
+    /// one level deeper for `$RecursionLimit`.
+    pub(crate) fn evaluate_nested(&mut self, e: &Expr) -> Result {
+        self.deeper()?;
+        let value = self.evaluate(e);
+        self.recursion -= 1;
+        value
+    }
+
+    /// Stops if an abort was asked for. Built-ins that loop call it at each
+    /// turn.
+    pub(crate) fn check_abort(&self) -> Result<()> {
+        if self.session.abort.is_set() {
+            Err(Stop::Aborted)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Evaluates `e`.
+    pub(crate) fn evaluate(&mut self, e: &Expr) -> Result {
+        self.stack.check()?;
+        self.check_abort()?;
+        let stamp = self.session.stamp;
+        if e.is_evaluated(stamp) {
+            return Ok(e.clone());
+        }
+        let mut current = e.clone();
+        let mut iterations = 0;
+        loop {
+            let (expr, applied) = self.step(&current, iterations > 0)?;
+            let Some(next) = applied else {
+                expr.mark_evaluated(stamp);
+                return Ok(expr);
+            };
+            // As in Mathematica, the first evaluation counts too:
+            // `h[n_] := h[n - 1]` with `$IterationLimit` 20 stops at the
+            // 20th rule applied.
+            iterations += 1;
+            if iterations >= self.session.settings.iteration_limit {
+                return Err(Stop::IterationLimit);
+            }
+            if next.is_evaluated(stamp) {
+                return Ok(next);
+            }
+            self.check_abort()?;
+            current = next;
+        }
+    }
+
+    /// One round of the sequence on `e`: `e` with its parts evaluated, and
+    /// the result of the rule that applied, if one did. `rewritten` when
+    /// `e` is the result of a rule: then the evaluations of its parts are
+    /// nested ones for `$RecursionLimit`, as in Mathematica, where plain
+    /// descent into an expression as written costs nothing.
+    fn step(&mut self, e: &Expr, rewritten: bool) -> Result<(Expr, Option<Expr>)> {
+        let ExprKind::Normal { head, args } = e.kind() else {
+            // Own values come with definitions (Phase 2 step 6).
+            return Ok((e.clone(), None));
+        };
+        if rewritten {
+            self.deeper()?;
+        }
+        let parts = self.parts(e, head, args);
+        if rewritten {
+            self.recursion -= 1;
+        }
+        let (e, attributes) = parts?;
+        let applied = self.apply(&e, attributes)?;
+        Ok((e, applied))
+    }
+
+    /// `e`, which is `head[args]`, with its head and the arguments it does
+    /// not hold evaluated and its sequences spliced; and the attributes of
+    /// its new head.
+    fn parts(&mut self, e: &Expr, head: &Expr, args: &[Expr]) -> Result<(Expr, Attributes)> {
+        let new_head = self.evaluate(head)?;
+        let attributes = new_head
+            .as_symbol()
+            .map_or(Attributes::EMPTY, |id| self.session.symbols.attributes(id));
+        let complete = attributes.contains(Attribute::HoldAllComplete);
+        let splice = !complete && !attributes.contains(Attribute::SequenceHold);
+        // The new arguments, made only once one changes.
+        let mut new: Option<Vec<Expr>> = None;
+        for (i, arg) in args.iter().enumerate() {
+            let held = complete
+                || attributes.contains(Attribute::HoldAll)
+                || (i == 0 && attributes.contains(Attribute::HoldFirst))
+                || (i > 0 && attributes.contains(Attribute::HoldRest));
+            let changed: Option<Vec<Expr>> = if !held {
+                let value = self.evaluate(arg)?;
+                (!Expr::ptr_eq(&value, arg)).then(|| vec![value])
+            } else if !complete && arg.has_head(system::Evaluate) {
+                let mut values = Vec::with_capacity(arg.args().len());
+                for a in arg.args() {
+                    values.push(self.evaluate(a)?);
+                }
+                Some(values)
+            } else {
+                None
+            };
+            let spliced = splice && arg_is_sequence(changed.as_deref(), arg);
+            if changed.is_none() && !spliced && new.is_none() {
+                continue;
+            }
+            let new = new.get_or_insert_with(|| args[..i].to_vec());
+            let values = changed.unwrap_or_else(|| vec![arg.clone()]);
+            for value in values {
+                if splice && value.has_head(system::Sequence) {
+                    new.extend(value.args().iter().cloned());
+                } else {
+                    new.push(value);
+                }
+            }
+        }
+        let e = match new {
+            None if Expr::ptr_eq(&new_head, head) => e.clone(),
+            None => Expr::normal(new_head, args.iter().cloned()),
+            Some(args) => Expr::normal(new_head, args),
+        };
+        Ok((e, attributes))
+    }
+
+    /// The result of the rule for `e` that applies, if any.
+    fn apply(&mut self, e: &Expr, attributes: Attributes) -> Result<Option<Expr>> {
+        let Some(function) = e.head().and_then(Expr::as_symbol).and_then(builtins::find) else {
+            return Ok(None);
+        };
+        if attributes.contains(Attribute::HoldAllComplete) {
+            return function(self, e);
+        }
+        match stripped(e) {
+            Some(bare) => function(self, &bare),
+            None => function(self, e),
+        }
+    }
+
+    /// One level deeper for `$RecursionLimit`.
+    fn deeper(&mut self) -> Result<()> {
+        self.recursion += 1;
+        if self.recursion > self.session.settings.recursion_limit {
+            return Err(Stop::RecursionLimit);
+        }
+        Ok(())
+    }
+}
+
+/// Whether the argument `arg`, evaluated to `changed` if it changed, is a
+/// `Sequence` to splice.
+fn arg_is_sequence(changed: Option<&[Expr]>, arg: &Expr) -> bool {
+    match changed {
+        Some(values) => values.iter().any(|v| v.has_head(system::Sequence)),
+        None => arg.has_head(system::Sequence),
+    }
+}
+
+/// `e` with one `Unevaluated` taken off each argument, as rules see it;
+/// `None` if no argument has one.
+fn stripped(e: &Expr) -> Option<Expr> {
+    let args = e.args();
+    if !args.iter().any(is_unevaluated) {
+        return None;
+    }
+    let bare = args.iter().map(|a| {
+        if is_unevaluated(a) {
+            a.args()[0].clone()
+        } else {
+            a.clone()
+        }
+    });
+    Some(Expr::normal(e.head()?.clone(), bare))
+}
+
+/// Whether `e` is `Unevaluated[x]`.
+fn is_unevaluated(e: &Expr) -> bool {
+    e.has_head(system::Unevaluated) && e.args().len() == 1
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

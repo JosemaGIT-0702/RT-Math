@@ -22,7 +22,9 @@
 //! # Constants
 //!
 //! Each constant is named exactly like its symbol (`system::ReplaceAll` is
-//! ``System`ReplaceAll``), so there is no second spelling to keep in sync.
+//! ``System`ReplaceAll``), so there is no second spelling to keep in sync,
+//! except that a `$` in a name, which Rust does not allow, is spelled
+//! `Dollar` (`system::DollarAborted` is ``System`$Aborted``).
 //! Use them qualified, `system::Integer`, not through a glob import, since
 //! names such as `Integer` and `String` would clash with types.
 //!
@@ -35,18 +37,29 @@
 use crate::symbol::SymbolId;
 
 macro_rules! system_symbols {
-    ($($name:ident),* $(,)?) => {
+    ($($name:ident $(= $text:literal)?),* $(,)?) => {
         #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)]
         #[repr(u32)]
         enum Index { $($name),* }
 
         $(
-            #[doc = concat!("``System`", stringify!($name), "``")]
+            #[doc = concat!("``System`", short_name!($name $(, $text)?), "``")]
             pub const $name: SymbolId = SymbolId::from_index(Index::$name as u32);
         )*
 
         /// Full names in id order; the symbol table interns them first.
-        pub(crate) const NAMES: &[&str] = &[$(concat!("System`", stringify!($name))),*];
+        pub(crate) const NAMES: &[&str] =
+            &[$(concat!("System`", short_name!($name $(, $text)?))),*];
+    };
+}
+
+/// The short name of a constant: its own, or the one written after it.
+macro_rules! short_name {
+    ($name:ident) => {
+        stringify!($name)
+    };
+    ($name:ident, $text:literal) => {
+        $text
     };
 }
 
@@ -99,6 +112,10 @@ system_symbols! {
 
     // Output forms and the session (the REPL recognizes these).
     FullForm, InputForm, TeXForm, Quit, Exit,
+
+    // Evaluation (RFC 0007).
+    DollarAborted = "$Aborted", DollarRecursionLimit = "$RecursionLimit",
+    DollarIterationLimit = "$IterationLimit",
 
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,

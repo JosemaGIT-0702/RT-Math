@@ -144,13 +144,30 @@ RT-Math follows Mathematica's standard evaluation sequence:
 evaluations count towards `$RecursionLimit`. What exactly counts is
 Mathematica's: it evaluates a 10⁴-deep tree of a head without definitions
 without reaching a recursion limit of 1024, so plain descent into arguments
-does not count (pinned down against Mathematica in the evaluator step).
+does not count. Measured against Mathematica 15 *(2026-12-15)*:
+
+- **`$RecursionLimit`** counts an evaluation started while evaluating the
+  result of a rule, and one a built-in starts for its held arguments
+  (`CompoundExpression`, `Module`, `Table`): `g[n_] := 1 + g[n - 1]`,
+  `a[n_] := {a[n - 1]}` and `a[n_] := Module[{}, a[n - 1]]` each use one
+  level per call. Evaluating the parts of an expression as written uses
+  none, however deep. A statement starts at level 0, so `g[n]` evaluates
+  up to `n = $RecursionLimit`; in Mathematica the code around the
+  statement (the front end's or a `Block`) uses a few levels first.
+- **`$IterationLimit`** counts the evaluations of one expression, the
+  first included: `h[n_] := h[n - 1]` with a limit of 20 stops at the 20th
+  rule applied. A tail call such as `h[n - 1]` or `If[c, h[n - 1]]` uses
+  iterations, not recursion levels.
+
 Reaching either limit ends the whole evaluation with a **`Failure`**
 *(decided 2026-12-11; Mathematica 15 gives
-`TerminatedEvaluation["RecursionLimit"]`)*. A separate **depth guard**,
-derived from the evaluation thread's stack size and the measured stack use
-per level (as for the parser's nesting limit), turns an expression too deep
-to evaluate into a `Failure` instead of a stack overflow.
+`TerminatedEvaluation["RecursionLimit"]`)*. A separate **depth guard**
+turns an expression too deep to evaluate into a `Failure` instead of a stack
+overflow. It compares the address of a local variable with the one at the
+start of the statement, so it measures the stack really used, whatever the
+build profile or a built-in's frames cost, and stops 16 MiB before the end
+of the evaluation thread's stack; a 10⁵-deep expression without
+definitions evaluates.
 
 ### Definitions
 
