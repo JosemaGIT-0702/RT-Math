@@ -6,14 +6,31 @@
 
 //! Built-ins that control evaluation.
 
+use rtm_core::Attribute::{HoldAll, Protected, ReadProtected};
 use rtm_core::{Expr, system};
 
+use super::{Builtin, Outcome};
 use crate::eval::{self, Evaluator};
+
+pub(super) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        symbol: system::Evaluate,
+        attributes: &[Protected],
+        messages: &[],
+        function: Some(evaluate),
+    },
+    Builtin {
+        symbol: system::CompoundExpression,
+        attributes: &[HoldAll, Protected, ReadProtected],
+        messages: &[],
+        function: Some(compound_expression),
+    },
+];
 
 /// `Evaluate[x]` is `x`, once evaluated; `Evaluate[a, b]` is
 /// `Sequence[a, b]`. (In a held argument the evaluator handles it.)
-pub(crate) fn evaluate(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Option<Expr>> {
-    Ok(Some(match e.args() {
+fn evaluate(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    Ok(Outcome::Value(match e.args() {
         [x] => x.clone(),
         args => Expr::normal(system::Sequence, args.iter().cloned()),
     }))
@@ -21,10 +38,10 @@ pub(crate) fn evaluate(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Option<E
 
 /// `a; b; c` evaluates `a`, `b` and `c` in turn and gives the value of
 /// `c`; `CompoundExpression[]` gives `Null`.
-pub(crate) fn compound_expression(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Option<Expr>> {
+fn compound_expression(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     let mut value = Expr::symbol(system::Null);
     for a in e.args() {
         value = ev.evaluate_nested(a)?;
     }
-    Ok(Some(value))
+    Ok(Outcome::Value(value))
 }

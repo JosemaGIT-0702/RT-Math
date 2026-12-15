@@ -92,6 +92,19 @@ impl Session {
         }
     }
 
+    /// Gives `id` the attributes `attributes`. Expressions evaluated before
+    /// are evaluated again: the change may change their values.
+    pub(crate) fn set_attributes(
+        &mut self,
+        id: rtm_core::SymbolId,
+        attributes: rtm_core::Attributes,
+    ) {
+        if self.symbols.attributes(id) != attributes {
+            self.symbols.set_attributes(id, attributes);
+            self.stamp = EvalStamp::fresh();
+        }
+    }
+
     /// Evaluates a top-level statement.
     fn evaluate(&mut self, e: &Expr) -> Expr {
         Evaluator::top(self, e)

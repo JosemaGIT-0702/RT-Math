@@ -28,20 +28,30 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 //!
+//! # Built-in functions
+//!
+//! Built-ins register in a table, each with its attributes, its messages
+//! and its Rust function, or none for a symbol that stands for itself
+//! (`List`, `Hold`, `Rule`, the pattern heads). Every other reserved
+//! ``System` `` name is `Protected` only, and calling it gives a `Failure`
+//! with `General::unavail` (RFC 0007, "Built-in names"). An error makes a
+//! call's value a `Failure` in Mathematica's layout (RFC 0002, deviation
+//! 15).
+//!
 //! # Not yet
 //!
 //! Phase 2 builds the evaluator in steps (RFC 0007, "Phase 2 steps"). So
-//! far the evaluator follows Mathematica's evaluation sequence (holding,
-//! `Evaluate`, `Unevaluated`, `Sequence`, stamps, `$IterationLimit`,
-//! `$RecursionLimit`, aborts), with only the attributes of the symbols that
-//! control evaluation and two built-ins, `Evaluate` and
-//! `CompoundExpression`. Still to come in step 5: the registration table of
-//! built-ins with their attributes and messages, `Flat`, `Orderless` and
-//! `Listable`, and `Failure` values with messages (a limit gives a bare
-//! `Failure["RecursionLimit", <||>]` for now).
+//! far it follows Mathematica's evaluation sequence (holding, `Evaluate`,
+//! `Unevaluated`, `Sequence`, stamps, `$IterationLimit`, `$RecursionLimit`,
+//! aborts) and has `Evaluate`, `CompoundExpression`, `Attributes`,
+//! `SetAttributes` and `ClearAttributes`. Still to come in step 5: `Flat`,
+//! `Orderless` and `Listable` (so `Attributes[{f, g}]` fails for now), and
+//! messages: a `Failure` is not printed yet, and a limit gives a bare
+//! `Failure["RecursionLimit", <||>]`.
 
 mod builtins;
 mod eval;
+mod failure;
 mod kernel;
 mod session;
 

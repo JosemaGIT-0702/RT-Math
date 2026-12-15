@@ -31,7 +31,7 @@ mod limits;
 
 use rtm_core::{Attribute, Attributes, Expr, ExprKind, system};
 
-use crate::builtins;
+use crate::builtins::{Kind, Outcome, REGISTRY, unavailable};
 use crate::session::Session;
 
 use limits::StackGuard;
@@ -190,16 +190,25 @@ impl<'s> Evaluator<'s> {
 
     /// The result of the rule for `e` that applies, if any.
     fn apply(&mut self, e: &Expr, attributes: Attributes) -> Result<Option<Expr>> {
-        let Some(function) = e.head().and_then(Expr::as_symbol).and_then(builtins::find) else {
+        let Some(f) = e.head().and_then(Expr::as_symbol) else {
             return Ok(None);
         };
-        if attributes.contains(Attribute::HoldAllComplete) {
-            return function(self, e);
-        }
-        match stripped(e) {
-            Some(bare) => function(self, &bare),
-            None => function(self, e),
-        }
+        let function = match REGISTRY.kind(f) {
+            Kind::Plain | Kind::Inert => return Ok(None),
+            Kind::Unavailable => return Ok(Some(unavailable(f).expr())),
+            Kind::Function(function) => function,
+        };
+        let bare = if attributes.contains(Attribute::HoldAllComplete) {
+            None
+        } else {
+            stripped(e)
+        };
+        let outcome = function(self, bare.as_ref().unwrap_or(e))?;
+        Ok(match outcome {
+            Outcome::Unevaluated => None,
+            Outcome::Value(value) => Some(value),
+            Outcome::Failed(failure) => Some(failure.expr()),
+        })
     }
 
     /// One level deeper for `$RecursionLimit`.

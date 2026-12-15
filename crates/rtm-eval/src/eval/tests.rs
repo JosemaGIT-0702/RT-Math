@@ -10,7 +10,7 @@ use std::time::Duration;
 use rtm_core::{Expr, SymbolId, system};
 
 use super::*;
-use crate::builtins::Function;
+use crate::builtins::{Function, Outcome};
 use crate::kernel::{Event, Input, Kernel};
 
 /// Built-ins for these tests, in ``Global` ``.
@@ -24,7 +24,7 @@ pub(crate) fn builtin(id: SymbolId) -> Option<Function> {
         "testNest" => test_nest,
         "testBusy" => test_busy,
         "testHead" => test_head,
-        "testNone" => |_, _| Ok(None),
+        "testNone" => |_, _| Ok(Outcome::Unevaluated),
         _ => return None,
     })
 }
@@ -42,9 +42,9 @@ fn global(short: &str) -> Expr {
 
 /// `testDown[n]` is `testDown[n - 1]`, and `testDown[0]` is 0: a tail
 /// call, for `$IterationLimit`.
-fn test_down(_: &mut Evaluator<'_>, e: &Expr) -> Result<Option<Expr>> {
+fn test_down(_: &mut Evaluator<'_>, e: &Expr) -> Result<Outcome> {
     let n = int(&e.args()[0]);
-    Ok(Some(if n == 0 {
+    Ok(Outcome::Value(if n == 0 {
         Expr::from(0)
     } else {
         Expr::normal(e.head().unwrap().clone(), [Expr::from(n - 1)])
@@ -53,9 +53,9 @@ fn test_down(_: &mut Evaluator<'_>, e: &Expr) -> Result<Option<Expr>> {
 
 /// `testNest[n]` is `w[testNest[n - 1]]`, and `testNest[0]` is 0: a
 /// recursion, for `$RecursionLimit`.
-fn test_nest(_: &mut Evaluator<'_>, e: &Expr) -> Result<Option<Expr>> {
+fn test_nest(_: &mut Evaluator<'_>, e: &Expr) -> Result<Outcome> {
     let n = int(&e.args()[0]);
-    Ok(Some(if n == 0 {
+    Ok(Outcome::Value(if n == 0 {
         Expr::from(0)
     } else {
         let inner = Expr::normal(e.head().unwrap().clone(), [Expr::from(n - 1)]);
@@ -64,7 +64,7 @@ fn test_nest(_: &mut Evaluator<'_>, e: &Expr) -> Result<Option<Expr>> {
 }
 
 /// `testBusy[]` runs until aborted.
-fn test_busy(ev: &mut Evaluator<'_>, _: &Expr) -> Result<Option<Expr>> {
+fn test_busy(ev: &mut Evaluator<'_>, _: &Expr) -> Result<Outcome> {
     loop {
         ev.check_abort()?;
         thread::sleep(Duration::from_millis(1));
@@ -72,8 +72,11 @@ fn test_busy(ev: &mut Evaluator<'_>, _: &Expr) -> Result<Option<Expr>> {
 }
 
 /// `testHead[x]` is the head of `x` as the built-in sees it.
-fn test_head(_: &mut Evaluator<'_>, e: &Expr) -> Result<Option<Expr>> {
-    Ok(e.args().first().and_then(Expr::head).cloned())
+fn test_head(_: &mut Evaluator<'_>, e: &Expr) -> Result<Outcome> {
+    Ok(match e.args().first().and_then(Expr::head) {
+        Some(head) => Outcome::Value(head.clone()),
+        None => Outcome::Unevaluated,
+    })
 }
 
 /// The value of `input`, printed.

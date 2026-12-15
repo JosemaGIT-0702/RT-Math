@@ -66,6 +66,19 @@ macro_rules! short_name {
 /// The reserved names: short names, one per line, with `#` comment lines.
 const RESERVED: &str = include_str!("system/names.txt");
 
+/// The reserved ``System` `` symbols, the constants first. They are interned
+/// before any other symbol, so they are the ids from 0 up, and
+/// [`is_reserved`] is a comparison.
+pub fn reserved_ids() -> impl ExactSizeIterator<Item = SymbolId> {
+    (0..crate::symbol::reserved_count())
+        .map(|i| SymbolId::from_index(u32::try_from(i).expect("a few thousand names")))
+}
+
+/// Whether `id` is a reserved ``System` `` symbol.
+pub fn is_reserved(id: SymbolId) -> bool {
+    id.index() < crate::symbol::reserved_count()
+}
+
 /// The short names of the reserved ``System` `` symbols, in byte order.
 pub(crate) fn reserved() -> impl Iterator<Item = &'static str> {
     RESERVED
@@ -115,7 +128,7 @@ system_symbols! {
 
     // Evaluation (RFC 0007).
     DollarAborted = "$Aborted", DollarRecursionLimit = "$RecursionLimit",
-    DollarIterationLimit = "$IterationLimit",
+    DollarIterationLimit = "$IterationLimit", Attributes, SetAttributes, ClearAttributes,
 
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,

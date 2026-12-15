@@ -8,7 +8,9 @@
 //! definitions from Phase 2 step 6. Kept per session, never in the global
 //! symbol table (RFC 0001).
 
-use rtm_core::{Attribute, Attributes, SymbolId, system};
+use rtm_core::{Attributes, SymbolId};
+
+use crate::builtins::REGISTRY;
 
 /// The per-symbol state of a session, indexed by symbol id.
 #[derive(Debug, Clone)]
@@ -16,36 +18,13 @@ pub(crate) struct Symbols {
     attributes: Vec<Attributes>,
 }
 
-/// The attributes of the symbols that control evaluation, as in
-/// Mathematica, until built-ins register their own (Phase 2 step 5c).
-const CONTROL: &[(SymbolId, &[Attribute])] = {
-    use Attribute::{HoldAll, HoldAllComplete, HoldFirst, HoldRest, SequenceHold};
-    &[
-        (system::Hold, &[HoldAll]),
-        (system::HoldForm, &[HoldAll]),
-        (system::HoldComplete, &[HoldAllComplete]),
-        (system::HoldPattern, &[HoldAll]),
-        (system::Unevaluated, &[HoldAllComplete]),
-        (system::CompoundExpression, &[HoldAll]),
-        (system::Function, &[HoldAll]),
-        (system::Condition, &[HoldAll]),
-        (system::Pattern, &[HoldFirst]),
-        (system::Rule, &[SequenceHold]),
-        (system::RuleDelayed, &[HoldRest, SequenceHold]),
-        (system::Set, &[HoldFirst, SequenceHold]),
-        (system::SetDelayed, &[HoldAll, SequenceHold]),
-    ]
-};
-
 impl Symbols {
+    /// The symbols of a new session: the reserved names with their
+    /// registered attributes (RFC 0007, "Built-in names").
     pub(crate) fn new() -> Symbols {
-        let mut symbols = Symbols {
-            attributes: Vec::new(),
-        };
-        for &(id, attributes) in CONTROL {
-            symbols.set_attributes(id, Attributes::of(attributes));
+        Symbols {
+            attributes: REGISTRY.attributes().to_vec(),
         }
-        symbols
     }
 
     /// The attributes of `id`.

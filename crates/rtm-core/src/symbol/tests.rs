@@ -259,6 +259,14 @@ fn reserved_names_exist_from_the_start() {
     }
     // Not implemented yet, but reserved.
     assert!(SymbolId::lookup("System`Integrate").is_some());
+    // They are the first ids.
+    let ids: Vec<SymbolId> = system::reserved_ids().collect();
+    assert_eq!(ids.len(), names.len());
+    assert!(ids.iter().all(|&id| system::is_reserved(id)));
+    assert!(ids.iter().all(|id| id.name().context() == "System`"));
+    assert!(!system::is_reserved(
+        SymbolId::intern("Global`notReserved").unwrap()
+    ));
 }
 
 // --- Counting and releasing temporary symbols ---

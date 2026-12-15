@@ -488,6 +488,9 @@ struct Names {
 struct Table {
     names: RwLock<Names>,
     chunks: [OnceLock<Box<[OnceLock<Entry>]>>; CHUNKS],
+    /// How many reserved ``System` `` names there are: they have the ids
+    /// below this.
+    reserved: usize,
 }
 
 /// Chunk and offset of the slot for `index`.
@@ -498,13 +501,14 @@ fn locate(index: u32) -> (usize, usize) {
 }
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| {
-    let table = Table {
+    let mut table = Table {
         names: RwLock::new(Names {
             ids: HashMap::new(),
             len: 0,
             free: Vec::new(),
         }),
         chunks: [const { OnceLock::new() }; CHUNKS],
+        reserved: 0,
     };
     // The constants first, so their ids match, then the other reserved
     // names, all under one lock in a map with room for them. A test checks
@@ -526,9 +530,17 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
             table.insert(&mut names, &full, SYSTEM.len(), false);
         }
     }
+    let reserved = names.len as usize;
     drop(names);
+    table.reserved = reserved;
     table
 });
+
+/// How many reserved ``System` `` names there are: they have the ids
+/// `0..reserved_count()`.
+pub(crate) fn reserved_count() -> usize {
+    TABLE.reserved
+}
 
 impl Table {
     // The lock only guards the map; every state it is held in is
