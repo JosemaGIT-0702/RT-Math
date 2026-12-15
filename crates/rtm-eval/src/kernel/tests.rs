@@ -17,6 +17,7 @@ fn events(kernel: &Kernel, input: impl Into<Input>) -> Vec<String> {
         .map(|event| match event {
             Event::Result(e) => kernel.input_form(&e),
             Event::SyntaxError(error) => format!("syntax error: {error}"),
+            Event::Message(message) => format!("message: {message}"),
         })
         .collect()
 }

@@ -4,15 +4,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use crate::kernel::{Event, Kernel};
+use rtm_lang::Contexts;
 
-/// The value of the last statement of `input`, printed.
+use crate::kernel::Kernel;
+use crate::testing::{failure, run};
+
+/// The value of the last statement of `input`, printed briefly.
 fn value(kernel: &Kernel, input: &str) -> String {
-    let events: Vec<Event> = kernel.evaluate(input).collect();
-    match events.last() {
-        Some(Event::Result(e)) => kernel.input_form(e),
-        other => panic!("{input}: {other:?}"),
-    }
+    let mut values = run(kernel, input).values;
+    values.pop().unwrap_or_else(|| panic!("{input}: no value"))
 }
 
 /// The heads these tests use and their attributes, set up first.
@@ -24,12 +24,6 @@ SetAttributes[orc, {Orderless, HoldAllComplete}]; SetAttributes[lic, {Listable, 
 SetAttributes[fo, {Flat, Orderless}]; SetAttributes[lo, {Listable, Orderless}];
 SetAttributes[nf, NumericFunction]; SetAttributes[nfl, {NumericFunction, Listable}]
 ";
-
-fn failure(f: &str, tag: &str, params: &str) -> String {
-    format!(
-        "Failure[\"{tag}\", <|\"MessageTemplate\" :> {f}::{tag}, \"MessageParameters\" -> {{{params}}}|>]"
-    )
-}
 
 /// `(input, value)`, Mathematica's values with `(a; b)` for `1 + 1`.
 const CASES: &[(&str, &str)] = &[
@@ -156,8 +150,15 @@ fn failures_pass_through_numeric_functions() {
     let one = failure("General", "unavail", "Integrate");
     // The failure is the value.
     assert_eq!(value(&kernel, "nf[a, Integrate[x]]"), one);
-    // The same failure twice is one.
-    assert_eq!(value(&kernel, "nf[Integrate[x], Integrate[y]]"), one);
+    // The same failure twice is one: here the same call, given as an
+    // expression, so without locations.
+    let twice = rtm_lang::parse("nf[Integrate[x], Integrate[x]]", &Contexts::default()).unwrap();
+    assert_eq!(run(&kernel, twice).values, [one.as_str()]);
+    // Written twice, the calls fail at two places: two failures.
+    assert_eq!(
+        value(&kernel, "nf[Integrate[x], Integrate[x]]"),
+        format!("Failure[\"Multiple\", <|\"Failures\" -> {{{one}, {one}}}|>]")
+    );
     // Different ones combine, flat.
     let two = failure("General", "unavail", "Sin");
     let three = failure("General", "unavail", "Cos");

@@ -7,14 +7,19 @@
 //! A session: everything a running RT-Math program changes (RFC 0007,
 //! "Sessions"). It lives on the kernel's thread and nowhere else.
 
+mod messages;
 mod symbols;
 
-use rtm_core::{EvalStamp, Expr};
-use rtm_lang::{Contexts, Parser};
+use std::sync::mpsc::Sender;
 
-use crate::eval::Evaluator;
+use rtm_core::{EvalStamp, system};
+use rtm_lang::{Contexts, Parsed, Parser, Warning};
+
+use crate::eval::{Evaluator, Source};
+use crate::failure::{Failure, Severity, location};
 use crate::kernel::{AbortHandle, Event, Input, Request};
 
+pub(crate) use messages::Log;
 pub(crate) use symbols::Symbols;
 
 /// The settings of a session, with Mathematica's names and defaults.
@@ -55,6 +60,10 @@ pub(crate) struct Session {
     pub(crate) settings: Settings,
     pub(crate) abort: AbortHandle,
     pub(crate) symbols: Symbols,
+    /// The messages of the statement being evaluated.
+    pub(crate) log: Log,
+    /// Where the events of the input being evaluated go.
+    events: Option<Sender<Event>>,
 }
 
 impl Session {
@@ -65,6 +74,8 @@ impl Session {
             settings: Settings::default(),
             abort,
             symbols: Symbols::new(),
+            log: Log::default(),
+            events: None,
         }
     }
 
@@ -73,23 +84,64 @@ impl Session {
     /// still happen, in order.
     pub(crate) fn run(&mut self, request: Request) {
         self.abort.clear();
-        let send = |event| {
-            let _ = request.events.send(event);
-        };
+        self.events = Some(request.events);
         match request.input {
-            Input::Expr(e) => send(Event::Result(self.evaluate(&e))),
+            Input::Expr(e) => {
+                self.start_statement();
+                let value = Evaluator::top(self, &e, None);
+                self.send(Event::Result(value));
+            }
             Input::Source(src) => {
-                let mut parser = Parser::new(&src);
+                // Spans give the failures their locations.
+                let mut parser = Parser::new(&src).with_spans();
                 // Each statement is read with the contexts the ones before
                 // left.
                 while let Some(statement) = parser.next_statement(&self.contexts) {
                     match statement {
-                        Ok(parsed) => send(Event::Result(self.evaluate(&parsed.expr))),
-                        Err(error) => send(Event::SyntaxError(error)),
+                        Ok(parsed) => self.statement(&src, &parsed),
+                        Err(error) => self.send(Event::SyntaxError(error)),
                     }
                 }
             }
         }
+        self.events = None;
+    }
+
+    /// Evaluates the statement `parsed`, read from `text`, and sends its
+    /// messages and value.
+    fn statement(&mut self, text: &str, parsed: &Parsed) {
+        self.start_statement();
+        for warning in &parsed.warnings {
+            self.syntax_warning(text, warning);
+        }
+        let source = Source {
+            text,
+            spans: &parsed.spans,
+            statement: parsed.span,
+        };
+        let value = Evaluator::top(self, &parsed.expr, Some(source));
+        self.send(Event::Result(value));
+    }
+
+    /// Empties the log: `$MessageList` and `$MessageFailures` describe the
+    /// statement being evaluated.
+    fn start_statement(&mut self) {
+        if !self.log.is_empty() {
+            self.log = Log::default();
+            // Their values changed.
+            self.stamp = EvalStamp::fresh();
+        }
+    }
+
+    /// Issues a parse warning as the message `Syntax::tag`, with RT-Math's
+    /// text.
+    fn syntax_warning(&mut self, text: &str, warning: &Warning) {
+        let (symbol, tag) = warning.kind().message_name();
+        debug_assert_eq!(symbol, "Syntax");
+        let mut failure = Failure::new(system::Syntax, tag, []);
+        failure.location = Some(location(text, warning.span()));
+        let words = warning.to_string();
+        self.message(&failure, Severity::Warning, Some(&words));
     }
 
     /// Gives `id` the attributes `attributes`. Expressions evaluated before
@@ -103,10 +155,5 @@ impl Session {
             self.symbols.set_attributes(id, attributes);
             self.stamp = EvalStamp::fresh();
         }
-    }
-
-    /// Evaluates a top-level statement.
-    fn evaluate(&mut self, e: &Expr) -> Expr {
-        Evaluator::top(self, e)
     }
 }

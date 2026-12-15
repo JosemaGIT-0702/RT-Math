@@ -18,14 +18,37 @@
 //!   stack than it has stops instead of crashing the process.
 //! - An abort, asked for through an `AbortHandle`.
 //!
-//! Each ends the whole statement: a limit gives a `Failure`, an abort
-//! `$Aborted`.
+//! Each ends the whole statement: a limit gives a `Failure` and its
+//! message, an abort `$Aborted`.
 
 use std::hint::black_box;
 
-use rtm_core::{Expr, system};
+use rtm_core::{SymbolId, system};
 
+use crate::builtins::{MessageText, error};
+use crate::failure::{Failure, count};
 use crate::kernel::STACK_SIZE;
+use crate::session::Settings;
+
+/// The limits' messages: Mathematica's, and RT-Math's own for the stack
+/// (Mathematica's kernel crashes instead).
+pub(crate) const MESSAGES: &[(SymbolId, &[MessageText])] = &[
+    (
+        system::DollarRecursionLimit,
+        &[error("reclim", "Recursion depth of `1` exceeded.")],
+    ),
+    (
+        system::DollarIterationLimit,
+        &[error("itlim", "Iteration limit of `1` exceeded.")],
+    ),
+    (
+        system::General,
+        &[error(
+            "stack",
+            "The evaluation nests too deeply for the kernel's stack.",
+        )],
+    ),
+];
 
 /// Why an evaluation stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,18 +64,24 @@ pub(crate) enum Stop {
 }
 
 impl Stop {
-    /// The value of a statement stopped for this reason.
-    ///
-    /// The `Failure`s get their messages in Phase 2 step 5e.
-    pub(crate) fn value(self) -> Expr {
-        let tag = match self {
-            Stop::Aborted => return Expr::symbol(system::DollarAborted),
-            Stop::RecursionLimit => "RecursionLimit",
-            Stop::IterationLimit => "IterationLimit",
-            Stop::StackLimit => "StackLimit",
-        };
-        let empty = Expr::association([]).expect("no rules");
-        Expr::normal(system::Failure, [Expr::string(tag), empty])
+    /// The failure of a statement stopped for this reason, with the
+    /// session's `settings`; `None` for an abort, whose value is
+    /// `$Aborted`.
+    pub(crate) fn failure(self, settings: &Settings) -> Option<Failure> {
+        Some(match self {
+            Stop::Aborted => return None,
+            Stop::RecursionLimit => Failure::new(
+                system::DollarRecursionLimit,
+                "reclim",
+                [count(settings.recursion_limit)],
+            ),
+            Stop::IterationLimit => Failure::new(
+                system::DollarIterationLimit,
+                "itlim",
+                [count(settings.iteration_limit)],
+            ),
+            Stop::StackLimit => Failure::new(system::General, "stack", []),
+        })
     }
 }
 

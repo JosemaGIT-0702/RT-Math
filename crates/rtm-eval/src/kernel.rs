@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle};
 use rtm_core::Expr;
 use rtm_lang::ParseError;
 
+use crate::failure::Message;
 use crate::session::Session;
 
 /// The stack of the evaluation thread: 256 MiB, reserved but only used as
@@ -91,6 +92,9 @@ impl From<Expr> for Input {
 pub enum Event {
     /// The value of a statement.
     Result(Expr),
+    /// A message, issued while a statement was read or evaluated; it comes
+    /// before the statement's value.
+    Message(Message),
     /// The source could not be read from here on; the statements before
     /// were evaluated.
     SyntaxError(ParseError),

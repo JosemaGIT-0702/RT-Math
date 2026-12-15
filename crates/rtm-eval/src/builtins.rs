@@ -19,6 +19,7 @@
 mod association;
 mod attributes;
 mod control;
+mod messages;
 mod structure;
 
 use std::collections::HashMap;
@@ -27,7 +28,7 @@ use std::sync::LazyLock;
 use rtm_core::{Attribute, Attributes, Expr, SymbolId, system};
 
 use crate::eval::{self, Evaluator};
-use crate::failure::Failure;
+use crate::failure::{Failure, Severity};
 
 /// A built-in symbol, as it registers.
 #[derive(Debug)]
@@ -38,29 +39,25 @@ pub(crate) struct Builtin {
     pub(crate) attributes: &'static [Attribute],
     /// The messages issued under its name. A message not found under the
     /// symbol is looked for under `General`, as in Mathematica.
-    pub(crate) messages: &'static [Message],
+    pub(crate) messages: &'static [MessageText],
     /// What a call does; `None` for a symbol whose calls stay as they are.
     pub(crate) function: Option<Function>,
+    /// The value of the symbol itself, for a variable such as
+    /// `$MessageList`.
+    pub(crate) value: Option<Value>,
 }
 
-/// A message text, `` `1` `` and so on standing for its parameters.
+/// A message's text, `` `1` `` and so on standing for its parameters, and
+/// what it reports.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "messages print in step 5e"))]
-pub(crate) struct Message {
+pub(crate) struct MessageText {
     pub(crate) tag: &'static str,
     pub(crate) text: &'static str,
     pub(crate) severity: Severity,
 }
 
-/// What a message reports (RFC 0007, "Messages and failures").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Severity {
-    /// The call cannot be done: it evaluates to a `Failure`.
-    Error,
-    /// Something to know: the call's value is Mathematica's.
-    #[expect(dead_code, reason = "warnings come with step 5e")]
-    Warning,
-}
+/// The value of a built-in variable.
+pub(crate) type Value = fn(&Evaluator<'_>) -> Expr;
 
 /// A built-in function: given the call, with its arguments evaluated as
 /// its attributes say, what it does.
@@ -89,10 +86,16 @@ const TABLE: &[&[Builtin]] = &[
     control::BUILTINS,
     attributes::BUILTINS,
     association::BUILTINS,
+    messages::BUILTINS,
 ];
 
+/// The messages of the evaluator itself, by symbol, whether the symbol is
+/// a built-in or not.
+const MESSAGES: &[&[(SymbolId, &[MessageText])]] =
+    &[crate::attributes::MESSAGES, crate::eval::MESSAGES];
+
 /// The messages of `General`, the fallback for every symbol.
-const GENERAL: &[Message] = &[
+const GENERAL: &[MessageText] = &[
     error(
         "argx",
         "`1` called with `2` arguments; 1 argument is expected.",
@@ -111,14 +114,31 @@ const GENERAL: &[Message] = &[
         "Argument `1` at position `2` is expected to be a symbol.",
     ),
     error("unavail", "`1` is not available in RT-Math yet."),
+    error(
+        "argm",
+        "`1` called with 0 arguments; `2` or more arguments are expected.",
+    ),
+    warning(
+        "stop",
+        "Further output of `1` will be suppressed during this calculation.",
+    ),
 ];
 
 /// An error message.
-pub(crate) const fn error(tag: &'static str, text: &'static str) -> Message {
-    Message {
+pub(crate) const fn error(tag: &'static str, text: &'static str) -> MessageText {
+    MessageText {
         tag,
         text,
         severity: Severity::Error,
+    }
+}
+
+/// A warning.
+pub(crate) const fn warning(tag: &'static str, text: &'static str) -> MessageText {
+    MessageText {
+        tag,
+        text,
+        severity: Severity::Warning,
     }
 }
 
@@ -140,8 +160,9 @@ pub(crate) enum Kind {
 pub(crate) struct Registry {
     /// By symbol index, for the reserved names.
     kinds: Vec<Kind>,
+    values: Vec<Option<Value>>,
     attributes: Vec<Attributes>,
-    messages: HashMap<(SymbolId, &'static str), &'static Message>,
+    messages: HashMap<(SymbolId, &'static str), &'static MessageText>,
 }
 
 /// The registry, the same for every session.
@@ -152,6 +173,7 @@ impl Registry {
         let reserved = system::reserved_ids().len();
         let mut registry = Registry {
             kinds: vec![Kind::Unavailable; reserved],
+            values: vec![None; reserved],
             attributes: vec![Attributes::of(&[Attribute::Protected]); reserved],
             messages: HashMap::new(),
         };
@@ -160,8 +182,7 @@ impl Registry {
                 .messages
                 .insert((system::General, message.tag), message);
         }
-        // Messages of the evaluator itself, under symbols registered or not.
-        for &(symbol, messages) in crate::attributes::MESSAGES {
+        for &(symbol, messages) in MESSAGES.iter().copied().flatten() {
             for message in messages {
                 registry.messages.insert((symbol, message.tag), message);
             }
@@ -170,6 +191,7 @@ impl Registry {
             let i = builtin.symbol.index();
             assert!(system::is_reserved(builtin.symbol), "{builtin:?}");
             registry.kinds[i] = builtin.function.map_or(Kind::Inert, Kind::Function);
+            registry.values[i] = builtin.value;
             registry.attributes[i] = Attributes::of(builtin.attributes);
             for message in builtin.messages {
                 registry
@@ -191,14 +213,23 @@ impl Registry {
         }
     }
 
+    /// The message `symbol::tag` registered under `symbol` itself.
+    pub(crate) fn own_message(&self, symbol: SymbolId, tag: &str) -> Option<&'static MessageText> {
+        self.messages.get(&(symbol, tag)).copied()
+    }
+
+    /// The value of the built-in variable `id`, if it is one.
+    pub(crate) fn value(&self, id: SymbolId) -> Option<Value> {
+        self.values.get(id.index()).copied().flatten()
+    }
+
     /// The attributes the reserved names start with, by symbol index.
     pub(crate) fn attributes(&self) -> &[Attributes] {
         &self.attributes
     }
 
     /// The message `symbol::tag`, or `General::tag`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "messages print in step 5e"))]
-    pub(crate) fn message(&self, symbol: SymbolId, tag: &str) -> Option<&'static Message> {
+    pub(crate) fn message(&self, symbol: SymbolId, tag: &str) -> Option<&'static MessageText> {
         self.messages
             .get(&(symbol, tag))
             .or_else(|| self.messages.get(&(system::General, tag)))

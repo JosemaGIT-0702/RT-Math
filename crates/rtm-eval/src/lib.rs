@@ -36,18 +36,20 @@
 //! ``System` `` name is `Protected` only, and calling it gives a `Failure`
 //! with `General::unavail` (RFC 0007, "Built-in names"). An error makes a
 //! call's value a `Failure` in Mathematica's layout (RFC 0002, deviation
-//! 15).
+//! 15), and its message is sent as an [`Event::Message`] before the value.
 //!
 //! # Not yet
 //!
 //! Phase 2 builds the evaluator in steps (RFC 0007, "Phase 2 steps"). So
 //! far it follows Mathematica's evaluation sequence (holding, `Evaluate`,
 //! `Unevaluated`, `Sequence`, `Flat`, `Listable`, `Orderless`, stamps,
-//! `$IterationLimit`, `$RecursionLimit`, aborts) and has `Evaluate`,
-//! `CompoundExpression`, `Attributes`, `SetAttributes`, `ClearAttributes`
-//! and `Association` (which makes `<|…|>`; functions on associations come
-//! in step 10). Still to come in step 5: messages. A `Failure` is not
-//! printed yet, and a limit gives a bare `Failure["RecursionLimit", <||>]`.
+//! `$IterationLimit`, `$RecursionLimit`, aborts), issues messages (printed
+//! as [`Event::Message`], logged in `$MessageList` and `$MessageFailures`,
+//! located in the source) and has `Evaluate`, `CompoundExpression`,
+//! `Attributes`, `SetAttributes`, `ClearAttributes`, `Association` (which
+//! makes `<|…|>`; functions on associations come in step 10), `Message`
+//! and `MessageName`. Message texts defined by programs come with
+//! definitions (step 6); `Off`, `On`, `Quiet` and `Check` with step 10.
 
 mod attributes;
 mod builtins;
@@ -55,5 +57,8 @@ mod eval;
 mod failure;
 mod kernel;
 mod session;
+#[cfg(test)]
+mod testing;
 
+pub use failure::{Message, Severity};
 pub use kernel::{AbortHandle, Evaluation, Event, Input, Kernel};

@@ -19,6 +19,7 @@ pub(super) const BUILTINS: &[Builtin] = &[Builtin {
     attributes: &[HoldAllComplete, Protected],
     messages: &[],
     function: Some(association),
+    value: None,
 }];
 
 /// `Association[rules…]`, as in Mathematica: it evaluates its arguments

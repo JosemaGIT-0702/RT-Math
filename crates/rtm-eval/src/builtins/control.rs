@@ -18,12 +18,14 @@ pub(super) const BUILTINS: &[Builtin] = &[
         attributes: &[Protected],
         messages: &[],
         function: Some(evaluate),
+        value: None,
     },
     Builtin {
         symbol: system::CompoundExpression,
         attributes: &[HoldAll, Protected, ReadProtected],
         messages: &[],
         function: Some(compound_expression),
+        value: None,
     },
 ];
 

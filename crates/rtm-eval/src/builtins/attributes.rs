@@ -27,18 +27,21 @@ pub(super) const BUILTINS: &[Builtin] = &[
             error("locked", "Symbol `1` is locked."),
         ],
         function: Some(attributes),
+        value: None,
     },
     Builtin {
         symbol: system::SetAttributes,
         attributes: &[HoldFirst, Protected],
         messages: &[],
         function: Some(set_attributes),
+        value: None,
     },
     Builtin {
         symbol: system::ClearAttributes,
         attributes: &[HoldFirst, Protected],
         messages: &[],
         function: Some(clear_attributes),
+        value: None,
     },
 ];
 

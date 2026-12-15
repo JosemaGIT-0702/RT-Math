@@ -81,8 +81,9 @@ A **session** holds everything a running RT-Math program changes:
   in the global symbol table);
 - `$Context` and `$ContextPath` (an `rtm-lang` `Contexts`);
 - the message log (`$MessageList` as in Mathematica, and `$MessageFailures`,
-  the failures logged for the last input), `Off`/`On` state and message
-  texts;
+  the failures logged so far for the statement being evaluated, as
+  `$MessageList` describes it *(decided 2026-12-15)*), `Off`/`On` state
+  and message texts;
 - settings: `$RecursionLimit` (1024), `$IterationLimit` (4096),
   `$MatchStepLimit` (10⁸, see "Pattern matching"), `$MaxResultSize` (see
   "Resource limits");
@@ -163,9 +164,10 @@ does not count. Measured against Mathematica 15 *(2026-12-15)*:
 
 Reaching either limit ends the whole evaluation with a **`Failure`**
 *(decided 2026-12-11; Mathematica 15 gives
-`TerminatedEvaluation["RecursionLimit"]`)*. A separate **depth guard**
-turns an expression too deep to evaluate into a `Failure` instead of a stack
-overflow. It compares the address of a local variable with the one at the
+`TerminatedEvaluation["RecursionLimit"]`)*, with Mathematica's message
+(`$RecursionLimit::reclim`, `$IterationLimit::itlim`). A separate **depth
+guard** turns an expression too deep to evaluate into a `Failure` with
+RT-Math's `General::stack` instead of a stack overflow. It compares the address of a local variable with the one at the
 start of the statement, so it measures the stack really used, whatever the
 build profile or a built-in's frames cost, and stops 16 MiB before the end
 of the evaluation thread's stack; a 10⁵-deep expression without
@@ -352,7 +354,16 @@ Rules and the functions using them are built-ins: `Rule`, `RuleDelayed`,
 - **Locations.** The parser records spans for single nodes in a side table
   (RFC 0002, "Parser implementation"); a `Failure` points to the nearest
   enclosing node that came from parsed text (file, line and column), else to
-  the top-level statement.
+  the top-level statement. It is written as Mathematica's `CodeParser`
+  writes a `Source`: `"Location" -> {{line, column}, {line, column}}`, from
+  the first character to the one just past the last, a `"File"` entry
+  joining it once files are read *(decided 2026-12-15)*. An expression
+  handed to the kernel as such has no location.
+- **Repeats.** As in Mathematica, a message prints at most three times in
+  a statement, the third followed by `General::stop`; the ones not printed
+  are not recorded. A `Failure` passed on by a `NumericFunction` head is
+  not issued again. A message issued with `Message[…]` has the severity
+  registered for it, and is an error when it has none.
 
 ### Associations
 
@@ -502,15 +513,16 @@ crates:
 4. `rtm-pattern`: matching without attributes.
 5. `rtm-eval`: sessions, the evaluation thread, the evaluation sequence,
    attributes, holding, `Sequence`, the built-in registration table,
-   `Failure` and basic messages.
+   `Failure` and basic messages, with their locations (brought forward
+   from step 10).
 6. Definitions and their order; rules and replacement functions.
 7. `Flat`, `Orderless` and `OneIdentity` matching.
 8. Arithmetic: canonical sums and products, powers and roots, the user
    order and display order, `Expand`, elementary functions, `N`, resource
    limits.
 9. Scoping, temporary-symbol collection and contexts.
-10. Messages in full (`Off`, `Quiet`, `Check`, locations), associations'
-    functions, unavailable names.
+10. Messages in full (`Off`, `Quiet`, `Check`, files in locations),
+    associations' functions, unavailable names.
 11. The REPL evaluates.
 12. Packages: `Get`, `Needs`, `./packages/`, the `SimpleCalculus` example;
     typo warnings and `Set` hints.
@@ -556,8 +568,9 @@ crates:
    Mathematica's times as the reference. See "Performance".
 
 2. **Names:** Resolved (2026-12-11): `$MaxResultSize` (bytes) for the size
-   limit; `$MessageFailures` for the failures logged for the last input,
-   next to Mathematica's `$MessageList`; ``General::unavail`` for a name
+   limit; `$MessageFailures` for the failures logged for the statement
+   being evaluated, next to Mathematica's `$MessageList` (an RT-Math name,
+   reserved in ``System` ``); ``General::unavail`` for a name
    RT-Math does not have yet; `"Multiple"` as the tag of a combined
    `Failure`.
 

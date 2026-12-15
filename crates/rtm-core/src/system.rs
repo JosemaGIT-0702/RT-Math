@@ -129,7 +129,8 @@ system_symbols! {
     // Evaluation (RFC 0007).
     DollarAborted = "$Aborted", DollarRecursionLimit = "$RecursionLimit",
     DollarIterationLimit = "$IterationLimit", Attributes, SetAttributes, ClearAttributes,
-    Thread,
+    Thread, Message, Syntax, DollarMessageList = "$MessageList",
+    DollarMessageFailures = "$MessageFailures",
 
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,

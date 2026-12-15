@@ -12,6 +12,7 @@ use rtm_core::{Expr, SymbolId, system};
 use super::*;
 use crate::builtins::{Function, Outcome};
 use crate::kernel::{Event, Input, Kernel};
+use crate::testing::{failure, run};
 
 /// Built-ins for these tests, in ``Global` ``.
 pub(crate) fn builtin(id: SymbolId) -> Option<Function> {
@@ -79,13 +80,11 @@ fn test_head(_: &mut Evaluator<'_>, e: &Expr) -> Result<Outcome> {
     })
 }
 
-/// The value of `input`, printed.
+/// The value of `input`, a single statement, printed briefly.
 fn value(kernel: &Kernel, input: impl Into<Input>) -> String {
-    let events: Vec<Event> = kernel.evaluate(input).collect();
-    match events.as_slice() {
-        [Event::Result(e)] => kernel.input_form(e),
-        other => panic!("{other:?}"),
-    }
+    let mut values = run(kernel, input).values;
+    assert_eq!(values.len(), 1, "{values:?}");
+    values.remove(0)
 }
 
 /// `(input, value)`: Mathematica's values, checked with `1 + 1` where
@@ -182,16 +181,16 @@ fn evaluates_as_mathematica() {
 fn iteration_limit() {
     let kernel = Kernel::start().unwrap();
     // testDown[n] applies n + 1 rules; the first evaluation counts too.
+    let itlim = failure("$IterationLimit", "itlim", "4096");
     assert_eq!(value(&kernel, "testDown[4094]"), "0");
+    let stopped = run(&kernel, "testDown[4095]");
+    assert_eq!(stopped.values, [itlim.as_str()]);
     assert_eq!(
-        value(&kernel, "testDown[4095]"),
-        "Failure[\"IterationLimit\", <||>]"
+        stopped.messages,
+        ["$IterationLimit::itlim: Iteration limit of 4096 exceeded."]
     );
     // A limit ends the whole statement, not only the expression.
-    assert_eq!(
-        value(&kernel, "f[testDown[5000], testDown[1]]"),
-        "Failure[\"IterationLimit\", <||>]"
-    );
+    assert_eq!(value(&kernel, "f[testDown[5000], testDown[1]]"), itlim);
     // Each expression has its own count.
     assert_eq!(value(&kernel, "{testDown[4000], testDown[4000]}"), "{0, 0}");
 }
@@ -202,9 +201,12 @@ fn recursion_limit() {
     // One level per call whose result nests the next.
     let nested = value(&kernel, "testNest[1024]");
     assert!(nested.starts_with("w[w["), "{nested}");
+    let reclim = failure("$RecursionLimit", "reclim", "1024");
+    let stopped = run(&kernel, "testNest[1025]");
+    assert_eq!(stopped.values, [reclim.as_str()]);
     assert_eq!(
-        value(&kernel, "testNest[1025]"),
-        "Failure[\"RecursionLimit\", <||>]"
+        stopped.messages,
+        ["$RecursionLimit::reclim: Recursion depth of 1024 exceeded."]
     );
     // Tail calls do not nest.
     assert_eq!(value(&kernel, "testDown[3000]"), "0");
@@ -213,7 +215,7 @@ fn recursion_limit() {
     for _ in 0..1100 {
         deep = Expr::normal(system::CompoundExpression, [global("x"), deep]);
     }
-    assert_eq!(value(&kernel, deep), "Failure[\"RecursionLimit\", <||>]");
+    assert_eq!(value(&kernel, deep), reclim);
 }
 
 #[test]
@@ -234,11 +236,12 @@ fn deep_expressions() {
     for _ in 0..2_900_000 {
         e = Expr::normal(f.clone(), [e]);
     }
-    let events: Vec<Event> = kernel.evaluate(e).collect();
-    let [Event::Result(failure)] = events.as_slice() else {
-        panic!()
-    };
-    assert_eq!(kernel.input_form(failure), "Failure[\"StackLimit\", <||>]");
+    let stopped = run(&kernel, e);
+    assert_eq!(stopped.values, [failure("General", "stack", "").as_str()]);
+    assert_eq!(
+        stopped.messages,
+        ["General::stack: The evaluation nests too deeply for the kernel's stack."]
+    );
 }
 
 #[test]

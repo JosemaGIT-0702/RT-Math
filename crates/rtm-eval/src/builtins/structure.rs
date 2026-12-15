@@ -23,6 +23,7 @@ const fn inert(symbol: SymbolId, attributes: &'static [Attribute]) -> Builtin {
         attributes,
         messages: &[],
         function: None,
+        value: None,
     }
 }
 
@@ -40,7 +41,6 @@ pub(super) const BUILTINS: &[Builtin] = &[
     inert(system::Rule, &[Protected, SequenceHold]),
     inert(system::RuleDelayed, &[HoldRest, Protected, SequenceHold]),
     inert(system::Failure, &[Protected, ReadProtected]),
-    inert(system::MessageName, &[HoldFirst, Protected, ReadProtected]),
     inert(system::General, &[Protected]),
     // Patterns.
     inert(system::Blank, &[Protected]),

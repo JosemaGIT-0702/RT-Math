@@ -7,30 +7,18 @@
 use rtm_core::{Attribute, system};
 
 use super::*;
-use crate::kernel::{Event, Input, Kernel};
+use crate::kernel::{Input, Kernel};
+use crate::testing::{failure, run};
 
-/// The values of the statements of `input`, printed.
+/// The values of the statements of `input`, printed briefly.
 fn values(kernel: &Kernel, input: impl Into<Input>) -> Vec<String> {
-    kernel
-        .evaluate(input)
-        .map(|event| match event {
-            Event::Result(e) => kernel.input_form(&e),
-            other => panic!("{other:?}"),
-        })
-        .collect()
+    run(kernel, input).values
 }
 
 fn value(kernel: &Kernel, input: &str) -> String {
     let mut values = values(kernel, input);
     assert_eq!(values.len(), 1, "{input}: {values:?}");
     values.remove(0)
-}
-
-/// A failure's printed form, for `f::tag` with these parameters.
-fn failure(f: &str, tag: &str, params: &str) -> String {
-    format!(
-        "Failure[\"{tag}\", <|\"MessageTemplate\" :> {f}::{tag}, \"MessageParameters\" -> {{{params}}}|>]"
-    )
 }
 
 #[test]
@@ -83,10 +71,17 @@ fn reserved_names() {
     );
     // Other symbols have no attributes.
     assert_eq!(value(&kernel, "Attributes[f]"), "{}");
-    // Every reserved name is a symbol of the session.
+    // Every reserved name is a symbol of the session, with attributes
+    // unless registered without, as $MessageList is.
+    let registered: std::collections::HashMap<_, _> = TABLE
+        .iter()
+        .flat_map(|b| b.iter())
+        .map(|b| (b.symbol, b.attributes.is_empty()))
+        .collect();
     for id in system::reserved_ids() {
-        assert!(
-            !REGISTRY.attributes()[id.index()].is_empty(),
+        assert_eq!(
+            REGISTRY.attributes()[id.index()].is_empty(),
+            registered.get(&id) == Some(&true),
             "{:?}",
             id.name()
         );

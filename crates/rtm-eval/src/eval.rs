@@ -27,43 +27,102 @@
 //!    otherwise the expression is stamped and returned.
 //!
 //! The limits are in [`limits`].
+//!
+//! A built-in that reports an error, a call that cannot be threaded and a
+//! limit reached all go through [`Evaluator::fail`]: the failure is
+//! completed with where it happened and issued as a message, and its
+//! `Failure` becomes the value.
 
 mod limits;
 
 use rtm_core::{Attribute, Attributes, Expr, ExprKind, system};
+use rtm_lang::{Span, Spans};
 
 use crate::attributes::{self, Reshaped};
 use crate::builtins::{Kind, Outcome, REGISTRY, unavailable};
+use crate::failure::{Failure, Severity, location};
 use crate::session::Session;
 
 use limits::StackGuard;
-pub(crate) use limits::Stop;
+pub(crate) use limits::{MESSAGES, Stop};
 
 /// The result of evaluating: an expression, or why the whole evaluation
 /// stops.
 pub(crate) type Result<T = Expr> = core::result::Result<T, Stop>;
 
+/// The text a statement was read from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Source<'a> {
+    pub(crate) text: &'a str,
+    /// Where its nodes were written.
+    pub(crate) spans: &'a Spans,
+    /// Where the statement is.
+    pub(crate) statement: Span,
+}
+
 /// The evaluation of one top-level statement in a session.
 pub(crate) struct Evaluator<'s> {
     pub(crate) session: &'s mut Session,
+    /// The text of the statement, if it was read from one.
+    source: Option<Source<'s>>,
+    /// The normal expressions being evaluated, outermost first. A failure
+    /// is located at the innermost of them written in the source.
+    path: Vec<Expr>,
     /// How deeply evaluations nest, as `$RecursionLimit` counts them.
     recursion: usize,
     stack: StackGuard,
 }
 
 impl<'s> Evaluator<'s> {
-    /// The value of the statement `e`. Reaching a limit gives a `Failure`
-    /// and an abort `$Aborted`, for the whole statement.
-    pub(crate) fn top(session: &'s mut Session, e: &Expr) -> Expr {
+    /// The value of the statement `e`, read from `source` if given.
+    /// Reaching a limit gives a `Failure` and an abort `$Aborted`, for the
+    /// whole statement.
+    pub(crate) fn top(session: &'s mut Session, e: &Expr, source: Option<Source<'s>>) -> Expr {
         let mut ev = Evaluator {
             session,
+            source,
+            path: Vec::new(),
             recursion: 0,
             stack: StackGuard::here(),
         };
         match ev.evaluate(e) {
             Ok(value) => value,
-            Err(stop) => stop.value(),
+            Err(stop) => match stop.failure(&ev.session.settings) {
+                None => Expr::symbol(system::DollarAborted),
+                Some(failure) => {
+                    // The path stays as it was where the evaluation
+                    // stopped.
+                    let at = ev.path.last().cloned().unwrap_or_else(|| e.clone());
+                    ev.fail(failure, &at)
+                }
+            },
         }
+    }
+
+    /// The value of a call `e` that failed: `failure`, about `e` unless it
+    /// names its own expression, located, and issued as an error message.
+    pub(crate) fn fail(&mut self, mut failure: Failure, e: &Expr) -> Expr {
+        if failure.expression.is_none() {
+            failure.expression = Some(e.clone());
+        }
+        if failure.location.is_none() {
+            failure.location = self.location();
+        }
+        self.session.message(&failure, Severity::Error, None);
+        failure.expr()
+    }
+
+    /// Where the evaluation is in the source: the innermost expression
+    /// being evaluated that was written there, else the statement.
+    pub(crate) fn location(&self) -> Option<Expr> {
+        let source = self.source?;
+        let span = self
+            .path
+            .iter()
+            .rev()
+            .find_map(|e| source.spans.get(e))
+            .unwrap_or(source.statement);
+        Some(location(source.text, span))
     }
 
     /// Evaluates `e` where an evaluation in progress needs its value, as a
@@ -90,10 +149,23 @@ impl<'s> Evaluator<'s> {
     pub(crate) fn evaluate(&mut self, e: &Expr) -> Result {
         self.stack.check()?;
         self.check_abort()?;
-        let stamp = self.session.stamp;
-        if e.is_evaluated(stamp) {
+        if e.is_atom() {
+            return self.rewrite(e);
+        }
+        if e.is_evaluated(self.session.stamp) {
             return Ok(e.clone());
         }
+        self.path.push(e.clone());
+        // On a stop, `e` stays on the path: the statement's failure is
+        // located where the evaluation stopped.
+        let value = self.rewrite(e)?;
+        self.path.pop();
+        Ok(value)
+    }
+
+    /// Evaluates `e` until no rule applies.
+    fn rewrite(&mut self, e: &Expr) -> Result {
+        let stamp = self.session.stamp;
         let mut current = e.clone();
         let mut iterations = 0;
         loop {
@@ -124,8 +196,10 @@ impl<'s> Evaluator<'s> {
     /// descent into an expression as written costs nothing.
     fn step(&mut self, e: &Expr, rewritten: bool) -> Result<(Expr, Option<Expr>)> {
         let ExprKind::Normal { head, args } = e.kind() else {
-            // Own values come with definitions (Phase 2 step 6).
-            return Ok((e.clone(), None));
+            // The values of built-in variables; own values come with
+            // definitions (Phase 2 step 6).
+            let value = e.as_symbol().and_then(|id| REGISTRY.value(id));
+            return Ok((e.clone(), value.map(|value| value(self))));
         };
         if rewritten {
             self.deeper()?;
@@ -135,12 +209,15 @@ impl<'s> Evaluator<'s> {
             self.recursion -= 1;
         }
         let (e, attributes) = parts?;
-        let e = match attributes::reshape(e, attributes) {
-            Reshaped::Call(e) => e,
-            Reshaped::Value(value) => return Ok((value.clone(), Some(value))),
+        let value = match attributes::reshape(e, attributes) {
+            Reshaped::Call(e) => {
+                let applied = self.apply(&e, attributes)?;
+                return Ok((e, applied));
+            }
+            Reshaped::Value(value) => value,
+            Reshaped::Failed(failure, e) => self.fail(failure, &e),
         };
-        let applied = self.apply(&e, attributes)?;
-        Ok((e, applied))
+        Ok((value.clone(), Some(value)))
     }
 
     /// `e`, which is `head[args]`, with its head and the arguments it does
@@ -201,7 +278,7 @@ impl<'s> Evaluator<'s> {
         };
         let function = match REGISTRY.kind(f) {
             Kind::Plain | Kind::Inert => return Ok(None),
-            Kind::Unavailable => return Ok(Some(unavailable(f).expr())),
+            Kind::Unavailable => return Ok(Some(self.fail(unavailable(f), e))),
             Kind::Function(function) => function,
         };
         let bare = if attributes.contains(Attribute::HoldAllComplete) {
@@ -213,7 +290,7 @@ impl<'s> Evaluator<'s> {
         Ok(match outcome {
             Outcome::Unevaluated => None,
             Outcome::Value(value) => Some(value),
-            Outcome::Failed(failure) => Some(failure.expr()),
+            Outcome::Failed(failure) => Some(self.fail(failure, e)),
         })
     }
 

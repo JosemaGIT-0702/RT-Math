@@ -25,11 +25,11 @@
 
 use rtm_core::{Attribute, Attributes, Expr, ExprKind, SymbolId, system};
 
-use crate::builtins::{Message, error};
+use crate::builtins::{MessageText, error};
 use crate::failure::Failure;
 
 /// The messages issued here, by symbol.
-pub(crate) const MESSAGES: &[(SymbolId, &[Message])] = &[
+pub(crate) const MESSAGES: &[(SymbolId, &[MessageText])] = &[
     (
         system::Thread,
         &[error(
@@ -51,8 +51,11 @@ pub(crate) const MESSAGES: &[(SymbolId, &[Message])] = &[
 pub(crate) enum Reshaped {
     /// The call, reshaped or not, for its rules.
     Call(Expr),
-    /// Its value, to be evaluated again: threaded, or a failure.
+    /// Its value, to be evaluated again: threaded, or a failure among its
+    /// arguments.
     Value(Expr),
+    /// It cannot be threaded: the failure, and the call.
+    Failed(Failure, Expr),
 }
 
 /// `e`, a call whose head has `attributes`, reshaped by them.
@@ -68,7 +71,7 @@ pub(crate) fn reshape(e: Expr, attributes: Attributes) -> Reshaped {
         match threaded(&e) {
             Ok(Some(value)) => return Reshaped::Value(value),
             Ok(None) => {}
-            Err(failure) => return Reshaped::Value(failure.expr()),
+            Err(failure) => return Reshaped::Failed(failure, e),
         }
     }
     if attributes.contains(Attribute::Orderless) {
