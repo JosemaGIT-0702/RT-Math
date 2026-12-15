@@ -387,9 +387,30 @@ value inserted is captured by them: `f[x_] :> Function[y, x + y]` on
 `f[y]` gives `Function[y$, y + y$]`. `Block` and `Table` are not scoping
 constructs here, as in Mathematica.
 
+**`Orderless` heads** *(checked against `ReplaceList` 2026-12-15)*. The
+arguments of a call pattern whose head is a symbol with the `Orderless`
+attribute match the arguments of the expression in any order, as in
+Mathematica. The lengths of all the pattern's arguments are chosen first,
+in the order written, each in its own order (shortest first by default).
+The elements are then given out: first to the arguments that match one
+element (`x_`, `_h`, `g[…]`, a literal, an `Optional` one), then to the
+others, in the order written, each taking a combination of the elements
+left in their order: `o[x__, y_]` on `o[a, b, c]` gives `y = a, x = {b,
+c}` first, and `o[x__, y__]` gives `x` the values `{a}`, `{b}`, `{c}`,
+`{a, b}`, `{a, c}`, `{b, c}`. Equal elements are separate choices, so a
+match can come twice, and a `PatternSequence` matches the elements it was
+given in any order too. A head that is itself a pattern (`h_[x_, y_]`)
+takes no attributes, as in Mathematica. Attributes are read when matching:
+unlike Mathematica's definitions, which keep the attributes their head had
+when they were made (its documentation asks that `Orderless` and `Flat`
+be set first), a definition made before `SetAttributes` matches with
+them.
+
 **Consequence of deviation 9.** When a pattern can match an `Orderless`
 expression in several ways, the **first** match found follows RT-Math's
-canonical order and may differ from Mathematica's. The **set** of matches
+canonical order and may differ from Mathematica's: a left side is sorted
+in that order (`p[x_, g[y_]]` in RT-Math, `p[g[y_], x_]` in Mathematica),
+and its arguments get their elements in it. The **set** of matches
 (`ReplaceList`, `Cases`) is the same.
 
 Rules and the functions using them are built-ins: `Rule`, `RuleDelayed`,

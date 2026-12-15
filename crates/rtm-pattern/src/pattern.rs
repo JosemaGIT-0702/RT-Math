@@ -37,14 +37,14 @@ pub(crate) struct Len {
 }
 
 impl Len {
-    const ONE: Len = Len { min: 1, max: 1 };
-    const NONE: Len = Len { min: 0, max: 0 };
+    pub(crate) const ONE: Len = Len { min: 1, max: 1 };
+    pub(crate) const NONE: Len = Len { min: 0, max: 0 };
     const ANY: Len = Len {
         min: 0,
         max: usize::MAX,
     };
 
-    fn then(self, other: Len) -> Len {
+    pub(crate) fn then(self, other: Len) -> Len {
         Len {
             min: self.min.saturating_add(other.min),
             max: self.max.saturating_add(other.max),

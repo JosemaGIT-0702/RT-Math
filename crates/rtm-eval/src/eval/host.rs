@@ -5,12 +5,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The evaluator as `rtm-pattern`'s [`Host`]: it evaluates conditions and
-//! pattern tests, gives `Default` values, and counts the steps of a match
-//! against `$MatchStepLimit` (RFC 0007, "Pattern matching").
+//! pattern tests, gives `Default` values and the attributes of heads, and
+//! counts the steps of a match against `$MatchStepLimit` (RFC 0007,
+//! "Pattern matching").
 
 use std::ops::ControlFlow::{self, Break, Continue};
 
-use rtm_core::{Expr, SymbolId, system};
+use rtm_core::{Attributes, Expr, SymbolId, system};
 use rtm_pattern::{Bindings, Host, Pattern, Template};
 
 use super::{Evaluator, Result, Stop};
@@ -82,6 +83,10 @@ impl Host for Evaluator<'_> {
 
     fn deeper(&mut self) -> Result<()> {
         self.check_stack()
+    }
+
+    fn attributes(&mut self, head: SymbolId) -> Attributes {
+        self.session.symbols.attributes(head)
     }
 }
 

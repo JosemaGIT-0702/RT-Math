@@ -26,10 +26,12 @@
 //! - `Longest` and `Shortest` change the order of lengths ([`Order`]).
 //! - A repeat's first repetition takes as few elements as it can first;
 //!   without names, only the first way of splitting that matches is used.
+//! - The arguments of an `Orderless` head match in any order (see
+//!   [`Matcher::orderless`]).
 
 use core::ops::ControlFlow::{self, Break, Continue};
 
-use rtm_core::{Expr, ExprKind, SymbolId, system};
+use rtm_core::{Attribute, Attributes, Expr, ExprKind, SymbolId, system};
 
 use crate::pattern::{Blank, Default, Item, Len, Node, Order, Pattern};
 use crate::template::Template;
@@ -43,8 +45,8 @@ enum Value {
     One(Expr),
     /// The arguments `start..end` of the normal expression `of`.
     Args { of: Expr, start: usize, end: usize },
-    /// Elements that are not arguments of one expression. Never made
-    /// today: every sequence of two or more elements is a run of arguments.
+    /// Elements that are not a run of arguments of one expression: some of
+    /// the arguments of an `Orderless` call.
     Many(Box<[Expr]>),
 }
 
@@ -61,11 +63,14 @@ impl Value {
 
 /// The elements being matched against a part of the pattern: `items`,
 /// which are the arguments `start..` of `owner` when there is one.
+/// `unordered` when they are some of the arguments of an `Orderless` call,
+/// which a `PatternSequence` then matches in any order.
 #[derive(Clone, Copy)]
 struct Span<'a> {
     items: &'a [Expr],
     owner: Option<&'a Expr>,
     start: usize,
+    unordered: bool,
 }
 
 impl<'a> Span<'a> {
@@ -75,6 +80,7 @@ impl<'a> Span<'a> {
             items: core::slice::from_ref(e),
             owner: None,
             start: 0,
+            unordered: false,
         }
     }
 
@@ -84,15 +90,28 @@ impl<'a> Span<'a> {
             items: e.args(),
             owner: Some(e),
             start: 0,
+            unordered: false,
+        }
+    }
+
+    /// Elements chosen among the arguments of an `Orderless` call.
+    fn chosen(items: &'a [Expr]) -> Span<'a> {
+        Span {
+            items,
+            owner: None,
+            start: 0,
+            unordered: true,
         }
     }
 
     /// Elements `from..to` of the span.
+    #[inline]
     fn sub(self, from: usize, to: usize) -> Span<'a> {
         Span {
             items: &self.items[from..to],
             owner: self.owner,
             start: self.start + from,
+            unordered: self.unordered,
         }
     }
 
@@ -239,6 +258,15 @@ pub trait Host {
     fn deeper(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
+
+    /// The attributes of the symbol `head`, for a call pattern with that
+    /// literal head: `Orderless` makes its arguments match in any order.
+    /// Asked when matching, as in Mathematica, so that attributes given
+    /// after a definition was made count. None by default.
+    fn attributes(&mut self, head: SymbolId) -> Attributes {
+        let _ = head;
+        Attributes::EMPTY
+    }
 }
 
 /// A [`Host`] that evaluates nothing, for matching without an evaluator: a
@@ -367,155 +395,261 @@ impl<'p, H: Host> Matcher<'p, H> {
     }
 
     /// Matches `p` against all of `s`, calling `next` for each way.
+    ///
+    /// It only dispatches: each construct has its own function, so that
+    /// the frames of the recursion through nested patterns stay small, as
+    /// the analysis' do. A debug build's frame holds the locals of every
+    /// arm of a `match`, and a pattern as deep as the parser allows must
+    /// match in a 2 MiB thread.
     fn span<B>(&mut self, p: &Node, s: Span<'_>, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
         host(self.host.step())?;
         match p {
-            Node::Literal(literal) => {
-                if matches!(s.items, [e] if e == literal) {
-                    self.go(&mut *next)
-                } else {
-                    Continue(())
-                }
-            }
-            Node::Blank { kind, head } => {
-                let fits = match kind {
-                    Blank::One => s.items.len() == 1,
-                    Blank::Sequence => !s.items.is_empty(),
-                    Blank::NullSequence => true,
-                };
-                let heads = head
-                    .as_ref()
-                    .is_none_or(|h| s.items.iter().all(|e| has_head(e, h)));
-                if fits && heads {
-                    self.go(&mut *next)
-                } else {
-                    Continue(())
-                }
-            }
-            Node::Named { slot, pattern } => {
-                let slot = *slot;
-                // A name that has a value matches only that value.
-                if self.values[slot]
-                    .as_ref()
-                    .is_some_and(|v| v.as_slice() != s.items)
-                {
-                    return Continue(());
-                }
-                self.span(pattern, s, &mut |m| m.bind(slot, s.value(), &mut *next))
-            }
-            Node::Call { head, args, len } => {
-                let [e] = s.items else {
-                    return Continue(());
-                };
-                if e.head().is_some() {
-                    return self.call(head, args, *len, e, next);
-                }
-                // An atom matches as its parts: `1/2` as `Rational[1, 2]`,
-                // `1 + 2 I` as `Complex[1, 2]`, an association as
-                // `Association[rules...]`. Mathematica does the same.
-                let Some(atom) = atom_head(e) else {
-                    return Continue(());
-                };
-                if let Node::Literal(h) = &**head
-                    && !h.is_symbol(atom)
-                {
-                    return Continue(());
-                }
-                match parts(e) {
-                    Some(e) => self.call(head, args, *len, &e, next),
-                    None => Continue(()),
-                }
-            }
-            Node::Alternatives { alts, named } => {
-                for alt in alts {
-                    if *named {
-                        self.span(alt, s, next)?;
-                    } else {
-                        let mut matched = false;
-                        self.span(alt, s, &mut |m| {
-                            matched = true;
-                            m.go(&mut *next)
-                        })?;
-                        if matched {
-                            break;
-                        }
-                    }
-                }
-                Continue(())
-            }
-            Node::Except { except, pattern } => {
-                if s.items.len() != 1 || host(self.test(except, s))? {
-                    return Continue(());
-                }
-                match pattern {
-                    Some(p) => self.span(p, s, next),
-                    None => self.go(&mut *next),
-                }
-            }
+            Node::Literal(_) => self.literal(p, s, next),
+            Node::Blank { .. } => self.blank(p, s, next),
+            Node::Named { .. } => self.named(p, s, next),
+            Node::Call { .. } => self.call_pattern(p, s, next),
+            Node::Alternatives { .. } => self.alternatives(p, s, next),
+            Node::Except { .. } => self.except(p, s, next),
+            Node::Sequence(items) if s.unordered => self.orderless(items, s.items, next),
             Node::Sequence(items) => self.seq(items, s, next),
-            Node::Condition {
-                pattern,
-                test,
-                slots,
-            } => self.span(pattern, s, &mut |m| {
-                if m.relaxed == 0 {
-                    // The fields are borrowed apart, as the host is mutable.
-                    let bindings = Bindings {
-                        names: m.names,
-                        values: &m.values,
-                        visible: Some(slots),
-                    };
-                    if !host(m.host.condition(test, &bindings))? {
+            Node::Condition { .. } => self.condition(p, s, next),
+            Node::PatternTest { .. } => self.pattern_test(p, s, next),
+            Node::Optional { .. } => self.optional(p, s, next),
+            Node::Repeated { .. } => self.repeated(p, s, next),
+            // Their order is the sequence's business (`Item::order`).
+            Node::Longest(p) | Node::Shortest(p) => self.span(p, s, next),
+        }
+    }
+
+    /// `p..`, `p...`.
+    fn repeated<B>(
+        &mut self,
+        p: &Node,
+        s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let Node::Repeated {
+            pattern,
+            min,
+            max,
+            named,
+            order,
+        } = p
+        else {
+            unreachable!("a repeat")
+        };
+        let r = Repeat {
+            pattern,
+            min: *min,
+            max: *max,
+            named: *named,
+            order: *order,
+        };
+        self.repeat(&r, s, 0, next)
+    }
+
+    /// An expression without patterns, compared with `==`.
+    #[inline]
+    fn literal<B>(&mut self, p: &Node, s: Span<'_>, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
+        let Node::Literal(literal) = p else {
+            unreachable!("a literal")
+        };
+        if matches!(s.items, [e] if e == literal) {
+            self.go(&mut *next)
+        } else {
+            Continue(())
+        }
+    }
+
+    /// `_h`, `__h`, `___h`.
+    #[inline]
+    fn blank<B>(&mut self, p: &Node, s: Span<'_>, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
+        let Node::Blank { kind, head } = p else {
+            unreachable!("a blank")
+        };
+        let fits = match kind {
+            Blank::One => s.items.len() == 1,
+            Blank::Sequence => !s.items.is_empty(),
+            Blank::NullSequence => true,
+        };
+        let heads = head
+            .as_ref()
+            .is_none_or(|h| s.items.iter().all(|e| has_head(e, h)));
+        if fits && heads {
+            self.go(&mut *next)
+        } else {
+            Continue(())
+        }
+    }
+
+    /// `x : p`.
+    fn named<B>(&mut self, p: &Node, s: Span<'_>, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
+        let Node::Named { slot, pattern } = p else {
+            unreachable!("a name")
+        };
+        let slot = *slot;
+        // A name that has a value matches only that value.
+        if self.values[slot]
+            .as_ref()
+            .is_some_and(|v| v.as_slice() != s.items)
+        {
+            return Continue(());
+        }
+        self.span(pattern, s, &mut |m| m.bind(slot, s.value(), &mut *next))
+    }
+
+    /// `head[args]` against the one element of `s`.
+    fn call_pattern<B>(
+        &mut self,
+        p: &Node,
+        s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let Node::Call { head, args, len } = p else {
+            unreachable!("a call")
+        };
+        let len = *len;
+        let [e] = s.items else {
+            return Continue(());
+        };
+        if e.head().is_some() {
+            return self.call(head, args, len, e, next);
+        }
+        // An atom matches as its parts: `1/2` as `Rational[1, 2]`,
+        // `1 + 2 I` as `Complex[1, 2]`, an association as
+        // `Association[rules...]`. Mathematica does the same.
+        let Some(atom) = atom_head(e) else {
+            return Continue(());
+        };
+        if let Node::Literal(h) = &**head
+            && !h.is_symbol(atom)
+        {
+            return Continue(());
+        }
+        match parts(e) {
+            Some(e) => self.call(head, args, len, &e, next),
+            None => Continue(()),
+        }
+    }
+
+    /// `p1 | p2 | ...`.
+    fn alternatives<B>(
+        &mut self,
+        p: &Node,
+        s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let Node::Alternatives { alts, named } = p else {
+            unreachable!("alternatives")
+        };
+        for alt in alts {
+            if *named {
+                self.span(alt, s, next)?;
+            } else {
+                let mut matched = false;
+                self.span(alt, s, &mut |m| {
+                    matched = true;
+                    m.go(&mut *next)
+                })?;
+                if matched {
+                    break;
+                }
+            }
+        }
+        Continue(())
+    }
+
+    /// `Except[except]`, `Except[except, pattern]`.
+    fn except<B>(&mut self, p: &Node, s: Span<'_>, next: Next<'_, 'p, H, B>) -> Flow<B, H::Error> {
+        let Node::Except { except, pattern } = p else {
+            unreachable!("an exception")
+        };
+        if s.items.len() != 1 || host(self.test(except, s))? {
+            return Continue(());
+        }
+        match pattern {
+            Some(pattern) => self.span(pattern, s, next),
+            None => self.go(&mut *next),
+        }
+    }
+
+    /// `pattern /; test`.
+    fn condition<B>(
+        &mut self,
+        p: &Node,
+        s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let Node::Condition {
+            pattern,
+            test,
+            slots,
+        } = p
+        else {
+            unreachable!("a condition")
+        };
+        self.span(pattern, s, &mut |m| {
+            if m.relaxed == 0 {
+                // The fields are borrowed apart, as the host is mutable.
+                let bindings = Bindings {
+                    names: m.names,
+                    values: &m.values,
+                    visible: Some(slots),
+                };
+                if !host(m.host.condition(test, &bindings))? {
+                    return Continue(());
+                }
+            }
+            m.go(&mut *next)
+        })
+    }
+
+    /// `pattern ? test`.
+    fn pattern_test<B>(
+        &mut self,
+        p: &Node,
+        s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let Node::PatternTest { pattern, test } = p else {
+            unreachable!("a pattern test")
+        };
+        self.span(pattern, s, &mut |m| {
+            if m.relaxed == 0 {
+                for e in s.items {
+                    if !host(m.host.test(test, e))? {
                         return Continue(());
                     }
                 }
-                m.go(&mut *next)
-            }),
-            Node::PatternTest { pattern, test } => self.span(pattern, s, &mut |m| {
-                if m.relaxed == 0 {
-                    for e in s.items {
-                        if !host(m.host.test(test, e))? {
-                            return Continue(());
-                        }
-                    }
-                }
-                m.go(&mut *next)
-            }),
-            Node::Optional { pattern, default } => {
-                if !s.items.is_empty() {
-                    return self.span(pattern, s, next);
-                }
-                match default {
-                    None => self.span(pattern, s, next),
-                    Some(Default::Value(d)) => self.default(pattern, d, next),
-                    Some(Default::Lookup {
-                        head,
-                        position,
-                        count,
-                    }) => match host(self.host.default_value(*head, *position, *count))? {
-                        Some(d) => self.default(pattern, &d, next),
-                        None => Continue(()),
-                    },
-                }
             }
-            Node::Repeated {
-                pattern,
-                min,
-                max,
-                named,
-                order,
-            } => {
-                let r = Repeat {
-                    pattern,
-                    min: *min,
-                    max: *max,
-                    named: *named,
-                    order: *order,
-                };
-                self.repeat(&r, s, 0, next)
-            }
-            // Their order is the sequence's business (`Item::order`).
-            Node::Longest(p) | Node::Shortest(p) => self.span(p, s, next),
+            m.go(&mut *next)
+        })
+    }
+
+    /// `pattern : default`, `Optional[pattern]`.
+    fn optional<B>(
+        &mut self,
+        p: &Node,
+        s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let Node::Optional { pattern, default } = p else {
+            unreachable!("an optional element")
+        };
+        if !s.items.is_empty() {
+            return self.span(pattern, s, next);
+        }
+        match default.as_ref() {
+            None => self.span(pattern, s, next),
+            Some(Default::Value(d)) => self.default(pattern, d, next),
+            Some(Default::Lookup {
+                head,
+                position,
+                count,
+            }) => match host(self.host.default_value(*head, *position, *count))? {
+                Some(d) => self.default(pattern, &d, next),
+                None => Continue(()),
+            },
         }
     }
 
@@ -599,6 +733,11 @@ impl<'p, H: Host> Matcher<'p, H> {
             if h != literal {
                 return Continue(());
             }
+            if let Some(id) = literal.as_symbol()
+                && self.host.attributes(id).contains(Attribute::Orderless)
+            {
+                return self.orderless(args, e.args(), next);
+            }
             return self.seq(args, Span::args(e), next);
         }
         self.seq(args, Span::args(e), &mut |m| {
@@ -633,40 +772,189 @@ impl<'p, H: Host> Matcher<'p, H> {
                 Continue(())
             };
         };
+        self.first_item(first, rest, s, next)
+    }
+
+    /// Matches the item `first`, then the items `rest`, against all of `s`:
+    /// each length of `first` that leaves the rest enough elements, in the
+    /// item's order.
+    fn first_item<B>(
+        &mut self,
+        first: &Item,
+        rest: &[Item],
+        s: Span<'_>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
         let n = s.items.len();
         if first.rest.min > n {
             return Continue(());
         }
-        // The lengths that leave the rest enough elements, in the item's
-        // order.
         let shortest = first.len.min.max(n.saturating_sub(first.rest.max));
         let longest = first.len.max.min(n - first.rest.min);
-        let mut length = |m: &mut Self, k: usize| {
-            m.span(&first.node, s.sub(0, k), &mut |m| {
-                m.seq(rest, s.sub(k, n), &mut *next)
-            })
+        let lengths = Lengths {
+            shortest,
+            longest,
+            order: first.order,
         };
-        match first.order {
-            Order::Shortest => {
-                for k in shortest..=longest {
-                    length(self, k)?;
-                }
-            }
-            Order::Longest => {
-                for k in (shortest..=longest).rev() {
-                    length(self, k)?;
-                }
-            }
-            Order::Present => {
-                for k in shortest.max(1)..=longest {
-                    length(self, k)?;
-                }
-                if shortest == 0 {
-                    length(self, 0)?;
-                }
-            }
+        for k in lengths.iter() {
+            self.length(first, rest, s, k, next)?;
         }
         Continue(())
+    }
+
+    /// Matches `first` against the first `k` elements of `s` and `rest`
+    /// against the others.
+    #[inline]
+    fn length<B>(
+        &mut self,
+        first: &Item,
+        rest: &[Item],
+        s: Span<'_>,
+        k: usize,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let n = s.items.len();
+        self.span(&first.node, s.sub(0, k), &mut |m| {
+            // The last item: no frame of `seq` for each level of nesting.
+            match (rest, k == n) {
+                ([], true) => m.go(&mut *next),
+                ([], false) => Continue(()),
+                _ => m.seq(rest, s.sub(k, n), &mut *next),
+            }
+        })
+    }
+
+    /// Matches the sequence of patterns `items` against all of `elements`,
+    /// the arguments of an `Orderless` call, in any order. As in
+    /// Mathematica (checked against `ReplaceList`):
+    ///
+    /// - The lengths of the items are chosen first, in the order written,
+    ///   each in its own order (shortest first by default).
+    /// - The elements are then given out: first to the items that match one
+    ///   element (`x_`, `_h`, `g[...]`, a literal, also `x_ : 0` when
+    ///   present), then to the others, in the order written. Each takes a combination of the elements left,
+    ///   in their order: `o[x__, y__]` on `o[a, b, c]` gives `x` the values
+    ///   `{a}`, `{b}`, `{c}`, `{a, b}`, `{a, c}`, `{b, c}`.
+    /// - Equal elements are different choices, so a match can come more
+    ///   than once.
+    /// - A `PatternSequence` matches the elements it was given in the same
+    ///   way: `o[z_, PatternSequence[x_, y_]]` gives `x` and `y` in both
+    ///   orders.
+    ///
+    /// Out of line, so as not to grow the frames of the recursion through
+    /// [`span`](Self::span) and [`call`](Self::call).
+    #[inline(never)]
+    fn orderless<B>(
+        &mut self,
+        items: &[Item],
+        elements: &[Expr],
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let n = elements.len();
+        let whole = pattern_len(items);
+        if n < whole.min || n > whole.max {
+            return Continue(());
+        }
+        let fixed = |item: &Item| item.len == Len::ONE;
+        let mut plan: Vec<usize> = (0..items.len())
+            .filter(|&i| first(&items[i].node))
+            .collect();
+        plan.extend((0..items.len()).filter(|&i| !first(&items[i].node)));
+        let singles = items.iter().filter(|&item| fixed(item)).count();
+        // What the variable items from each one on can take together.
+        let mut rest = vec![Len::NONE; items.len() + 1];
+        for i in (0..items.len()).rev() {
+            rest[i] = if fixed(&items[i]) {
+                rest[i + 1]
+            } else {
+                items[i].len.then(rest[i + 1])
+            };
+        }
+        let unordered = Unordered {
+            items,
+            elements,
+            plan: &plan,
+            rest: &rest,
+        };
+        let mut lens: Vec<usize> = items.iter().map(|_| 1).collect();
+        self.lengths(&unordered, 0, n - singles, &mut lens, next)
+    }
+
+    /// Chooses the lengths of the variable items of `u` from the `i`th on,
+    /// which share `left` elements, then gives out the elements.
+    fn lengths<B>(
+        &mut self,
+        u: &Unordered<'_>,
+        i: usize,
+        left: usize,
+        lens: &mut Vec<usize>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let Some(i) = (i..u.items.len()).find(|&i| u.items[i].len != Len::ONE) else {
+            if left != 0 {
+                return Continue(());
+            }
+            let mut used = vec![false; u.elements.len()];
+            return self.assign(u, 0, lens, &mut used, next);
+        };
+        let (item, rest) = (&u.items[i], u.rest[i + 1]);
+        if left < rest.min {
+            return Continue(());
+        }
+        let lengths = Lengths {
+            shortest: item.len.min.max(left.saturating_sub(rest.max)),
+            longest: item.len.max.min(left - rest.min),
+            order: item.order,
+        };
+        for k in lengths.iter() {
+            lens[i] = k;
+            self.lengths(u, i + 1, left - k, lens, next)?;
+        }
+        Continue(())
+    }
+
+    /// Gives the item `u.plan[step]`, and those after it in the plan, the
+    /// number of elements `lens` says, among those not `used` yet.
+    fn assign<B>(
+        &mut self,
+        u: &Unordered<'_>,
+        step: usize,
+        lens: &[usize],
+        used: &mut Vec<bool>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let Some(&i) = u.plan.get(step) else {
+            return self.go(&mut *next);
+        };
+        let free: Vec<usize> = (0..u.elements.len()).filter(|&j| !used[j]).collect();
+        let k = lens[i];
+        if k > free.len() {
+            return Continue(());
+        }
+        // The combinations of `k` free elements, in order: `pick` holds
+        // positions in `free`.
+        let mut pick: Vec<usize> = (0..k).collect();
+        loop {
+            let chosen: Vec<Expr> = pick.iter().map(|&p| u.elements[free[p]].clone()).collect();
+            for &p in &pick {
+                used[free[p]] = true;
+            }
+            let flow = self.span(&u.items[i].node, Span::chosen(&chosen), &mut |m| {
+                m.assign(u, step + 1, lens, used, &mut *next)
+            });
+            for &p in &pick {
+                used[free[p]] = false;
+            }
+            flow?;
+            // The next combination.
+            let Some(at) = (0..k).rev().find(|&at| pick[at] < free.len() - k + at) else {
+                return Continue(());
+            };
+            pick[at] += 1;
+            for after in at + 1..k {
+                pick[after] = pick[after - 1] + 1;
+            }
+        }
     }
 
     /// Matches `min` to `max` repetitions of `p` against all of `s`, `done`
@@ -743,6 +1031,99 @@ impl<'p, H: Host> Matcher<'p, H> {
     }
 }
 
+/// The lengths `shortest..=longest` of an item, in the order `order`.
+#[derive(Clone, Copy)]
+struct Lengths {
+    shortest: usize,
+    longest: usize,
+    order: Order,
+}
+
+impl Lengths {
+    /// The lengths, in order. A plain iterator rather than chained
+    /// adapters, whose debug-build frames the matcher's recursion would
+    /// pay for at every level.
+    fn iter(self) -> LengthIter {
+        let Lengths {
+            shortest,
+            longest,
+            order,
+        } = self;
+        let (next, missing) = match order {
+            Order::Shortest | Order::Longest => (shortest, false),
+            Order::Present => (shortest.max(1), shortest == 0),
+        };
+        LengthIter {
+            next,
+            last: longest,
+            descending: order == Order::Longest,
+            missing,
+            done: next > longest,
+        }
+    }
+}
+
+/// The iterator of [`Lengths::iter`]: `next..=last` (backwards from `last`
+/// when `descending`), then 0 when `missing`.
+struct LengthIter {
+    next: usize,
+    last: usize,
+    descending: bool,
+    missing: bool,
+    done: bool,
+}
+
+impl Iterator for LengthIter {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.done {
+            return core::mem::take(&mut self.missing).then_some(0);
+        }
+        let k = if self.descending {
+            self.last
+        } else {
+            self.next
+        };
+        if self.next == self.last {
+            self.done = true;
+        } else if self.descending {
+            self.last -= 1;
+        } else {
+            self.next += 1;
+        }
+        Some(k)
+    }
+}
+
+/// The items of an `Orderless` call being matched against its arguments
+/// (see [`Matcher::orderless`]).
+struct Unordered<'u> {
+    items: &'u [Item],
+    elements: &'u [Expr],
+    /// The order in which the items are given elements: single elements
+    /// first.
+    plan: &'u [usize],
+    /// For each item, what the variable items from it on can take.
+    rest: &'u [Len],
+}
+
+/// Whether an item of an `Orderless` call is given its element before the
+/// items of other lengths: it matches one element, or is an `Optional` one
+/// (`y_ : 0`, `Longest[y_.]`). `y : (_ | PatternSequence[])` is not.
+fn first(node: &Node) -> bool {
+    match node {
+        Node::Optional { pattern, .. } => pattern.len() == Len::ONE,
+        Node::Longest(p) | Node::Shortest(p) if matches!(**p, Node::Optional { .. }) => first(p),
+        _ => node.len() == Len::ONE,
+    }
+}
+
+/// How many elements the sequence `items` can match.
+fn pattern_len(items: &[Item]) -> Len {
+    items.first().map_or(Len::NONE, |i| i.len.then(i.rest))
+}
+
 /// A repeat being matched: the fields of `Node::Repeated`.
 struct Repeat<'n> {
     pattern: &'n Node,
@@ -754,6 +1135,7 @@ struct Repeat<'n> {
 
 /// Whether `node`, which has a single way to match one element, matches
 /// `e`; `None` when `node` is not such a pattern (a literal or `_h`).
+#[inline]
 fn single(node: &Node, e: Option<&Expr>) -> Option<bool> {
     match node {
         Node::Literal(l) => Some(e.is_some_and(|e| e == l)),
@@ -768,6 +1150,7 @@ fn single(node: &Node, e: Option<&Expr>) -> Option<bool> {
 /// Whether the head of `e` is `h`. Atoms have the heads Mathematica gives
 /// them: `Integer`, `Rational`, `Real`, `Complex`, `String`, `Symbol`,
 /// `Association`.
+#[inline]
 fn has_head(e: &Expr, h: &Expr) -> bool {
     match e.head() {
         Some(head) => head == h,

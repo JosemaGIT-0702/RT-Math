@@ -356,3 +356,35 @@ fn deep_patterns_stop_safely() {
     // The kernel goes on.
     assert_eq!(value(&k, "MatchQ[f[1], f[_]]"), "True");
 }
+
+#[test]
+fn orderless_heads() {
+    let k = kernel(&[]);
+    let run = |input: &str| value(&k, input);
+    assert_eq!(
+        run("SetAttributes[o, Orderless]; ReplaceList[o[c, a, b], o[x_, y__] :> {x, {y}}]"),
+        "{{a, {b, c}}, {b, {a, c}}, {c, {a, b}}}"
+    );
+    assert_eq!(
+        run("Cases[{o[a, b], o[b, c], o[c, d]}, o[b, _]]"),
+        "{o[a, b], o[b, c]}"
+    );
+    assert_eq!(run("MatchQ[o[1, a], o[a, _Integer]]"), "True");
+    assert_eq!(run("o[a, b, c] /. o[x_, b, y_] :> {x, y}"), "{a, c}");
+    assert_eq!(run("Position[{o[a, b], o[c, d]}, o[d, _]]"), "{{2}}");
+    // The left side is sorted, `x_` before `g[y_]` in RT-Math's order and
+    // after it in Mathematica's, which gives `{g[2], 1}` last: a first
+    // match that differs (RFC 0002, deviation 9).
+    assert_eq!(
+        run(
+            "SetAttributes[p, Orderless]; p[x_, g[y_]] := {x, y}; {p[g[1], b], p[b, g[1]], p[g[1], g[2]]}"
+        ),
+        "{{b, 1}, {b, 1}, {g[1], 2}}"
+    );
+    // Unlike Mathematica's definitions, attributes count when matching:
+    // they may be given after the definitions.
+    assert_eq!(
+        run("f[q[b, x_]] := x; SetAttributes[q, Orderless]; f[q[a, b]]"),
+        "a"
+    );
+}

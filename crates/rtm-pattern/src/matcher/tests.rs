@@ -6,7 +6,7 @@
 
 use core::ops::ControlFlow;
 
-use rtm_core::{Expr, ExprKind, SymbolId, system};
+use rtm_core::{Attribute, Attributes, Expr, ExprKind, SymbolId, system};
 use rtm_lang::{Contexts, MAX_DEPTH, input_form, parse};
 use rtm_num::{Number, Rational};
 
@@ -67,7 +67,8 @@ fn matches(p: &Pattern, e: &Expr) -> bool {
 /// `Positive`, `Length`, comparisons of integers and `SameQ` for the
 /// conditions and tests of [`CASES`]. It logs what it is asked, has the
 /// `Default` values `Default[g1] = 0`, `Default[g2, 2] = two` and
-/// `Default[g3, 2, 3] = twothree`, and stops after `limit` steps.
+/// `Default[g3, 2, 3] = twothree`, makes `o` `Orderless`, and stops after
+/// `limit` steps.
 #[derive(Default)]
 struct Toy {
     log: Vec<String>,
@@ -116,6 +117,13 @@ impl Host for Toy {
             ("g3", 2, 3) => Some(expr("twothree")),
             _ => None,
         })
+    }
+
+    fn attributes(&mut self, head: SymbolId) -> Attributes {
+        match head.name().short() {
+            "o" => Attributes::of(&[Attribute::Orderless]),
+            _ => Attributes::EMPTY,
+        }
     }
 
     fn step(&mut self) -> Result<(), Stop> {
@@ -436,6 +444,62 @@ const CASES: &[(&str, &str, &str, &str)] = &[
     ("f[a, b]", "f[a | Longest[__], y___]", "y", "{{{}}, {{b}}}"),
     ("f[a, b, c]", "f[Longest[x__], Shortest[y__], z___]", "x y z", "{{{a, b}, {c}, {}}, {{a}, {b}, {c}}, {{a}, {b, c}, {}}}"),
 ];
+
+/// As [`CASES`], with `SetAttributes[o, Orderless]`: expressions and
+/// patterns are written as evaluation leaves them, their arguments sorted.
+#[rustfmt::skip]
+const ORDERLESS: &[(&str, &str, &str, &str)] = &[
+    ("o[a, b, c]", "o[x_, y__]", "x y", "{{{a}, {b, c}}, {{b}, {a, c}}, {{c}, {a, b}}}"),
+    ("o[a, b, c]", "o[x__, y__]", "x y", "{{{a}, {b, c}}, {{b}, {a, c}}, {{c}, {a, b}}, {{a, b}, {c}}, {{a, c}, {b}}, {{b, c}, {a}}}"),
+    ("o[a, b, c]", "o[x___, y___]", "x y", "{{{}, {a, b, c}}, {{a}, {b, c}}, {{b}, {a, c}}, {{c}, {a, b}}, {{a, b}, {c}}, {{a, c}, {b}}, {{b, c}, {a}}, {{a, b, c}, {}}}"),
+    ("o[a, b]", "o[x_, x_]", "x", "{}"),
+    ("o[a, a, b]", "o[x_, x_, y_]", "x y", "{{{a}, {b}}, {{a}, {b}}}"),
+    ("o[a, b, c]", "o[b, x__]", "x", "{{{a, c}}}"),
+    ("o[1, 2, a]", "o[x_Integer, y__]", "x y", "{{{1}, {2, a}}, {{2}, {1, a}}}"),
+    ("o[a, b, c]", "o[Longest[x__], y__]", "x y", "{{{a, b}, {c}}, {{a, c}, {b}}, {{b, c}, {a}}, {{a}, {b, c}}, {{b}, {a, c}}, {{c}, {a, b}}}"),
+    ("o[a, b]", "o[y_ : 0, x_, z___]", "x y z", "{{{b}, {a}, {}}, {{a}, {b}, {}}, {{a}, {0}, {b}}, {{b}, {0}, {a}}}"),
+    ("o[a, b, c]", "o[x : (_ ..), y_]", "x y", "{{{b, c}, {a}}, {{a, c}, {b}}, {{a, b}, {c}}}"),
+    ("o[a, b, c]", "o[z_, PatternSequence[x_, y_]]", "x y z", "{{{b}, {c}, {a}}, {{c}, {b}, {a}}, {{a}, {c}, {b}}, {{c}, {a}, {b}}, {{a}, {b}, {c}}, {{b}, {a}, {c}}}"),
+    ("o[a, b, c, d]", "o[x_, y_, z__]", "x y z", "{{{a}, {b}, {c, d}}, {{a}, {c}, {b, d}}, {{a}, {d}, {b, c}}, {{b}, {a}, {c, d}}, {{b}, {c}, {a, d}}, {{b}, {d}, {a, c}}, {{c}, {a}, {b, d}}, {{c}, {b}, {a, d}}, {{c}, {d}, {a, b}}, {{d}, {a}, {b, c}}, {{d}, {b}, {a, c}}, {{d}, {c}, {a, b}}}"),
+    ("o[g[1], g[2], h[3]]", "o[g[x_], y__]", "x y", "{{{1}, {g[2], h[3]}}, {{2}, {g[1], h[3]}}}"),
+    ("o[a, b, c]", "o[x_ | g[x_], y__]", "x y", "{{{a}, {b, c}}, {{b}, {a, c}}, {{c}, {a, b}}}"),
+    ("o[a, b, c]", "o[x__ /; Length[{x}] == 2, y_]", "x y", "{{{b, c}, {a}}, {{a, c}, {b}}, {{a, b}, {c}}}"),
+    ("g[o[a, b], o[b, c]]", "g[o[x_, y_], o[y_, z_]]", "x y z", "{{{a}, {b}, {c}}}"),
+    ("o[a, b, c]", "o[x__, y_]", "x y", "{{{b, c}, {a}}, {{a, c}, {b}}, {{a, b}, {c}}}"),
+    ("o[a, b, c, d]", "o[x__, y_, z__]", "x y z", "{{{b}, {a}, {c, d}}, {{c}, {a}, {b, d}}, {{d}, {a}, {b, c}}, {{a}, {b}, {c, d}}, {{c}, {b}, {a, d}}, {{d}, {b}, {a, c}}, {{a}, {c}, {b, d}}, {{b}, {c}, {a, d}}, {{d}, {c}, {a, b}}, {{a}, {d}, {b, c}}, {{b}, {d}, {a, c}}, {{c}, {d}, {a, b}}, {{b, c}, {a}, {d}}, {{b, d}, {a}, {c}}, {{c, d}, {a}, {b}}, {{a, c}, {b}, {d}}, {{a, d}, {b}, {c}}, {{c, d}, {b}, {a}}, {{a, b}, {c}, {d}}, {{a, d}, {c}, {b}}, {{b, d}, {c}, {a}}, {{a, b}, {d}, {c}}, {{a, c}, {d}, {b}}, {{b, c}, {d}, {a}}}"),
+    ("o[a, b, c]", "o[y_ : 0, x___]", "x y", "{{{b, c}, {a}}, {{a, c}, {b}}, {{a, b}, {c}}, {{a, b, c}, {0}}}"),
+    ("o[a, b, c, d]", "o[x__, y__, z_]", "x y z", "{{{b}, {c, d}, {a}}, {{c}, {b, d}, {a}}, {{d}, {b, c}, {a}}, {{a}, {c, d}, {b}}, {{c}, {a, d}, {b}}, {{d}, {a, c}, {b}}, {{a}, {b, d}, {c}}, {{b}, {a, d}, {c}}, {{d}, {a, b}, {c}}, {{a}, {b, c}, {d}}, {{b}, {a, c}, {d}}, {{c}, {a, b}, {d}}, {{b, c}, {d}, {a}}, {{b, d}, {c}, {a}}, {{c, d}, {b}, {a}}, {{a, c}, {d}, {b}}, {{a, d}, {c}, {b}}, {{c, d}, {a}, {b}}, {{a, b}, {d}, {c}}, {{a, d}, {b}, {c}}, {{b, d}, {a}, {c}}, {{a, b}, {c}, {d}}, {{a, c}, {b}, {d}}, {{b, c}, {a}, {d}}}"),
+    ("o[a, g[1], g[2]]", "o[g[y_], x__]", "x y", "{{{a, g[2]}, {1}}, {{a, g[1]}, {2}}}"),
+    ("o[a, b, c]", "o[Except[a], x__]", "x", "{{{a, c}}, {{a, b}}}"),
+    ("o[a, b, c]", "o[x__, y : (_ | PatternSequence[])]", "x y", "{{{a, b}, {c}}, {{a, c}, {b}}, {{b, c}, {a}}, {{a, b, c}, {}}}"),
+    ("o[a, b, c]", "o[x__, PatternSequence[y_]]", "x y", "{{{b, c}, {a}}, {{a, c}, {b}}, {{a, b}, {c}}}"),
+    ("o[a, b, c]", "o[x__, PatternSequence[y_, z_]]", "x y z", "{{{a}, {b}, {c}}, {{a}, {c}, {b}}, {{b}, {a}, {c}}, {{b}, {c}, {a}}, {{c}, {a}, {b}}, {{c}, {b}, {a}}}"),
+    ("o[a, b, c]", "o[x__, y_ ..]", "x y", "{{{a, b}, {c}}, {{a, c}, {b}}, {{b, c}, {a}}}"),
+    // A head that is not a literal symbol does not take its attributes.
+    ("o[a, b]", "h_[x_, y_]", "h x y", "{{{o}, {a}, {b}}}"),
+];
+
+/// The cases of `table` whose matches are not Mathematica's.
+fn wrong(table: &[(&str, &str, &str, &str)]) -> Vec<String> {
+    table
+        .iter()
+        .filter_map(|&(e, p, names, expected)| {
+            let got = replace_list(e, p, names);
+            (got != expected).then(|| format!("{e} against {p}: {got}, expected {expected}"))
+        })
+        .collect()
+}
+
+#[test]
+fn orderless_matches_as_mathematica() {
+    let wrong = wrong(ORDERLESS);
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
 
 #[test]
 fn matches_as_mathematica() {
