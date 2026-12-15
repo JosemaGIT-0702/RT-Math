@@ -258,6 +258,19 @@ and `x_.` in `f[...]` asks for `Default[f]`, `Default[f, i]` or
 `Default[f, i, n]` in that order, `i` being its position and `n` the
 number of arguments of the pattern.
 
+**Right sides.** A `Template` puts the values of a match's names into an
+expression, the right side of a rule or a condition, prepared once per
+rule. As in Mathematica (checked against `Replace`), a sequence is spliced
+into the arguments around it, held ones included, and is `Sequence[...]`
+as a head or alone; a name without a value leaves nothing; names are
+replaced everywhere, local variables included (`f[x_] :> Function[x, x]`
+gives `Function[1, 1]`). The local variables of `Function`, `With`,
+`Module`, `Compile`, and of rules and assignments inside, are renamed with
+a `$` (`y` to `y$`) when their body holds a name of the match, so that no
+value inserted is captured by them: `f[x_] :> Function[y, x + y]` on
+`f[y]` gives `Function[y$, y + y$]`. `Block` and `Table` are not scoping
+constructs here, as in Mathematica.
+
 **Consequence of deviation 9.** When a pattern can match an `Orderless`
 expression in several ways, the **first** match found follows RT-Math's
 canonical order and may differ from Mathematica's. The **set** of matches

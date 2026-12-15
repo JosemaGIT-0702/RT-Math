@@ -90,6 +90,9 @@ system_symbols! {
     PatternSequence, OrderlessPatternSequence, KeyValuePattern, Longest,
     Shortest, Default, StringExpression,
 
+    // Scoping.
+    Module, With, Block, Compile,
+
     // Functions and parts.
     Function, Slot, SlotSequence, Map, MapAll, Apply, MapApply, Composition,
     RightComposition, Part, Span, All, Out, MessageName, General, Get, Put, PutAppend,

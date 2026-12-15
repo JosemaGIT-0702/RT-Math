@@ -9,6 +9,7 @@
 use rtm_core::{Expr, ExprKind, SymbolId, system};
 
 use crate::error::{PatternError, PatternErrorKind};
+use crate::template::Template;
 
 /// A pattern, analyzed once for matching (RFC 0007, "Pattern matching").
 ///
@@ -211,7 +212,7 @@ pub(crate) enum Node {
     /// sees, as in Mathematica.
     Condition {
         pattern: Box<Node>,
-        test: Expr,
+        test: Template,
         slots: Box<[usize]>,
     },
     /// `p ? test`.
@@ -480,9 +481,10 @@ impl Analysis {
             let mut slots = self.trace[mark..].to_vec();
             slots.sort_unstable();
             slots.dedup();
+            let names: Vec<SymbolId> = slots.iter().map(|&s| self.names[s].0).collect();
             Node::Condition {
                 pattern,
-                test,
+                test: Template::new(&test, &names),
                 slots: slots.into_boxed_slice(),
             }
         } else {

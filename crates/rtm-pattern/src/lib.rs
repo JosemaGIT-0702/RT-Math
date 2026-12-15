@@ -17,13 +17,15 @@
 //! [`Pattern::for_each_match`] then gives every match, in Mathematica's
 //! order, with the [`Bindings`] of its names. A [`Host`] evaluates
 //! conditions, pattern tests and `Default` values, and can stop matching;
-//! [`NoEvaluation`] serves when there is no evaluator.
+//! [`NoEvaluation`] serves when there is no evaluator. A [`Template`] puts
+//! the values of a match into an expression, such as a rule's right side,
+//! and [`substitute`] does it once.
 //!
 //! ```
 //! use core::ops::ControlFlow;
 //! use rtm_core::{SymbolId, system};
 //! use rtm_lang::{Contexts, parse};
-//! use rtm_pattern::{NoEvaluation, Pattern};
+//! use rtm_pattern::{NoEvaluation, Pattern, Template};
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let ctx = Contexts::default();
 //! let p = Pattern::new(&parse("f[x__, y__]", &ctx)?)?;
@@ -38,6 +40,13 @@
 //!     ControlFlow::<()>::Continue(())
 //! });
 //! assert_eq!(lengths, [1, 2]);
+//!
+//! // The right side of f[x__, y__] :> g[y, x], for the first match.
+//! let rhs = Template::new(&parse("g[y, x]", &ctx)?, p.names());
+//! let first = p.for_each_match(&e, &mut NoEvaluation, |b| {
+//!     ControlFlow::Break(rhs.instantiate(b))
+//! });
+//! assert_eq!(first, Ok(ControlFlow::Break(parse("g[b, c, a]", &ctx)?)));
 //!
 //! // A name must be a symbol (Pattern::patvar).
 //! let err = Pattern::new(&parse("Pattern[f[x], _]", &ctx)?).unwrap_err();
@@ -56,7 +65,9 @@
 mod error;
 mod matcher;
 mod pattern;
+mod template;
 
 pub use error::{PatternError, PatternErrorKind};
 pub use matcher::{Bindings, Host, NoEvaluation};
 pub use pattern::Pattern;
+pub use template::{Template, substitute};

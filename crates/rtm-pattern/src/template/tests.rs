@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use core::ops::ControlFlow::Break;
+
+use rtm_core::Expr;
+use rtm_lang::{Contexts, input_form, parse};
+
+use crate::{NoEvaluation, Pattern, Template, substitute};
+
+fn expr(src: &str) -> Expr {
+    parse(src, &Contexts::default()).unwrap_or_else(|e| panic!("{src}: {e}"))
+}
+
+fn print(e: &Expr) -> String {
+    input_form(e, &Contexts::default()).to_string()
+}
+
+/// `rhs` for the first match of `lhs` against `e`, as `Replace[e, lhs :>
+/// rhs]` without evaluation.
+fn replaced(e: &str, lhs: &str, rhs: &str) -> Expr {
+    let p = Pattern::new(&expr(lhs)).unwrap();
+    let template = Template::new(&expr(rhs), p.names());
+    let found = p
+        .for_each_match(&expr(e), &mut NoEvaluation, |b| {
+            Break((template.instantiate(b), substitute(&expr(rhs), b)))
+        })
+        .unwrap();
+    let Break((once, again)) = found else {
+        panic!("{lhs} does not match {e}")
+    };
+    assert_eq!(once, again, "substitute and Template differ");
+    once
+}
+
+/// `(expr, lhs, rhs, Mathematica's result)`: the right sides are held in
+/// Mathematica with `HoldComplete`.
+const CASES: &[(&str, &str, &str, &str)] = &[
+    // Sequences: spliced among arguments, `Sequence` elsewhere.
+    ("f[a, b]", "f[x__]", "x", "Sequence[a, b]"),
+    ("f[a]", "f[x__]", "x", "a"),
+    ("f[a, b]", "f[x__]", "x[1]", "Sequence[a, b][1]"),
+    ("f[a, b]", "f[x__]", "g[x][x]", "g[a, b][a, b]"),
+    ("f[a, b]", "f[x__]", "HoldComplete[x]", "HoldComplete[a, b]"),
+    (
+        "f[a, b]",
+        "f[x__]",
+        "HoldComplete[{x}, g[0, x, 1]]",
+        "HoldComplete[{a, b}, g[0, a, b, 1]]",
+    ),
+    ("f[]", "f[x___]", "HoldComplete[x]", "HoldComplete[]"),
+    ("f[]", "f[x___]", "HoldComplete[g[x]]", "HoldComplete[g[]]"),
+    (
+        "f[a]",
+        "f[x_ | y_]",
+        "HoldComplete[{x, y}]",
+        "HoldComplete[{a}]",
+    ),
+    ("f[a]", "f[x_ | y_]", "HoldComplete[y]", "HoldComplete[]"),
+    ("f[a]", "f[x_ | y_]", "y", "Sequence[]"),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[\"x\", x, Hold[x], Unevaluated[x]]",
+        "HoldComplete[\"x\", 1, Hold[1], Unevaluated[1]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[x::usage]",
+        "HoldComplete[MessageName[1, \"usage\"]]",
+    ),
+    ("f[1]", "f[x_]", "<|x -> y|>", "<|1 -> y|>"),
+    // Names are replaced everywhere, local variables included.
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[x, x + 1]]",
+        "HoldComplete[Function[1, 1 + 1]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Module[{x}, x]]",
+        "HoldComplete[Module[{1}, 1]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[With[{x = 2}, x]]",
+        "HoldComplete[With[{1 = 2}, 1]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[x_ :> x]",
+        "HoldComplete[Pattern[1, _] :> 1]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[g[x_] := x]",
+        "HoldComplete[g[Pattern[1, _]] := 1]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Table[x, {x, 3}]]",
+        "HoldComplete[Table[1, {1, 3}]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[x -> x]",
+        "HoldComplete[1 -> 1]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[#1 + x]]",
+        "HoldComplete[Function[#1 + 1]]",
+    ),
+    // Local variables of a body with names in it are renamed.
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, x + y]]",
+        "HoldComplete[Function[y$, 1 + y$]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[{x, y}, x + y]]",
+        "HoldComplete[Function[{1, y$}, 1 + y$]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Module[{y = x}, y]]",
+        "HoldComplete[Module[{y = 1}, y]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Block[{x}, x]]",
+        "HoldComplete[Block[{1}, 1]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[y_ :> x + y]",
+        "HoldComplete[y$_ :> 1 + y$]",
+    ),
+    (
+        "f[a, b]",
+        "f[x__]",
+        "HoldComplete[Function[y, {x, y}]]",
+        "HoldComplete[Function[y$, {a, b, y$}]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[With[{y = 2}, x + y]]",
+        "HoldComplete[With[{y$ = 2}, 1 + y$]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Module[{y}, x + y]]",
+        "HoldComplete[Module[{y$}, 1 + y$]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Block[{y}, x + y]]",
+        "HoldComplete[Block[{y}, 1 + y]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[y_ -> x + y]",
+        "HoldComplete[y$_ -> 1 + y$]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[g[y_] := x + y]",
+        "HoldComplete[g[y$_] := 1 + y$]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[g[y_] = x + y]",
+        "HoldComplete[g[y$_] = 1 + y$]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, y]]",
+        "HoldComplete[Function[y, y]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[y_ :> y]",
+        "HoldComplete[y_ :> y]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, x]]",
+        "HoldComplete[Function[y$, 1]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[{Function[y, x + y], y}]",
+        "HoldComplete[{Function[y$, 1 + y$], y}]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Table[x + y, {y, 3}]]",
+        "HoldComplete[Table[1 + y, {y, 3}]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[y_ :> x + y /; y > 0]",
+        "HoldComplete[y$_ :> 1 + y$ /; y$ > 0]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, Function[z, x + y + z]]]",
+        "HoldComplete[Function[y$, Function[z$, 1 + y$ + z$]]]",
+    ),
+    (
+        "f[y]",
+        "f[x_]",
+        "HoldComplete[Function[y, x + y]]",
+        "HoldComplete[Function[y$, y + y$]]",
+    ),
+    (
+        "f[y]",
+        "f[x_]",
+        "HoldComplete[Module[{y}, x + y]]",
+        "HoldComplete[Module[{y$}, y + y$]]",
+    ),
+    (
+        "f[y]",
+        "f[x_]",
+        "HoldComplete[With[{y = 2}, x + y]]",
+        "HoldComplete[With[{y$ = 2}, y + y$]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, x + y, Listable]]",
+        "HoldComplete[Function[y$, 1 + y$, Listable]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Compile[{y}, x + y]]",
+        "HoldComplete[Compile[{y$}, 1 + y$]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[DynamicModule[{y}, x + y]]",
+        "HoldComplete[DynamicModule[{y}, 1 + y]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[g[y_, x] :> y]",
+        "HoldComplete[g[y_, 1] :> y]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[g[y_ /; y > x] :> y]",
+        "HoldComplete[g[y$_ /; y$ > 1] :> y$]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[g[y_] ^:= x + y]",
+        "HoldComplete[g[y$_] ^:= 1 + y$]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[h /: g[y_] := x + y]",
+        "HoldComplete[h /: g[y$_] := 1 + y$]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[With[{y = x}, y]]",
+        "HoldComplete[With[{y = 1}, y]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[With[{y = x}, y + x]]",
+        "HoldComplete[With[{y$ = 1}, y$ + 1]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, x + y][y]]",
+        "HoldComplete[Function[y$, 1 + y$][y]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[Null, x + #, HoldAll]]",
+        "HoldComplete[Function[Null, 1 + #1, HoldAll]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Module[{y = 1, z}, x + y + z]]",
+        "HoldComplete[Module[{y$ = 1, z$}, 1 + y$ + z$]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[y_ :> Function[y, x]]",
+        "HoldComplete[y$_ :> Function[y$, 1]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Context`y_ :> x + Context`y]",
+        "HoldComplete[Context`y$_ :> 1 + Context`y$]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[y$_ :> x + y$]",
+        "HoldComplete[y$_ :> 1 + y$]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[{y_, z__} :> x]",
+        "HoldComplete[{y$_, z$__} :> 1]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[y : g[_] :> x]",
+        "HoldComplete[y$ : g[_] :> 1]",
+    ),
+    (
+        "f[1, 2]",
+        "f[x_, y_]",
+        "HoldComplete[Function[y, x]]",
+        "HoldComplete[Function[2, 1]]",
+    ),
+    (
+        "f[1, z]",
+        "f[x_, w_]",
+        "HoldComplete[Function[z, x + w]]",
+        "HoldComplete[Function[z$, 1 + z]]",
+    ),
+];
+
+#[test]
+fn substitutes_as_mathematica() {
+    let mut wrong = Vec::new();
+    for &(e, lhs, rhs, expected) in CASES {
+        let got = replaced(e, lhs, rhs);
+        if got != expr(expected) {
+            wrong.push(format!(
+                "{e} /. {lhs} :> {rhs}: {}, expected {expected}",
+                print(&got)
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn fixed_templates() {
+    assert!(Template::new(&expr("g[a, {b}]"), &[]).is_fixed());
+    let p = Pattern::new(&expr("f[x_]")).unwrap();
+    assert!(Template::new(&expr("g[a, {b}]"), p.names()).is_fixed());
+    assert!(!Template::new(&expr("g[a, {x}]"), p.names()).is_fixed());
+    // The expression it was made from, before renaming.
+    let t = Template::new(&expr("Function[y, x + y]"), p.names());
+    assert_eq!(t.expr(), &expr("Function[y, x + y]"));
+}
+
+#[test]
+fn unmatched_names_stay() {
+    // Names that are not the pattern's are left alone.
+    assert_eq!(replaced("f[1]", "f[x_]", "g[x, z]"), expr("g[1, z]"));
+}

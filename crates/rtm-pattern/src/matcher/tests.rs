@@ -10,7 +10,7 @@ use rtm_core::{Expr, ExprKind, SymbolId, system};
 use rtm_lang::{Contexts, MAX_DEPTH, input_form, parse};
 use rtm_num::{Number, Rational};
 
-use crate::{Bindings, Host, NoEvaluation, Pattern};
+use crate::{Bindings, Host, NoEvaluation, Pattern, Template};
 
 /// `e` with the atoms evaluation makes: `<|...|>`, `Rational[n, d]` and
 /// `Complex[re, im]` written as calls become associations and numbers.
@@ -86,8 +86,8 @@ enum Stop {
 impl Host for Toy {
     type Error = Stop;
 
-    fn condition(&mut self, test: &Expr, bindings: &Bindings<'_>) -> Result<bool, Stop> {
-        let test = substituted(test, bindings);
+    fn condition(&mut self, test: &Template, bindings: &Bindings<'_>) -> Result<bool, Stop> {
+        let test = test.instantiate(bindings);
         self.log.push(format!("condition {}", print(&test)));
         if test.is_symbol(name("stop")) {
             return Err(Stop::Condition);
@@ -124,29 +124,6 @@ impl Host for Toy {
             Some(limit) if self.steps > limit => Err(Stop::Limit),
             _ => Ok(()),
         }
-    }
-}
-
-/// `e` with the names that have values replaced by them, a sequence
-/// spliced among arguments.
-fn substituted(e: &Expr, b: &Bindings<'_>) -> Expr {
-    match e.kind() {
-        ExprKind::Symbol(id) => match b.get(id) {
-            Some([one]) => one.clone(),
-            Some(many) => Expr::normal(system::Sequence, many.iter().cloned()),
-            None => e.clone(),
-        },
-        ExprKind::Normal { head, args } => {
-            let mut out = Vec::new();
-            for a in args {
-                match a.as_symbol().and_then(|id| b.get(id)) {
-                    Some(values) => out.extend(values.iter().cloned()),
-                    None => out.push(substituted(a, b)),
-                }
-            }
-            Expr::normal(substituted(head, b), out)
-        }
-        _ => e.clone(),
     }
 }
 
@@ -593,6 +570,17 @@ fn conditions_see_the_names_of_their_pattern() {
     assert_eq!(
         asked("f[1, g[1, 3]]", "f[x_, g[x_, y_] /; x < y]"),
         ["condition 1 < 3"]
+    );
+    // A name without a value leaves nothing; the condition's scoping
+    // constructs are renamed (checked against Mathematica).
+    // (Asked again for the second alternative, as the first fails.)
+    assert_eq!(
+        asked("f[a]", "f[(x_ | y_) /; h[x, y]]"),
+        ["condition h[a]", "condition h[a]"]
+    );
+    assert_eq!(
+        asked("f[a]", "f[x_ /; h[Function[y, x + y]]]"),
+        ["condition h[Function[y$, a + y$]]"]
     );
     // A test is given each element of a sequence.
     assert_eq!(

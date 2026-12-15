@@ -32,6 +32,7 @@ use core::ops::ControlFlow::{self, Break, Continue};
 use rtm_core::{Expr, ExprKind, SymbolId, system};
 
 use crate::pattern::{Blank, Default, Item, Len, Node, Order, Pattern};
+use crate::template::Template;
 
 /// The value of a pattern name in a match: the elements it matched.
 #[derive(Debug, Clone)]
@@ -135,6 +136,20 @@ impl<'m> Bindings<'m> {
         self.value(slot)
     }
 
+    /// The value of `name` as a [`Template`] needs it:
+    /// `None` when the bindings do not show `name`, `Some(None)` when they
+    /// show it without a value.
+    pub(crate) fn lookup(&self, name: SymbolId) -> Option<Option<&'m [Expr]>> {
+        let slot = self.names.iter().position(|&n| n == name)?;
+        if self
+            .visible
+            .is_some_and(|v| v.binary_search(&slot).is_err())
+        {
+            return None;
+        }
+        Some(self.values[slot].as_ref().map(Value::as_slice))
+    }
+
     fn value(&self, slot: usize) -> Option<&'m [Expr]> {
         if self
             .visible
@@ -168,16 +183,15 @@ pub trait Host {
     type Error;
 
     /// Whether the condition `test` of `p /; test` holds, once `p` has
-    /// matched: `test` with the names in `bindings` replaced by their
-    /// values evaluates to `True` (anything else is false). As in
-    /// Mathematica, `bindings` has only the names in `p`, and names without
-    /// a value stay as they are: in `f[x_, y_ /; x < y]`, `x` has no value
-    /// for the condition, though it is bound before `y`.
+    /// matched: `test.instantiate(bindings)` evaluates to `True` (anything
+    /// else is false). As in Mathematica, `bindings` has only the names in
+    /// `p`, and the other names stay as they are: in `f[x_, y_ /; x < y]`,
+    /// `x` has no value for the condition, though it is bound before `y`.
     ///
     /// # Errors
     ///
     /// Whatever stops the evaluation.
-    fn condition(&mut self, test: &Expr, bindings: &Bindings<'_>) -> Result<bool, Self::Error>;
+    fn condition(&mut self, test: &Template, bindings: &Bindings<'_>) -> Result<bool, Self::Error>;
 
     /// Whether `test[e]` evaluates to `True`, for an element `e` matched by
     /// `p` in `p ? test`. `e` is evaluated as an argument of `test` would
@@ -224,8 +238,8 @@ pub struct NoEvaluation;
 impl Host for NoEvaluation {
     type Error = core::convert::Infallible;
 
-    fn condition(&mut self, test: &Expr, _: &Bindings<'_>) -> Result<bool, Self::Error> {
-        Ok(test.is_symbol(system::True))
+    fn condition(&mut self, test: &Template, _: &Bindings<'_>) -> Result<bool, Self::Error> {
+        Ok(test.expr().is_symbol(system::True))
     }
 
     fn test(&mut self, _: &Expr, _: &Expr) -> Result<bool, Self::Error> {
