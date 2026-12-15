@@ -194,11 +194,14 @@ pub(crate) enum Node {
     /// `name:p`: the value matched by `p`, kept in `slot`.
     Named { slot: usize, pattern: Box<Node> },
     /// `h[args]` with a pattern somewhere inside; `len` is how many
-    /// arguments the call can have.
+    /// arguments the call can have; `optional` when one of them is an
+    /// `Optional` element, which a `OneIdentity` head matches in its own
+    /// way.
     Call {
         head: Box<Node>,
         args: Box<[Item]>,
         len: Len,
+        optional: bool,
     },
     /// `p1 | p2 | ...`; `named` when a pattern name appears in one of them.
     Alternatives { alts: Box<[Node]>, named: bool },
@@ -686,10 +689,22 @@ fn blank(id: SymbolId, e: &Expr, args: &[Expr]) -> Result<Node, PatternError> {
 fn call(head: Node, args: Vec<Node>, scope: Option<Order>) -> Node {
     let args = items(args, scope);
     let len = items_len(&args);
+    let optional = args.iter().any(|item| is_optional(&item.node));
     Node::Call {
         head: Box::new(head),
         args,
         len,
+        optional,
+    }
+}
+
+/// Whether the sequence item `node` is an `Optional` element, which can be
+/// missing and take a default: directly or under `Longest` or `Shortest`.
+pub(crate) fn is_optional(node: &Node) -> bool {
+    match node {
+        Node::Optional { .. } => true,
+        Node::Longest(p) | Node::Shortest(p) => is_optional(p),
+        _ => false,
     }
 }
 

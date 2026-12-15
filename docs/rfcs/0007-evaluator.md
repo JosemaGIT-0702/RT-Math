@@ -429,6 +429,24 @@ any combination of elements, wrapped when two or more, and gets its
 elements in the order written with the other arguments of variable length
 (`foi[x__, y_]` gives `x = {a}, y = foi[b, c]` first).
 
+**`OneIdentity` heads** *(checked against `ReplaceList` 2026-12-16)*. When
+a call pattern's head is a symbol with the `OneIdentity` attribute and one
+of its arguments is an `Optional` element, `head[p]` counts as `p`: a match
+in which only one argument of the pattern is present, the others taking
+their defaults, matches that argument against the whole expression rather
+than against its arguments, and the expression need not be a call of the
+head. With `Default[di] = 0`, `di[x_, y_.]` matches `a` with `x = a, y =
+0`, and `di[a]` with `x = di[a]`, not `x = a`; `a_. x + b_.` matches `x`
+this way, through `Plus` and then `Times`. An argument that is not
+`Optional` counts as present even when it takes no element (`x___`).
+Matches come in the usual order, the one with the whole expression after
+those in which that argument is present and before those in which it is
+missing: `di[x_., y_., z_.]` on `di[a, b]` gives `{a, b, 0}`, `{a, 0,
+b}`, `{di[a, b], 0, 0}`, `{0, a, b}`, `{0, di[a, b], 0}`, `{0, 0, di[a,
+b]}`, and likewise with `Orderless` and `Flat`, which give out the
+elements as above. Without defaults, or without `Optional` arguments,
+`OneIdentity` changes nothing in matching.
+
 **Consequence of deviation 9.** When a pattern can match an `Orderless`
 expression in several ways, the **first** match found follows RT-Math's
 canonical order and may differ from Mathematica's: a left side is sorted

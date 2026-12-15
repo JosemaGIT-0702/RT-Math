@@ -68,7 +68,9 @@ fn matches(p: &Pattern, e: &Expr) -> bool {
 /// conditions and tests of [`CASES`]. It logs what it is asked, has the
 /// `Default` values `Default[g1] = 0`, `Default[g2, 2] = two` and
 /// `Default[g3, 2, 3] = twothree`, makes `o` `Orderless`, `fl` `Flat`
-/// and `fo` both, and stops after `limit` steps.
+/// and `fo` both, gives `OneIdentity` to `dn`, to `di` and to `odi`,
+/// `fdi` and `pdi`, which are also `Orderless`, `Flat` and both, with
+/// `Default` values 0 for all but `dn`, and stops after `limit` steps.
 #[derive(Default)]
 struct Toy {
     log: Vec<String>,
@@ -115,6 +117,7 @@ impl Host for Toy {
             ("g1", _, _) => Some(Expr::from(0)),
             ("g2", 2, _) => Some(expr("two")),
             ("g3", 2, 3) => Some(expr("twothree")),
+            ("di" | "odi" | "fdi" | "pdi", _, _) => Some(Expr::from(0)),
             _ => None,
         })
     }
@@ -124,6 +127,14 @@ impl Host for Toy {
             "o" => Attributes::of(&[Attribute::Orderless]),
             "fl" => Attributes::of(&[Attribute::Flat]),
             "fo" => Attributes::of(&[Attribute::Flat, Attribute::Orderless]),
+            "dn" | "di" => Attributes::of(&[Attribute::OneIdentity]),
+            "odi" => Attributes::of(&[Attribute::Orderless, Attribute::OneIdentity]),
+            "fdi" => Attributes::of(&[Attribute::Flat, Attribute::OneIdentity]),
+            "pdi" => Attributes::of(&[
+                Attribute::Flat,
+                Attribute::Orderless,
+                Attribute::OneIdentity,
+            ]),
             _ => Attributes::EMPTY,
         }
     }
@@ -523,6 +534,53 @@ const FLAT: &[(&str, &str, &str, &str)] = &[
     // gives the same with `fl[a]` wrapped first.
     ("fl[a, b, c]", "fl[x_, y_ : 0]", "x y", "{{{a}, {fl[b, c]}}, {{fl[a, b]}, {c}}, {{fl[a, b, c]}, {0}}}"),
 ];
+
+/// `ReplaceList` in Mathematica 15 for `OneIdentity` heads with defaults.
+/// The patterns of `Orderless` heads are written in Mathematica's order,
+/// which evaluation gives them in RT-Math too.
+#[rustfmt::skip]
+const ONE_IDENTITY: &[(&str, &str, &str, &str)] = &[
+    ("di[a]", "di[x_.]", "x", "{{{di[a]}}}"),
+    ("a", "di[x_.]", "x", "{{{a}}}"),
+    ("di[a, b]", "di[x_., y_]", "x y", "{{{a}, {b}}, {{0}, {di[a, b]}}}"),
+    ("di[a, b]", "di[x___, y_.]", "x y", "{{{a}, {b}}, {{di[a, b]}, {0}}}"),
+    ("di[a]", "di[x___, y_.]", "x y", "{{{}, {a}}, {{di[a]}, {0}}}"),
+    ("di[a]", "di[x_, y_ : 5, z_.]", "x y z", "{{{di[a]}, {5}, {0}}}"),
+    ("di[a, b]", "di[x_ /; SameQ[x, di[a, b]], y_.]", "x y", "{{{di[a, b]}, {0}}}"),
+    ("odi[a, b]", "odi[y_., x_]", "x y", "{{{b}, {a}}, {{a}, {b}}, {{odi[a, b]}, {0}}}"),
+    ("a", "odi[y_., x_]", "x y", "{{{a}, {0}}}"),
+    ("odi[a, b]", "odi[x_., y_., z_.]", "x y z", "{{{a}, {b}, {0}}, {{b}, {a}, {0}}, {{a}, {0}, {b}}, {{b}, {0}, {a}}, {{odi[a, b]}, {0}, {0}}, {{0}, {a}, {b}}, {{0}, {b}, {a}}, {{0}, {odi[a, b]}, {0}}, {{0}, {0}, {odi[a, b]}}}"),
+    ("odi[a, b, c]", "odi[x_., y_., z_.]", "x y z", "{{{a}, {b}, {c}}, {{a}, {c}, {b}}, {{b}, {a}, {c}}, {{b}, {c}, {a}}, {{c}, {a}, {b}}, {{c}, {b}, {a}}, {{odi[a, b, c]}, {0}, {0}}, {{0}, {odi[a, b, c]}, {0}}, {{0}, {0}, {odi[a, b, c]}}}"),
+    ("g[a]", "odi[x_., y_.]", "x y", "{{{g[a]}, {0}}, {{0}, {g[a]}}}"),
+    ("di[]", "di[x_.]", "x", "{{{di[]}}, {{0}}}"),
+    ("di[]", "di[x_., y_.]", "x y", "{{{di[]}, {0}}, {{0}, {di[]}}, {{0}, {0}}}"),
+    ("di[]", "di[x___, y_.]", "x y", "{{{di[]}, {0}}}"),
+    ("di[a]", "di[x_., y_.]", "x y", "{{{di[a]}, {0}}, {{0}, {di[a]}}}"),
+    ("di[]", "di[x_., y___]", "x y", "{{{0}, {di[]}}}"),
+    // No default: `OneIdentity` changes nothing.
+    ("a", "dn[x_, y_.]", "x y", "{}"),
+    ("a", "dn[x_, y_ : 1]", "x y", "{{{a}, {1}}}"),
+    ("fdi[a, b, c]", "fdi[x_, y_.]", "x y", "{{{a}, {fdi[b, c]}}, {{fdi[a, b]}, {c}}, {{fdi[a, b, c]}, {0}}}"),
+    ("a", "fdi[x_, y_.]", "x y", "{{{a}, {0}}}"),
+    ("g[a]", "fdi[x_, y_.]", "x y", "{{{g[a]}, {0}}}"),
+    ("fdi[a, b]", "fdi[x_., y_.]", "x y", "{{{a}, {b}}, {{fdi[a, b]}, {0}}, {{0}, {fdi[a, b]}}}"),
+    ("fdi[a, b]", "fdi[x__, y_.]", "x y", "{{{a}, {b}}, {{fdi[a, b]}, {0}}}"),
+    ("pdi[a, b, c]", "pdi[y_., x_]", "x y", "{{{pdi[b, c]}, {a}}, {{pdi[a, c]}, {b}}, {{pdi[a, b]}, {c}}, {{c}, {pdi[a, b]}}, {{b}, {pdi[a, c]}}, {{a}, {pdi[b, c]}}, {{pdi[a, b, c]}, {0}}}"),
+    ("a", "pdi[y_., x_]", "x y", "{{{a}, {0}}}"),
+    ("pdi[a, b]", "pdi[x_., y_., z_]", "x y z", "{{{a}, {0}, {b}}, {{b}, {0}, {a}}, {{0}, {a}, {b}}, {{0}, {b}, {a}}, {{0}, {0}, {pdi[a, b]}}}"),
+    ("pdi[a, b]", "pdi[x_Integer : 0, y_]", "x y", "{{{0}, {pdi[a, b]}}}"),
+];
+
+#[test]
+fn one_identity_matches_as_mathematica() {
+    let wrong = wrong(ONE_IDENTITY);
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
 
 #[test]
 fn flat_matches_as_mathematica() {

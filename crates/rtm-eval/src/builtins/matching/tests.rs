@@ -407,3 +407,23 @@ fn flat_heads() {
         "{fo[b, c]}"
     );
 }
+
+#[test]
+fn one_identity_heads() {
+    let k = kernel(&[]);
+    let run = |input: &str| value(&k, input);
+    // `Plus`, `Times` and `Power` get `OneIdentity` with arithmetic (step
+    // 8), when `a_. x + b_.` should match `x`, `2 x` and `3 + x`.
+    assert_eq!(
+        run(
+            "SetAttributes[di, OneIdentity]; Default[di] = 0; ReplaceList[di[a], di[x_, y_.] :> {x, y}]"
+        ),
+        "{{di[a], 0}}"
+    );
+    assert_eq!(run("ReplaceList[a, di[x_, y_.] :> {x, y}]"), "{{a, 0}}");
+    // Without a default, `OneIdentity` changes nothing.
+    assert_eq!(
+        run("SetAttributes[dn, OneIdentity]; MatchQ[a, dn[x_, y_.]]"),
+        "False"
+    );
+}

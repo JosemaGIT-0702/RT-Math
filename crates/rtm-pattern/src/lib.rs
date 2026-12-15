@@ -18,7 +18,9 @@
 //! order, with the [`Bindings`] of its names. A [`Host`] evaluates
 //! conditions, pattern tests and `Default` values, gives the attributes of
 //! heads (the arguments of an `Orderless` head match in any order, those
-//! of a `Flat` head take runs of arguments), and can stop matching;
+//! of a `Flat` head take runs of arguments, and a `OneIdentity` head with
+//! `Optional` arguments matches as its one present argument), and can stop
+//! matching;
 //! [`NoEvaluation`] serves when there is no evaluator. A [`Template`] puts
 //! the values of a match into an expression, such as a rule's right side,
 //! and [`substitute`] does it once.
@@ -59,7 +61,6 @@
 //!
 //! # Not yet
 //!
-//! - `OneIdentity` with defaults: Phase 2 step 7.
 //! - `OrderlessPatternSequence`, `KeyValuePattern`, and priorities in
 //!   `Longest[p, n]` and `Shortest[p, n]`: later; analysis reports them as
 //!   unavailable.

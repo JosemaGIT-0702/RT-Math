@@ -28,13 +28,15 @@
 //!   without names, only the first way of splitting that matches is used.
 //! - The arguments of an `Orderless` head match in any order (see
 //!   [`Matcher::orderless`]), and those of a `Flat` head can take runs of
-//!   its arguments (see [`Matcher::flat`]).
+//!   its arguments (see [`Matcher::flat`]). A `OneIdentity` head with
+//!   `Optional` arguments can match its pattern's one present argument
+//!   against the whole expression (see [`Matcher::one_identity`]).
 
 use core::ops::ControlFlow::{self, Break, Continue};
 
 use rtm_core::{Attribute, Attributes, Expr, ExprKind, SymbolId, system};
 
-use crate::pattern::{Blank, Default, Item, Len, Node, Order, Pattern};
+use crate::pattern::{Blank, Default, Item, Len, Node, Order, Pattern, is_optional};
 use crate::template::Template;
 
 /// The value of a pattern name in a match: the elements it matched.
@@ -90,6 +92,16 @@ impl<'a> Span<'a> {
         Span {
             items: e.args(),
             owner: Some(e),
+            start: 0,
+            unordered: false,
+        }
+    }
+
+    /// No element.
+    fn empty() -> Span<'a> {
+        Span {
+            items: &[],
+            owner: None,
             start: 0,
             unordered: false,
         }
@@ -506,13 +518,28 @@ impl<'p, H: Host> Matcher<'p, H> {
         s: Span<'_>,
         next: Next<'_, 'p, H, B>,
     ) -> Flow<B, H::Error> {
-        let Node::Call { head, args, len } = p else {
+        let Node::Call {
+            head,
+            args,
+            len,
+            optional,
+        } = p
+        else {
             unreachable!("a call")
         };
         let len = *len;
         let [e] = s.items else {
             return Continue(());
         };
+        if *optional
+            && let Node::Literal(h) = &**head
+            && let Some(id) = h.as_symbol()
+        {
+            let attributes = self.host.attributes(id);
+            if attributes.contains(Attribute::OneIdentity) {
+                return self.one_identity(attributes, h, args, e, next);
+            }
+        }
         if e.head().is_some() {
             return self.call(head, args, len, e, next);
         }
@@ -949,13 +976,26 @@ impl<'p, H: Host> Matcher<'p, H> {
         flat: Option<&Expr>,
         next: Next<'_, 'p, H, B>,
     ) -> Flow<B, H::Error> {
+        self.unordered(items, elements, flat, None, next)
+    }
+
+    /// [`orderless`](Self::orderless), and with `whole` for a `OneIdentity`
+    /// head (see [`one_identity`](Self::one_identity)).
+    fn unordered<B>(
+        &mut self,
+        items: &[Item],
+        elements: &[Expr],
+        flat: Option<&Expr>,
+        whole: Option<&Whole<'_>>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
         let n = elements.len();
         let runs = match flat {
             Some(head) => Runs::new(items, head),
             None => Runs::none(items),
         };
-        let whole = (0..items.len()).fold(Len::NONE, |all, i| all.then(runs.len(i)));
-        if n < whole.min || n > whole.max {
+        let all = (0..items.len()).fold(Len::NONE, |all, i| all.then(runs.len(i)));
+        if whole.is_none() && (n < all.min || n > all.max) {
             return Continue(());
         }
         let fixed = |i: usize| runs.len(i) == Len::ONE;
@@ -979,7 +1019,14 @@ impl<'p, H: Host> Matcher<'p, H> {
             rest: &rest,
         };
         let mut lens: Vec<usize> = items.iter().map(|_| 1).collect();
-        self.lengths(&unordered, 0, n - singles, &mut lens, next)
+        match whole {
+            None => self.lengths(&unordered, 0, n - singles, &mut lens, next),
+            Some(w) => {
+                let left = n as isize - singles as isize;
+                let fixed = Fixed { count: singles };
+                self.whole_lengths(w, &unordered, fixed, 0, left, 0, &mut lens, next)
+            }
+        }
     }
 
     /// Chooses the lengths of the variable items of `u` from the `i`th on,
@@ -1062,6 +1109,205 @@ impl<'p, H: Host> Matcher<'p, H> {
                 pick[after] = pick[after - 1] + 1;
             }
         }
+    }
+
+    /// Matches the call pattern `head[args]`, where `head` has the
+    /// `OneIdentity` attribute among `attributes` and an argument is an
+    /// `Optional` element, against `e`. As in Mathematica (checked against
+    /// `ReplaceList`), `head[x]` then counts as `x` for the pattern: a match
+    /// in which only one argument of the pattern is present, the others
+    /// taking their defaults, matches that argument against the whole of
+    /// `e` rather than against its arguments, and `e` need not be a call of
+    /// `head`. With `Default[di] = 0`, `di[x_, y_.]` matches `a` with `x = a,
+    /// y = 0`, and `di[a]` with `x = di[a]`, not `a`. Without defaults,
+    /// `OneIdentity` changes nothing.
+    ///
+    /// The matches come in the usual order, the one with the whole
+    /// expression after those in which the argument is present and before
+    /// those in which it is missing: `di[x_., y_., z_.]` on `di[a, b]` gives
+    /// `{a, b, 0}`, `{a, 0, b}`, `{di[a, b], 0, 0}`, `{0, a, b}`, `{0, di[a,
+    /// b], 0}`, `{0, 0, di[a, b]}`. An argument that is not `Optional`
+    /// counts as present even when it takes no element (`x___`).
+    #[inline(never)]
+    fn one_identity<B>(
+        &mut self,
+        attributes: Attributes,
+        head: &Expr,
+        args: &[Item],
+        e: &Expr,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let call = e.head() == Some(head);
+        let whole = Whole::new(e, call, args);
+        let flat = attributes.contains(Attribute::Flat).then_some(head);
+        if call && attributes.contains(Attribute::Orderless) {
+            return self.unordered(args, e.args(), flat, Some(&whole), next);
+        }
+        let (runs, s) = match (call, flat) {
+            (true, Some(head)) => (Runs::new(args, head), Span::args(e)),
+            (true, None) => (Runs::none(args), Span::args(e)),
+            // Only the whole expression can match.
+            (false, _) => (Runs::none(args), Span::empty()),
+        };
+        let mut rest = vec![Len::NONE; args.len() + 1];
+        for i in (0..args.len()).rev() {
+            rest[i] = runs.len(i).then(rest[i + 1]);
+        }
+        let ordered = Ordered {
+            runs: &runs,
+            rest: &rest,
+        };
+        self.whole_seq(&whole, &ordered, 0, s, 0, next)
+    }
+
+    /// Matches the items of `o` from the `i`th on against all of `s`, for a
+    /// `OneIdentity` head: as [`flat_seq`](Self::flat_seq), with `present`
+    /// items present so far, and the whole expression tried for item `i`
+    /// when it can be the only one present.
+    #[allow(clippy::too_many_arguments)]
+    fn whole_seq<B>(
+        &mut self,
+        w: &Whole<'_>,
+        o: &Ordered<'_>,
+        i: usize,
+        s: Span<'_>,
+        present: usize,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let n = s.items.len();
+        let f = o.runs;
+        let Some(item) = f.items.get(i) else {
+            // A match with one argument present is made with the whole.
+            return if n == 0 && w.normal && present != 1 {
+                self.go(&mut *next)
+            } else {
+                Continue(())
+            };
+        };
+        let (len, after) = (f.len(i), o.rest[i + 1]);
+        let lengths = Lengths {
+            shortest: len.min.max(n.saturating_sub(after.max)),
+            longest: len.max.min(n.saturating_sub(after.min)),
+            order: item.order,
+        };
+        let optional = w.optional[i];
+        let alone = present == 0 && w.missable[i + 1];
+        let (mut whole_done, mut missing_done) = (!alone, !optional);
+        for k in lengths.iter().filter(|&k| k <= n) {
+            let missing = optional && k == 0;
+            if missing && !whole_done {
+                self.whole_at(w, f.items, i, i, next)?;
+                whole_done = true;
+            }
+            missing_done |= missing;
+            let present = present + usize::from(!missing);
+            let more =
+                &mut |m: &mut Self| m.whole_seq(w, o, i + 1, s.sub(k, n), present, &mut *next);
+            if f.runs[i] && k >= 2 {
+                let run = f.wrap(&s.items[..k]);
+                self.span(&item.node, Span::one(&run), more)?;
+            } else {
+                self.span(&item.node, s.sub(0, k), more)?;
+            }
+        }
+        if !whole_done {
+            self.whole_at(w, f.items, i, i, next)?;
+        }
+        // Missing, even where the others cannot take the elements left, for
+        // the matches with the whole that may follow.
+        if !missing_done {
+            self.span(&item.node, Span::empty(), &mut |m| {
+                m.whole_seq(w, o, i + 1, s, present, &mut *next)
+            })?;
+        }
+        Continue(())
+    }
+
+    /// Matches `items` from the `j`th on, item `at` against the whole
+    /// expression of `w` and the others against no element: missing, with
+    /// their defaults.
+    fn whole_at<B>(
+        &mut self,
+        w: &Whole<'_>,
+        items: &[Item],
+        j: usize,
+        at: usize,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let Some(item) = items.get(j) else {
+            return self.go(&mut *next);
+        };
+        let s = if j == at {
+            Span::one(w.expr)
+        } else {
+            Span::empty()
+        };
+        self.span(&item.node, s, &mut |m| {
+            m.whole_at(w, items, j + 1, at, &mut *next)
+        })
+    }
+
+    /// [`lengths`](Self::lengths) for a `OneIdentity` head (see
+    /// [`one_identity`](Self::one_identity)): `left` may be negative, as
+    /// matches with the whole expression need not fit, and `present` is
+    /// how many variable items are present so far.
+    #[allow(clippy::too_many_arguments)]
+    fn whole_lengths<B>(
+        &mut self,
+        w: &Whole<'_>,
+        u: &Unordered<'_>,
+        fixed: Fixed,
+        i: usize,
+        left: isize,
+        present: usize,
+        lens: &mut Vec<usize>,
+        next: Next<'_, 'p, H, B>,
+    ) -> Flow<B, H::Error> {
+        let items = u.runs.items;
+        let Some(i) = (i..items.len()).find(|&i| u.runs.len(i) != Len::ONE) else {
+            let all = fixed.count + present;
+            if all == 1 && fixed.count == 1 {
+                // The one item of a single element, with the whole.
+                let at = (0..items.len())
+                    .find(|&i| u.runs.len(i) == Len::ONE)
+                    .expect("a fixed item");
+                return self.whole_at(w, items, 0, at, next);
+            }
+            if all == 1 || !w.normal || left != 0 {
+                return Continue(());
+            }
+            let mut used = vec![false; u.elements.len()];
+            return self.assign(u, 0, lens, &mut used, next);
+        };
+        let (len, rest) = (u.runs.len(i), u.rest[i + 1]);
+        let room = usize::try_from(left).unwrap_or(0);
+        let lengths = Lengths {
+            shortest: len.min.max(room.saturating_sub(rest.max)),
+            longest: len.max.min(room.saturating_sub(rest.min)),
+            order: items[i].order,
+        };
+        let optional = w.optional[i];
+        let alone = fixed.count == 0 && present == 0 && w.missable[i + 1];
+        let (mut whole_done, mut missing_done) = (!alone, !optional);
+        for k in lengths.iter().filter(|&k| left >= 0 && k <= room) {
+            let missing = optional && k == 0;
+            if missing && !whole_done {
+                self.whole_at(w, items, 0, i, next)?;
+                whole_done = true;
+            }
+            missing_done |= missing;
+            lens[i] = k;
+            let present = present + usize::from(!missing);
+            self.whole_lengths(w, u, fixed, i + 1, left - k as isize, present, lens, next)?;
+        }
+        if !whole_done {
+            self.whole_at(w, items, 0, i, next)?;
+        }
+        if !missing_done {
+            lens[i] = 0;
+            self.whole_lengths(w, u, fixed, i + 1, left, present, lens, next)?;
+        }
+        Continue(())
     }
 
     /// Matches `min` to `max` repetitions of `p` against all of `s`, `done`
@@ -1225,6 +1471,48 @@ fn first(node: &Node) -> bool {
         Node::Longest(p) | Node::Shortest(p) if matches!(**p, Node::Optional { .. }) => first(p),
         _ => node.len() == Len::ONE,
     }
+}
+
+/// A call pattern with a `OneIdentity` head and `Optional` arguments being
+/// matched against `expr` (see [`Matcher::one_identity`]).
+struct Whole<'w> {
+    expr: &'w Expr,
+    /// Whether `expr` is a call of the head, which its arguments can
+    /// match; otherwise only `expr` itself can.
+    normal: bool,
+    /// Which items are `Optional`.
+    optional: Vec<bool>,
+    /// For each item, whether it and all after it are `Optional`.
+    missable: Vec<bool>,
+}
+
+impl<'w> Whole<'w> {
+    fn new(expr: &'w Expr, normal: bool, items: &[Item]) -> Whole<'w> {
+        let optional: Vec<bool> = items.iter().map(|item| is_optional(&item.node)).collect();
+        let mut missable = vec![true; items.len() + 1];
+        for i in (0..items.len()).rev() {
+            missable[i] = optional[i] && missable[i + 1];
+        }
+        Whole {
+            expr,
+            normal,
+            optional,
+            missable,
+        }
+    }
+}
+
+/// The items of an ordered call pattern for a `OneIdentity` head, and what
+/// those from each one on can take together.
+struct Ordered<'o> {
+    runs: &'o Runs<'o>,
+    rest: &'o [Len],
+}
+
+/// How many items of an `Orderless` call pattern take exactly one element.
+#[derive(Clone, Copy)]
+struct Fixed {
+    count: usize,
 }
 
 /// The items of a call pattern, and which of them take runs of elements
