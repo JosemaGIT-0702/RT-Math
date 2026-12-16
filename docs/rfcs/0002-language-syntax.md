@@ -200,7 +200,10 @@ The following deviations come from the expression and number design of
    to, but not guaranteed identical with, Wolfram's. Complex numbers sort by
    real part, then imaginary part (`-I`, `0`, `I`), where Wolfram compares
    the size of the imaginary part first (`0`, `-I`, `I`) *(decided
-   2026-12-11, RFC 0001 "Complex numbers")*.
+   2026-12-11, RFC 0001 "Complex numbers")*. `InputForm` and `TeXForm`
+   print sums and products in the user order, `TeXForm` too rather than
+   in Mathematica's descending `TraditionalForm` order (`1+x+x^2`, not
+   `x^2+x+1`) *(decided 2026-12-16, RFC 0007 step 8c-2)*.
    *Reason: speed and byte-comparable terms for out-of-core work; a readable
    user order where people see it.*
 10. **Ball arithmetic.** Arbitrary-precision reals are balls, not

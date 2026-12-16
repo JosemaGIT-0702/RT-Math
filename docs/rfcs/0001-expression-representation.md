@@ -191,6 +191,9 @@ stored expression. *Decided 2026-12-11 (RFC 0007):* `InputForm` and
 `TeXForm` print the arguments of `Plus` and `Times` in the user order, so
 an evaluated sum prints as Mathematica prints it
 (`1 + a*b + c + x + x^2 + y + y^2`); `FullForm` shows the stored order.
+*(Implemented 2026-12-16, RFC 0007 step 8c-2: only arguments in the
+canonical order are sorted, so an unevaluated `Hold[b + a]` prints as
+written, as in Mathematica.)*
 
 ### Number tower (`rtm-num`)
 

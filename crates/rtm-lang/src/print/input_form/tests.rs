@@ -90,7 +90,6 @@ const MATHEMATICA: &[(&str, &str)] = &[
     ("Times[DirectedInfinity[1], Power[x, -1]]", "Infinity/x"),
     ("Power[x, DirectedInfinity[-1]]", "x^(-Infinity)"),
     ("Times[-1, DirectedInfinity[-1]]", "-(-Infinity)"),
-    ("Plus[DirectedInfinity[-1], Times[-1, a]]", "-Infinity - a"),
     ("DirectedInfinity[Complex[0, 1]]", "DirectedInfinity[I]"),
     // Associations (checked 2026-12-14): like lists, never in parentheses.
     // A held `Association[...]` is not evaluated, and stays a call.
@@ -186,7 +185,6 @@ const MATHEMATICA: &[(&str, &str)] = &[
     ("Plus[a, Times[-1, 2, b]]", "a - 2*b"),
     ("Plus[a, Times[-1, 2.5, b]]", "a - 2.5*b"),
     ("Plus[a, Times[-1, Times[2, b]]]", "a - 2*b"),
-    ("Plus[a, Times[-1, Power[3, -1]]]", "a - 3^(-1)"),
     ("Plus[a, Times[-1, Power[x, -2]]]", "a - x^(-2)"),
     ("Plus[a, Times[-1., b]]", "a - 1.*b"),
     ("Plus[Times[-1, a], b]", "-a + b"),
@@ -194,10 +192,6 @@ const MATHEMATICA: &[(&str, &str)] = &[
     ("Plus[Times[-2, a], b]", "-2*a + b"),
     ("Plus[-2, Times[-1, a]]", "-2 - a"),
     ("Plus[a, Times[-1, Times[-1, b]]]", "a - -b"),
-    ("Plus[a, Times[-1, -1]]", "a - -1"),
-    ("Plus[a, Times[-1, 2]]", "a - 2"),
-    ("Plus[a, Times[-1, 2.5]]", "a - 2.5"),
-    ("Plus[a, Times[-1, Power[-1, b]]]", "a - (-1)^b"),
     ("Plus[a, Times[-1, Equal[b, c]]]", "a - (b == c)"),
     ("Plus[a, Times[-1, Rule[b, c]]]", "a - (b -> c)"),
     ("Plus[a, Times[-1, Dot[b, c]]]", "a - b . c"),
@@ -205,7 +199,6 @@ const MATHEMATICA: &[(&str, &str)] = &[
     ("Plus[a, 0]", "a + 0"),
     ("Plus[a, Times[0, b]]", "a + 0*b"),
     ("Plus[a, Times[0., b]]", "a + 0.*b"),
-    ("Plus[a, Times[-1, 0]]", "a - 0"),
     ("Plus[Rational[1, 3], a]", "1/3 + a"),
     ("Plus[a, Rational[1, 3]]", "a + 1/3"),
     // Mathematica does not subtract a negative rational.
@@ -762,8 +755,6 @@ const MATHEMATICA: &[(&str, &str)] = &[
     ("Plus[x, Complex[1., 2.]]", "x + (1. + 2.*I)"),
     ("Plus[Complex[0., -2.], x]", "(0. - 2.*I) + x"),
     ("Plus[Complex[0, 2.`30], x]", "2.`30.*I + x"),
-    ("Plus[x, Times[-1, Complex[1, 2]]]", "x - (1 + 2*I)"),
-    ("Plus[x, Times[-1, Complex[0, 1]]]", "x - I"),
     // A product with a complex coefficient that looks negative is.
     ("Plus[x, Times[Complex[0, -2], y]]", "x - (2*I)*y"),
     ("Plus[x, Times[Complex[0, -1], y]]", "x - I*y"),
@@ -877,6 +868,34 @@ const MATHEMATICA: &[(&str, &str)] = &[
 /// Where RT-Math's `InputForm` differs from Mathematica's on purpose: the
 /// expression, RT-Math's text and Mathematica's.
 const DEVIATIONS: &[(&str, &str, &str)] = &[
+    // A sum or product in the canonical order, as the evaluator leaves it,
+    // prints in the user order (RFC 0007, "Display order"); Mathematica
+    // prints an unevaluated one as it is.
+    (
+        "Plus[DirectedInfinity[-1], Times[-1, a]]",
+        "-a + -Infinity",
+        "-Infinity - a",
+    ),
+    (
+        "Plus[a, Times[-1, Power[3, -1]]]",
+        "-3^(-1) + a",
+        "a - 3^(-1)",
+    ),
+    ("Plus[a, Times[-1, -1]]", "-(-1) + a", "a - -1"),
+    ("Plus[a, Times[-1, 2]]", "-1*2 + a", "a - 2"),
+    ("Plus[a, Times[-1, 2.5]]", "-1*2.5 + a", "a - 2.5"),
+    (
+        "Plus[a, Times[-1, Power[-1, b]]]",
+        "-(-1)^b + a",
+        "a - (-1)^b",
+    ),
+    ("Plus[a, Times[-1, 0]]", "-1*0 + a", "a - 0"),
+    (
+        "Plus[x, Times[-1, Complex[1, 2]]]",
+        "-(1 + 2*I) + x",
+        "x - (1 + 2*I)",
+    ),
+    ("Plus[x, Times[-1, Complex[0, 1]]]", "-I + x", "x - I"),
     // Deviation 13: nested `Flat` heads print as the flattened expression.
     ("Plus[Plus[a, b], c]", "a + b + c", "(a + b) + c"),
     ("Plus[a, Plus[b, c]]", "a + b + c", "a + (b + c)"),
@@ -1187,6 +1206,19 @@ fn norm(e: &Expr) -> Expr {
         }
         _ => e.clone(),
     }
+}
+
+/// `e` with the arguments of its sums and products sorted, as evaluating
+/// it would: printed in the user order, they read back in that order.
+fn orderless(e: &Expr) -> Expr {
+    let ExprKind::Normal { head, args } = e.kind() else {
+        return e.clone();
+    };
+    let mut args: Vec<Expr> = args.iter().map(orderless).collect();
+    if head.is_symbol(system::Plus) || head.is_symbol(system::Times) {
+        args.sort();
+    }
+    Expr::normal(orderless(head), args)
 }
 
 const FLAT: &[SymbolId] = &[
@@ -1551,8 +1583,8 @@ proptest! {
         prop_assert!(statement.warnings.is_empty(), "{}", printed);
         let back = statement.expr;
         prop_assert_eq!(
-            ff(&norm(&back)),
-            ff(&norm(&e)),
+            ff(&orderless(&norm(&back))),
+            ff(&orderless(&norm(&e))),
             "{} from {}",
             printed,
             ff(&e)

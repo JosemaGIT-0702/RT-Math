@@ -34,7 +34,7 @@ use rtm_core::{Expr, ExprKind, SymbolId, system};
 use rtm_num::{Integer, Number, Real};
 
 use super::ShortNames;
-use super::input_form::{flatten, looks_negative, negated_product};
+use super::input_form::{flatten, looks_negative, negated_product, user_ordered};
 use crate::context::Contexts;
 
 #[cfg(test)]
@@ -853,7 +853,7 @@ fn plus(args: &[Expr]) -> Option<Layout> {
             pieces: vec![Piece::Str("+"), Piece::Expr(single.clone(), MINUS + 1)],
         });
     }
-    let terms = flatten(system::Plus, args);
+    let terms = user_ordered(flatten(system::Plus, args));
     let (first, rest) = terms.split_first()?;
     if rest.is_empty() {
         return None;
@@ -887,7 +887,9 @@ fn negated_term(term: &Expr) -> Option<Expr> {
 /// A product: `-a b`, `2 x`, or a fraction when some factors are
 /// denominators.
 fn times(args: &[Expr]) -> Option<Layout> {
-    let factors = product_factors(args);
+    // Sorted before nested products are spliced in, so that a negative one
+    // that comes first gives the sign in front.
+    let factors = product_factors(&user_ordered(args.to_vec()));
     if factors.len() < 2 {
         return None;
     }

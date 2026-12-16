@@ -745,8 +745,18 @@ order, RFC 0001, with `Sort`, `OrderedQ` and `Order`, checked on 25
 generated lists of sums, products and powers. `Sort[e, p]` keeps `e` when
 each argument may come before the next, and otherwise merge sorts it,
 taking the left argument unless `p` gives `False` or a negative number, as
-Mathematica does; an association sorts by its values. Step 8c-2 prints in
-this order.)*
+Mathematica does; an association sorts by its values.)* *(Step 8c-2,
+2026-12-16: the printers sort the arguments of a sum or product only when
+they are in the canonical order, as the evaluator stores them; arguments in
+another order come from an unevaluated expression and print as written, as
+Mathematica prints `Hold[b + a]`. `TeXForm` uses the user order too, not
+the descending order of Mathematica's `TraditionalForm` (`x^2+x+1`),
+decided 2026-12-16. With this step `Times` takes the sign of a rational
+with numerator -1 into a sum, when the product is just those two, as
+Mathematica does: `-(a + b)` is `-a - b`, `-(a + b)/2` is `(-a - b)/2`.
+Mathematica reads `-(a + b) y` as `Times[Times[-1, a + b], y]`, whose inner
+product takes the sign in, and prints `(-a - b)*y`; RT-Math reads
+`Times[-1, a + b, y]` (deviation 13) and keeps `-(a + b)*y`.)*
 
 ### The REPL
 

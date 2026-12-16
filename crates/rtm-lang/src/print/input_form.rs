@@ -470,12 +470,26 @@ pub(super) fn flatten(head: SymbolId, args: &[Expr]) -> Vec<Expr> {
     out
 }
 
+/// `args` in the user order, `Sort`'s (RFC 0001, "Canonical order"), when
+/// they are in the canonical order: the evaluator stores sums and products
+/// in that order, and they print in the user order, as Mathematica prints
+/// them. Arguments in another order come from an unevaluated expression
+/// (`Hold[b + a]`) and print as they are, as in Mathematica.
+pub(super) fn user_ordered(mut args: Vec<Expr>) -> Vec<Expr> {
+    if args.windows(2).all(|w| w[0] <= w[1])
+        && args.windows(2).any(|w| w[0].user_cmp(&w[1]).is_gt())
+    {
+        args.sort_by(Expr::user_cmp);
+    }
+    args
+}
+
 // --- Sums, products and powers -------------------------------------------------
 
 /// `a + b - c`: a term after the first with a negative coefficient is
 /// written after ` - `, negated.
 fn plus(args: &[Expr]) -> Option<Layout> {
-    let terms = flatten(system::Plus, args);
+    let terms = user_ordered(flatten(system::Plus, args));
     let (first, rest) = terms.split_first()?;
     if rest.is_empty() {
         return None;
@@ -561,7 +575,7 @@ fn is_integer_one(n: &Number) -> bool {
 
 /// A product: `-x`, `-1/3*a` or a quotient.
 fn times(args: &[Expr]) -> Option<Layout> {
-    let factors = flatten(system::Times, args);
+    let factors = user_ordered(flatten(system::Times, args));
     let (first, rest) = factors.split_first()?;
     if rest.is_empty() {
         return None;

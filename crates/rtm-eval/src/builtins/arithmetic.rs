@@ -22,7 +22,14 @@
 //!   is `Sqrt[6]`, `6 2^x` is `3 2^(1 + x)`;
 //! - `Infinity` swallows finite terms (`Infinity + x` is `Infinity`) and
 //!   takes positive factors into its direction (`2 Infinity` is
-//!   `Infinity`, `I Infinity` is `DirectedInfinity[I]`).
+//!   `Infinity`, `I Infinity` is `DirectedInfinity[I]`);
+//! - a product of a sum and a rational with numerator -1, and nothing
+//!   else, takes the sign into the sum: `-(a + b)` is `-a - b` and
+//!   `-(a + b)/2` is `(-a - b)/2`, but `-y (a + b)`, `-2 (a + b)` and
+//!   `-1. (a + b)` stay. Mathematica reads `-(a + b) y` as
+//!   `Times[Times[-1, a + b], y]`, whose inner product takes the sign in;
+//!   RT-Math reads it as `Times[-1, a + b, y]` (deviation 13), which keeps
+//!   it.
 //!
 //! Undefined results are failures (RFC 0002, deviation 4):
 //! `Infinity - Infinity` and `0 Infinity` give `Infinity::indet`, and the
@@ -525,6 +532,11 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     match args {
         [] => return Ok(Outcome::Value(Expr::number(1))),
         [x] => return Ok(Outcome::Value(x.clone())),
+        [c, sum] if sum.has_head(system::Plus) => {
+            if let Some(value) = minus_sum(c, sum) {
+                return Ok(Outcome::Value(value));
+            }
+        }
         _ => {}
     }
     let mut coefficient: Option<Number> = None;
@@ -627,6 +639,29 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         _ => Expr::normal(system::Times, new_args),
     };
     Ok(changed(value, e))
+}
+
+/// `c sum` with the sign of `c` taken into `sum`, when `c` is a rational
+/// with numerator -1: `-(a + b)` is `-a - b`, `-1/2 (a + b)` is
+/// `1/2 (-a - b)`.
+fn minus_sum(c: &Expr, sum: &Expr) -> Option<Expr> {
+    let n = c.as_number()?;
+    let denominator = if *n == Number::MINUS_ONE {
+        None
+    } else {
+        let q = n.as_rational().filter(|q| q.numer().to_i64() == Some(-1))?;
+        Some(q.denom())
+    };
+    let minus_one = Expr::number(-1);
+    let terms = sum
+        .args()
+        .iter()
+        .map(|t| Expr::normal(system::Times, [minus_one.clone(), t.clone()]));
+    let negated = Expr::normal(system::Plus, terms);
+    Some(match denominator {
+        None => negated,
+        Some(_) => Expr::normal(system::Times, [Expr::number(-n), negated]),
+    })
 }
 
 /// The sum of the exponents of `factors`, which have the same base: added

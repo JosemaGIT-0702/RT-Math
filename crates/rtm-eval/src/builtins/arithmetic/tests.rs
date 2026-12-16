@@ -6,9 +6,7 @@
 
 use crate::testing::{kernel, messages, value};
 
-/// Input and Mathematica 15's result in `InputForm`, for inputs whose
-/// sums and products print in the same order in both until RT-Math prints
-/// in the user order (step 8c).
+/// Input and Mathematica 15's result in `InputForm`.
 #[rustfmt::skip]
 const CASES: &[(&str, &str)] = &[
     // Numbers.
@@ -89,11 +87,61 @@ const CASES: &[(&str, &str)] = &[
     ("2 DirectedInfinity[x] DirectedInfinity[y]", "DirectedInfinity[x*y]"),
     ("Infinity + DirectedInfinity[I] + x + 1", "DirectedInfinity[I] + Infinity"),
     ("Infinity + DirectedInfinity[x]", "Infinity + DirectedInfinity[x]"),
-    ("Infinity + (-Infinity) x", "Infinity + x*-Infinity"),
+    ("Infinity + (-Infinity) x", "x*-Infinity + Infinity"),
+    ("x^2 Infinity", "x^2*Infinity"),
+    // Order of terms and factors.
+    ("x + y + x", "2*x + y"),
+    ("Sqrt[x^2 y]", "Sqrt[x^2*y]"),
+    ("c + x^2 + b a + y + x + 1 + y^2", "1 + a*b + c + x + x^2 + y + y^2"),
+    ("y x^2 3 z", "3*x^2*y*z"),
+    // A sign taken into a sum.
+    ("-(p + q)", "-p - q"),
+    ("-1/2 (p + q)", "(-p - q)/2"),
+    ("-(p - q)", "-p + q"),
+    ("-(1/2 + p)", "-1/2 - p"),
+    ("-(-p - q)", "p + q"),
+    ("-(x + 2 y)", "-x - 2*y"),
+    ("-2 (a + b)/2", "-a - b"),
+    ("x - (a + b)", "-a - b + x"),
+    ("-(p + q) + (r + s)", "-p - q + r + s"),
+    ("Times[-1, x, Plus[p, q], Power[x, -1]]", "-p - q"),
+    ("Times[-1, Plus[2., p]]", "-2. - p"),
+    ("-1/3 (1 + p)", "(-1 - p)/3"),
+    ("Times[-1, Plus[I, p]]", "-I - p"),
+    ("Times[-1, Plus[p, q]]^2", "(-p - q)^2"),
+    ("Times[2, -1/2, Plus[p, q]]", "-p - q"),
+    ("Times[-1, Plus[p, q], Plus[p, q]]", "-(p + q)^2"),
+    ("-3 (p + q)", "-3*(p + q)"),
+    ("-1. (p + q)", "-1.*(p + q)"),
+    ("I (p + q)", "I*(p + q)"),
     // Listable.
     ("{1, 2} + 1", "{2, 3}"),
     ("{a, b} {c, d}", "{a*c, b*d}"),
 ];
+
+/// Input, RT-Math's result and Mathematica 15's.
+#[rustfmt::skip]
+const DEVIATIONS: &[(&str, &str, &str)] = &[
+    // `-a*b` prints without parentheses: RT-Math reads it back as
+    // `Times[-1, a, b]` (deviation 12).
+    ("-y (p + q)", "-(p + q)*y", "-((p + q)*y)"),
+    ("-(p + q)^2 y", "-(p + q)^2*y", "-((p + q)^2*y)"),
+    ("Times[-1, Plus[a b, c]]", "-a*b - c", "-(a*b) - c"),
+    // Mathematica reads `-(p + q) y` as `Times[Times[-1, p + q], y]`,
+    // whose inner product takes the sign into the sum, and RT-Math as
+    // `Times[-1, p + q, y]` (deviation 13), which keeps it.
+    ("-(p + q) (r + s)", "-(p + q)*(r + s)", "(-p - q)*(r + s)"),
+    ("-(p + q) y", "-(p + q)*y", "(-p - q)*y"),
+    ("-(a + b)/c", "-(a + b)/c", "(-a - b)/c"),
+];
+
+#[test]
+fn deviations() {
+    let k = kernel(&[]);
+    for &(input, ours, _) in DEVIATIONS {
+        assert_eq!(value(&k, input), ours, "{input}");
+    }
+}
 
 #[test]
 fn arithmetic_as_in_mathematica() {

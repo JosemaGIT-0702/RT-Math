@@ -120,6 +120,13 @@
 //!   `f(x)`, `\{a,b\}`, `\pi`, `a\to b`, `\text{x$\_$}`. The text is not
 //!   read back: it needs `amsmath`, and `amssymb` for a few letters.
 //!
+//! `InputForm` and `TeXForm` print the terms of a sum and the factors of a
+//! product in the user order, `Sort`'s ([`rtm_core::Expr::user_cmp`]), when they are
+//! in the canonical order the evaluator stores them in: an evaluated
+//! `x^2 + c + 1 + x` prints as `1 + c + x + x^2`, as in Mathematica.
+//! Arguments in another order come from an unevaluated expression and
+//! print as they are (`Hold[b + a]`), also as in Mathematica.
+//!
 //! # Differences from Mathematica
 //!
 //! Reading (RFC 0002, "Deliberate deviations"):
@@ -158,12 +165,18 @@
 //!   (Mathematica: `a . 1...`, which reads as `RepeatedNull`), `-(--a)`
 //!   (Mathematica: `---a`) and `SlotSequence["a"]` (Mathematica: `##a`,
 //!   which reads as `##1*a`).
+//! - An unevaluated sum or product that happens to be in the canonical
+//!   order prints in the user order, as if evaluated: `Hold[Plus[a,
+//!   Times[-1, 2]]]` is `Hold[-1*2 + a]` (Mathematica: `Hold[a - 2]`).
 //!
 //! In `TeXForm` (RFC 0002, `TeXForm`), the same notation, so the text
 //! typesets as Mathematica's does, with these differences:
 //!
 //! - No spaces TeX ignores: `\pi r^2` (Mathematica: `\pi  r^2`). Nested
 //!   `Flat` heads print flat, as above.
+//! - Sums and products are in the user order, as in `InputForm`:
+//!   `1+x+x^2` and `(a+b) \pi` (Mathematica: the descending order of
+//!   `TraditionalForm`, `x^2+x+1` and `\pi (a+b)`).
 //! - Multi-letter names are `\mathit{xy}`, and ``System` `` names upright,
 //!   `\mathrm{Hold}[x]` (Mathematica: `\text{xy}`, `\text{Hold}[x]`).
 //! - Reals keep every digit (Mathematica: six for machine reals), with no

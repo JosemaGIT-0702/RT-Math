@@ -532,11 +532,6 @@ const MATHEMATICA: &[(&str, &str, &str)] = &[
     (r#"Times[-1, Times[-1, a]]"#, r#"-(-a)"#, r#"-(-a)"#),
     (r#"1/2 1/x"#, r#"\frac{1}{2 x}"#, r#"\frac{1}{2 x}"#),
     (r#"-2/3 a"#, r#"-\frac{2 a}{3}"#, r#"-\frac{2 a}{3}"#),
-    (
-        r#"Sqrt[2] x/2"#,
-        r#"\frac{\sqrt{2} x}{2}"#,
-        r#"\frac{\sqrt{2} x}{2}"#,
-    ),
     (r#"(a + b)/2"#, r#"\frac{a+b}{2}"#, r#"\frac{a+b}{2}"#),
     (
         r#"{a, {b/c}}"#,
@@ -569,6 +564,14 @@ const MATHEMATICA: &[(&str, &str, &str)] = &[
 /// Where the text differs from Mathematica's on purpose (RFC 0002,
 /// `TeXForm`): input, our text, Mathematica's.
 const DEVIATIONS: &[(&str, &str, &str)] = &[
+    // A sum or product in the canonical order, as the evaluator leaves it,
+    // prints in the user order (RFC 0007, "Display order"); Mathematica
+    // prints an unevaluated one as it is. `Sqrt[2]` unevaluated is a call.
+    (
+        r#"Sqrt[2] x/2"#,
+        r#"\frac{x \sqrt{2}}{2}"#,
+        r#"\frac{\sqrt{2} x}{2}"#,
+    ),
     // Multi-letter names are `\mathit` (Mathematica: `\text`).
     (
         r#"alpha + xy"#,
@@ -2452,16 +2455,6 @@ const COMPLEX: &[(&str, &str, &str)] = &[
         r#"x-(1.+2. i)"#,
     ),
     (
-        r#"Plus[x, Times[-1, Complex[1, 2]]]"#,
-        r#"x-(1+2 i)"#,
-        r#"x-(1+2 i)"#,
-    ),
-    (
-        r#"Plus[x, Times[-1, Complex[0, -1]]]"#,
-        r#"x--i"#,
-        r#"x--i"#,
-    ),
-    (
         r#"Plus[x, Times[Complex[0, -2], y]]"#,
         r#"x-2 i y"#,
         r#"x-2 i y"#,
@@ -2683,6 +2676,18 @@ const COMPLEX: &[(&str, &str, &str)] = &[
 /// machine real part (as for real sums, `1.5+x`), small parts as numbers,
 /// and Mathematica's misplaced signs and coefficients put right.
 const COMPLEX_DEVIATIONS: &[(&str, &str, &str)] = &[
+    // In the canonical order, so printed in the user order (see
+    // `DEVIATIONS`).
+    (
+        r#"Plus[x, Times[-1, Complex[1, 2]]]"#,
+        r#"-(1+2 i)+x"#,
+        r#"x-(1+2 i)"#,
+    ),
+    (
+        r#"Plus[x, Times[-1, Complex[0, -1]]]"#,
+        r#"-(-i)+x"#,
+        r#"x--i"#,
+    ),
     (r#"Complex[1., 2.]"#, r#"1.+2. i"#, r#"1.\, +2. i"#),
     (r#"Complex[1., -2.]"#, r#"1.-2. i"#, r#"1.\, -2. i"#),
     (r#"Complex[1., 1.]"#, r#"1.+1. i"#, r#"1.\, +1. i"#),
@@ -2895,7 +2900,7 @@ fn spaces_where_tex_needs_them() {
     // After a command made of letters, before a letter.
     assert_eq!(tex("Pi r"), r"\pi r");
     assert_eq!(tex("Infinity x"), r"\infty x");
-    assert_eq!(tex("Pi (a + b)"), r"\pi (a+b)");
+    assert_eq!(tex("Pi f[x]"), r"\pi f(x)");
     // Between digits of two factors.
     assert_eq!(tex("2*3*4"), r"2\ 3\ 4");
     assert_eq!(tex("1.5*2."), r"1.5\ 2.");
