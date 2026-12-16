@@ -10,9 +10,11 @@ publish.workspace = true
 [dependencies]
 dashu-int.workspace = true
 dashu-float.workspace = true
+libm.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+libm.workspace = true
 dashu-ratio.workspace = true
 divan.workspace = true
 
@@ -35,4 +37,8 @@ harness = false
 
 [[bench]]
 name = "complex"
+harness = false
+
+[[bench]]
+name = "elementary"
 harness = false

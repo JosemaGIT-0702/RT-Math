@@ -712,7 +712,14 @@ associations, so they arrive in Phase 2:
   underflow give `General::ovfl` and `General::unfl`.
 - **Elementary functions** (`Sin`, `Exp`, `Log`, …) get their exact special
   values and machine-precision `N` in Phase 2, as far as tests and the `D`
-  example need them; guaranteed digits with balls come in Phase 3.
+  example need them; guaranteed digits with balls come in Phase 3. *(Step 8e, decided 2026-12-16: machine values
+  come from the `libm` crate, the same digits on every platform but not
+  always correctly rounded (RFC 0001, "Backend"); `N[e]` gives machine
+  numbers, and `N[e, n]` works for exact numbers only, with `Pi`, `E` and
+  elementary functions at precision `n` unavailable until Phase 3. Step
+  8e-1, 2026-12-16: `rtm-num` gives `exp`, `log`, `sin`, `cos`, `tan` and
+  powers with inexact exponents for machine numbers, real and complex,
+  with out-of-range results as 53-bit big reals.)*
 
 ### Resource limits
 

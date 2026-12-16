@@ -249,9 +249,9 @@ fn powers_with_reals_match_mathematica() {
         ("2.", "1/2", Some("1.4142135623730951")),
         ("4.", "1/2", Some("2.")),
         ("-2.", "2", Some("4.")),
-        ("-8.", "1/3", None), // complex
-        ("2", "0.5", None),   // real exponent: Phase 3
-        ("2.", "2.", None),
+        ("2", "0.5", Some("1.4142135623730951")),
+        ("2.", "2.", Some("4.")),
+        // Complex results: see number/elementary/tests.rs.
     ] {
         let exp = match exp.split_once('/') {
             Some((n, d)) => q(n.parse().unwrap(), d.parse().unwrap()),

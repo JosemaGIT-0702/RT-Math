@@ -15,10 +15,10 @@
 //!   (`+`, `*`, fused multiply-add, `sqrt`), so that every platform gives the
 //!   same digits; out of range, the exact value rounded to 53 bits.
 //!
-//! Other roots of exact numbers stay symbolic; roots of higher degree of
-//! inexact numbers and inexact or complex exponents need the elementary
-//! functions of Phase 3 and give no result yet, except for the bases 0
-//! and 1.
+//! Other roots of exact numbers stay symbolic. With a machine number
+//! involved, inexact or complex exponents and roots of higher degree go to
+//! `number::elementary`; with big reals they need Phase 3 and give no
+//! result yet, except for the bases 0 and 1.
 
 use super::{
     Number, Repr, big_bits, exact, from_parts, is_exact_zero, machine, machine_div, machine_mul,
@@ -78,8 +78,9 @@ fn quarter(n: &Integer) -> u8 {
     u8::try_from(&((r + dashu_int::IBig::from(4)) % dashu_int::IBig::from(4))).expect("0..4")
 }
 
-/// `base^exp` for a complex `exp`: only `0^z` and `1^z` have values
-/// before Phase 3. `0^z` is 0 for `Re z > 0` (with exact numbers), and
+/// `base^exp` for a complex `exp` and no machine number (those go to
+/// `number::elementary`): only `0^z` and `1^z` have values before Phase
+/// 3. `0^z` is 0 for `Re z > 0` (with exact numbers), and
 /// undefined otherwise: `0^I` is indeterminate, `0^(-1 + I)` infinite.
 fn complex_exponent(base: &Number, exp: &Number) -> Result<Option<Number>, NumError> {
     let re = exp.re();
@@ -227,7 +228,7 @@ fn scaled(a: f64, b: f64) -> (f64, f64, i32) {
 
 /// `|a + b I|`, from IEEE operations only (the platform's `hypot` may round
 /// differently from one system to another); `None` out of range.
-pub(super) fn machine_abs(a: f64, b: f64) -> Option<f64> {
+pub(in crate::number) fn machine_abs(a: f64, b: f64) -> Option<f64> {
     if a == 0.0 && b == 0.0 {
         return Some(0.0);
     }

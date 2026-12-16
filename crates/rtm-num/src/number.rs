@@ -402,6 +402,9 @@ impl Number {
     ///   all, such as `2^(2^70)`, or a big real result is beyond the range
     ///   of big reals; [`NumError::Underflow`] for the latter below it.
     pub fn pow(&self, exp: &Number) -> Result<Option<Number>, NumError> {
+        if elementary::takes(self, exp) {
+            return elementary::pow(self, exp);
+        }
         if self.is_complex() || exp.is_complex() {
             return complex::pow(self, exp);
         }
@@ -717,6 +720,7 @@ fn split_pair(s: &str, pair: [u8; 2]) -> Option<(&str, &str)> {
 }
 
 mod complex;
+mod elementary;
 
 #[cfg(test)]
 mod tests;

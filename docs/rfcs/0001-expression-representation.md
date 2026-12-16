@@ -299,6 +299,16 @@ by default. `rug` (GMP/MPFR, LGPL) is an optional, off-by-default Cargo
 feature for speed (see `LICENSING.md`, rule 4). `rtm-num` hides the backend
 behind its own types.
 
+*Machine elementary functions (decided 2026-12-16, RFC 0007 step 8e):*
+`exp`, `log`, `sin`, `cos`, `tan` and real powers of machine numbers come
+from the pure-Rust [`libm`](https://crates.io/crates/libm) crate (MIT), a
+port of musl's, rather than from the platform's math library, so every
+platform gives the same digits. Its results are within an ulp but not
+always correctly rounded (`e^1.` is `2.7182818284590455`); correctly
+rounded functions replace it in Phase 3, built with ball arithmetic.
+CORE-MATH's correctly rounded C library was considered: its bindings need a
+C compiler with 128-bit integers, which MSVC lacks.
+
 ### Thread safety
 
 `Expr: Send + Sync`. Symbol interning uses a concurrent table. Parallel

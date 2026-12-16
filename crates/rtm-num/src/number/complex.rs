@@ -83,7 +83,7 @@ pub(super) fn from_parts(re: Number, im: Number) -> Number {
 
 /// A machine complex number from two `f64`s with the machine-real rules
 /// (0 or normal, no `-0.`).
-fn machine(re: f64, im: f64) -> Number {
+pub(in crate::number) fn machine(re: f64, im: f64) -> Number {
     let clean = |x: f64| if x == 0.0 { 0.0 } else { x };
     Number(Repr::MachineComplex(MachineParts {
         re: clean(re),
@@ -191,7 +191,7 @@ pub(super) fn arithmetic(a: &Number, b: &Number, op: Op) -> Result<Number, NumEr
 }
 
 /// The parts of a machine complex number or a machine real, as `f64`s.
-fn machine_parts(n: &Number) -> Option<(f64, f64)> {
+pub(in crate::number) fn machine_parts(n: &Number) -> Option<(f64, f64)> {
     match &n.0 {
         Repr::MachineComplex(m) => Some((m.re, m.im)),
         Repr::Real(x) => x.as_machine().map(|x| (x, 0.0)),
@@ -526,7 +526,7 @@ pub(super) fn debug(z: &Number, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 
 mod pow;
 
-pub(super) use pow::{negative_half_pow, pow};
+pub(super) use pow::{machine_abs, negative_half_pow, pow};
 
 #[cfg(test)]
 mod tests;

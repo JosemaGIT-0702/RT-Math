@@ -140,6 +140,37 @@
 //! # }
 //! ```
 //!
+//! # Elementary functions
+//!
+//! [`Number::exp`], [`Number::ln`], [`Number::sin`], [`Number::cos`] and
+//! [`Number::tan`] give values for machine numbers, real or complex;
+//! [`Number::pow`] gives them for inexact exponents when a machine number
+//! is involved (`2^0.5`, `2.^I`, `(-2)^0.5`), and for roots of any degree
+//! of negative or complex machine numbers (`(-8.)^(1/3)`). Exact numbers
+//! give `Ok(None)`: their exact values are the evaluator's. So do big
+//! reals, until Phase 3.
+//!
+//! Real values come from the `libm` crate, a Rust port of musl's, so every
+//! platform gives the same digits; complex ones from the standard formulas
+//! on them (`e^(a + b I) = e^a (cos b + I sin b)`, `z^w = e^(w log z)`). A
+//! result beyond the range of `f64` is a big real with 53 bits, as for
+//! arithmetic: `e^1000.` is about ``1.97`15.9*^434``. The logarithm of 0
+//! is [`NumError::Indeterminate`], as `Log[0.]` in Mathematica, and a
+//! negative number has a complex logarithm.
+//!
+//! ```
+//! use rtm_num::Number;
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let x: Number = "2.".parse()?;
+//! assert_eq!(x.ln()?.unwrap().to_string(), "0.6931471805599453");
+//! let minus: Number = "-1.".parse()?;
+//! assert_eq!(minus.ln()?.unwrap().to_string(), "0. + 3.141592653589793*I");
+//! let half: Number = "0.5".parse()?;
+//! assert_eq!("2".parse::<Number>()?.pow(&half)?.unwrap().to_string(), "1.4142135623730951");
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Order, equality and hashing
 //!
 //! [`Ord`] is RFC 0001's user order: by value, and for equal values exact
@@ -187,6 +218,14 @@
 //! - **Complex numbers sort by real part, then imaginary part** (`-I < 0 <
 //!   I`), where Mathematica's `Sort` compares the size of the imaginary part
 //!   first (`0, -I, I`).
+//! - **Elementary functions of machine numbers may differ in the last
+//!   digit.** `libm` is within an ulp but not always correctly rounded:
+//!   `e^1.` is `2.7182818284590455` here, `2.718281828459045` (correctly
+//!   rounded) in Mathematica. Correctly rounded functions come with
+//!   Phase 3.
+//! - The tangent of the `f64` nearest `π/2` with an imaginary `0.` is a
+//!   number here, `ComplexInfinity` in Mathematica (the real tangent is a
+//!   number in both).
 //! - **Machine complex results may differ in the last digit.** Ours come
 //!   from fixed IEEE formulas and are the same on every platform;
 //!   Mathematica's are not correctly rounded either. `(1. + 2. I)/(3. + 4.
@@ -203,10 +242,9 @@
 //!
 //! # Not yet
 //!
-//! - Real and complex exponents (`2^0.5`, `2^I`) and other elementary
-//!   functions: Phase 3. Until then [`Number::pow`] gives `Ok(None)` for
-//!   them, and for roots of degree 3 or more of inexact negative or complex
-//!   numbers (`(-8.)^(1/3)`).
+//! - Elementary functions of big reals, and powers with an inexact exponent
+//!   and no machine number (``2^1.5`30``): Phase 3, with correctly rounded
+//!   machine values. Until then they give `Ok(None)`.
 //! - Ball arithmetic and accuracy marks: Phase 3.
 //! - Faster algorithms for very large numbers. GCDs use the backend's
 //!   Lehmer algorithm, quadratic; a half-GCD would be subquadratic.

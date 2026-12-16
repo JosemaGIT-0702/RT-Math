@@ -693,6 +693,7 @@ impl fmt::Debug for Real {
 
 mod approx;
 mod cpow;
+pub(crate) mod elementary;
 mod exact;
 mod pow;
 mod scale;
