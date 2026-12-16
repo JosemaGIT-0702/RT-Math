@@ -22,18 +22,20 @@
 //! `Indeterminate` in Mathematica, gives `Infinity::indet`, and
 //! `Log[1., 2.]`, `ComplexInfinity`, gives `Power::infy`. Big-real
 //! arguments, such as ``Sin[1.5`30]``, give `General::unavail` until
-//! Phase 3 computes them with guaranteed digits. Exact special values
-//! (`Log[1]`, `Sin[Pi/6]`) come later in step 8e.
+//! Phase 3 computes them with guaranteed digits. Exact values of `Log` are
+//! in `log.rs`; those of `Sin`, `Cos` and `Tan` come later in step 8e.
 
 use rtm_core::Attribute::{Listable, NumericFunction, Protected, ReadProtected};
 use rtm_core::{Expr, SymbolId, system};
 use rtm_num::{NumError, Number};
 
-use super::arithmetic::number_failure;
+use super::arithmetic::{indeterminate_failure, number_failure};
 use super::{Builtin, Outcome, unavailable_call};
 use crate::eval::{self, Evaluator};
+use crate::failure::Failure;
 use crate::failure::{argument_count, argument_range};
 
+mod log;
 #[cfg(test)]
 mod tests;
 
@@ -96,32 +98,60 @@ fn exp(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
 }
 
 /// `Log[z]` and `Log[b, z]`.
-fn log(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+fn log(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     Ok(match e.args() {
-        [z] => numeric(e, z, Number::ln).unwrap_or(Outcome::Unevaluated),
-        [b, z] => log_base(e, b, z),
+        [z] => match numeric(e, z, Number::ln) {
+            Some(outcome) => outcome,
+            None if is_exact_zero(z) => infinite_failure(e),
+            None => match log::exact(ev, z)? {
+                Some(value) => Outcome::Value(value),
+                None => Outcome::Unevaluated,
+            },
+        },
+        [b, z] => log_base(ev, e, b, z)?,
         args => argument_range(system::Log, args.len(), 1, 2).into(),
     })
 }
 
 /// `Log[b, z]`: `Log[z]/Log[b]`, a machine number when both are numbers
 /// and either is a machine number.
-fn log_base(e: &Expr, b: &Expr, z: &Expr) -> Outcome {
+fn log_base(ev: &mut Evaluator<'_>, e: &Expr, b: &Expr, z: &Expr) -> eval::Result<Outcome> {
     if let (Some(base), Some(n)) = (b.as_number(), z.as_number())
         && !(base.is_exact() && n.is_exact())
     {
         if !(base.is_machine() || n.is_machine()) {
-            return unavailable_call(e).into();
+            return Ok(unavailable_call(e).into());
         }
-        return match machine_log(base, n) {
+        return Ok(match machine_log(base, n) {
             Ok(Some(value)) => Outcome::Value(Expr::number(value)),
             Ok(None) => unavailable_call(e).into(),
             Err(error) => number_failure(error, e).into(),
-        };
+        });
+    }
+    match log::base(ev, b, z)? {
+        Ok(Some(value)) => return Ok(Outcome::Value(value)),
+        Ok(None) => {}
+        Err(log::Indeterminate) => return Ok(indeterminate_failure(e)),
+    }
+    if is_exact_zero(b) || is_exact_zero(z) {
+        return Ok(infinite_failure(e));
     }
     let log = |x: &Expr| Expr::normal(system::Log, [x.clone()]);
     let reciprocal = Expr::normal(system::Power, [log(b), Expr::number(-1)]);
-    Outcome::Value(Expr::normal(system::Times, [log(z), reciprocal]))
+    Ok(Outcome::Value(Expr::normal(
+        system::Times,
+        [log(z), reciprocal],
+    )))
+}
+
+fn is_exact_zero(x: &Expr) -> bool {
+    x.as_number().is_some_and(|n| n.is_exact() && n.is_zero())
+}
+
+/// A finite argument with an infinite value: `Log[0]`. Mathematica's
+/// `-Infinity` is a limit, which `Limit` will give.
+fn infinite_failure(e: &Expr) -> Outcome {
+    Failure::new(system::General, "infy", [e.clone()]).into()
 }
 
 /// `ln z / ln b` at machine precision; `None` when either is beyond the

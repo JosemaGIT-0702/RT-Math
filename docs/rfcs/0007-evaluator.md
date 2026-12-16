@@ -739,7 +739,19 @@ associations, so they arrive in Phase 2:
   inexact number into numbers at its precision when their value is one, as
   Mathematica does: `2. Pi` is `6.283185307179586`, `E^1.5` is `e^1.5`,
   but `2. f[1]` stays for a `NumericFunction` `f` with no value; at more
-  digits, `Pi` and `E` give `General::unavail` (``1.`30 + Pi``).)*
+  digits, `Pi` and `E` give `General::unavail` (``1.`30 + Pi``). Step
+  8e-4a, 2026-12-16: `Log`'s exact values as in Mathematica: `Log[1]`,
+  infinities, fractions below 1, negative and imaginary numbers
+  (`Log[-2] == I Pi + Log[2]`), powers of `E` in the principal branch,
+  roots of numbers, and `Log[b, z]` when `z` is a rational power of `b`
+  (`Log[8, 4] == 2/3`). A finite argument with an infinite value is a
+  limit, which `Limit` will give: `Log[0]` (Mathematica's `-Infinity`)
+  fails with `General::infy`, as `1/0` does with `Power::infy`, and so
+  will `Tan[Pi/2]`; infinite arguments keep Mathematica's arithmetic
+  (`Log[Infinity] == Infinity`). 8e-4b brings powers of `E`
+  (`E^Log[x] == x`) and infinite exponents and products with numeric
+  factors (`Pi^Infinity`, `Pi Infinity`), 8e-4c the exact values of
+  `Sin`, `Cos` and `Tan`.)*
 
 ### Resource limits
 

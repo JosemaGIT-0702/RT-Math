@@ -348,6 +348,22 @@ enum Value {
     Other,
 }
 
+/// The machine value of the numeric `e`, if it has one: what tells the
+/// sign or the argument of an exact numeric expression, as in Mathematica.
+pub(crate) fn machine_value(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Option<Number>> {
+    if !is_numeric(ev, e)? {
+        return Ok(None);
+    }
+    let numeric = Numeric {
+        precision: Precision::Machine,
+        call: e,
+    };
+    Ok(match numeric.value(ev, e)? {
+        Value::Number(value) => value.as_number().cloned(),
+        Value::Failed(_) | Value::Other => None,
+    })
+}
+
 /// The lowest precision of the inexact `numbers`, machine below any big
 /// real; `None` when all are exact.
 fn lowest<'a>(numbers: impl Iterator<Item = &'a Number>) -> Option<Precision> {

@@ -164,7 +164,7 @@ pub(crate) fn number_failure(error: NumError, e: &Expr) -> Failure {
 }
 
 /// The `Failure` for an indeterminate `e`.
-fn indeterminate_failure(e: &Expr) -> Outcome {
+pub(super) fn indeterminate_failure(e: &Expr) -> Outcome {
     Failure::new(system::Infinity, "indet", [e.clone()]).into()
 }
 

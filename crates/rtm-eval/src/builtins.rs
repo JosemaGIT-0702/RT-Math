@@ -145,6 +145,7 @@ const GENERAL: &[MessageText] = &[
     ),
     error("unavail", "`1` is not available in RT-Math yet."),
     error("undef", "`1` is not a defined value in RT-Math."),
+    error("infy", "Infinite expression `1` encountered."),
     error("ovfl", "Overflow occurred in computation."),
     error("unfl", "Underflow occurred in computation."),
     error(
