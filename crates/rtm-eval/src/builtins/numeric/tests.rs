@@ -74,6 +74,43 @@ const CASES: &[(&str, &str)] = &[
     ("N[1.5`40, 30]", "1.5`30."),
     ("N[2, 30]", "2.`30."),
     ("N[x, 30]", "x"),
+    // Numeric terms next to an inexact number become numbers.
+    ("2. Pi", "6.283185307179586"),
+    ("1. + Pi", "4.141592653589793"),
+    ("x + 1. + Pi", "4.141592653589793 + x"),
+    ("1. + Pi + 2. + E", "8.859874482048838"),
+    ("1. + Sin[1]", "1.8414709848078965"),
+    ("Sin[1.] + Pi", "3.98306363839769"),
+    ("Log[2.] + Log[3]", "1.791759469228055"),
+    ("2. Sqrt[Pi]", "3.5449077018110318"),
+    ("1. + Sqrt[2]", "2.414213562373095"),
+    ("x^2 + 1. + Sqrt[3]", "2.732050807568877 + x^2"),
+    ("1. Pi x", "3.141592653589793*x"),
+    ("(1. + Pi) x", "4.141592653589793*x"),
+    ("Pi + 1. I", "3.141592653589793 + 1.*I"),
+    ("(1. + I) Pi", "3.141592653589793 + 3.141592653589793*I"),
+    ("Sin[Pi/6.]", "0.49999999999999994"),
+    ("Sin[0.5 Pi]", "1."),
+    ("Log[Pi] + 1.", "2.1447298858494"),
+    ("Pi^Pi + 1.", "37.4621596072079"),
+    ("1. + Pi + Infinity", "Infinity"),
+    ("E^1.5", "4.4816890703380645"),
+    ("Pi^0.5", "1.7724538509055159"),
+    ("2.^Pi", "8.824977827076287"),
+    ("2.^E", "6.5808859910179205"),
+    ("Pi^2.", "9.869604401089358"),
+    ("2.^(1/3)", "1.2599210498948732"),
+    // Others stay.
+    ("Pi + 1/2", "1/2 + Pi"),
+    ("2. f[1]", "2.*f[1]"),
+    ("2. (Pi + x)", "2.*(Pi + x)"),
+    ("2. E^x", "2.*E^x"),
+    ("2. Pi^x", "2.*Pi^x"),
+    ("E^(1. x)", "E^(1.*x)"),
+    ("1.5 + Sqrt[2] x", "1.5 + Sqrt[2]*x"),
+    ("{1., Pi}", "{1., Pi}"),
+    ("f[1., Pi]", "f[1., Pi]"),
+    ("2. + Hold[Pi]", "2. + Hold[Pi]"),
     // NumericQ.
     ("NumericQ[1]", "True"),
     ("NumericQ[Pi]", "True"),
@@ -124,6 +161,11 @@ const DIFFERENCES: &[(&str, &str, &str)] = &[
     ("N[Hold[1/3 x]]", "Hold[1.*0.3333333333333333*x]", "Hold[(1.*0.3333333333333333)*x]"),
     // libm's log(3.) is an ulp off.
     ("N[Log[2, 3]]", "1.584962500721156", "1.5849625007211563"),
+    ("2. Log[3]", "2.197224577336219", "2.1972245773362196"),
+    ("E^1.", "2.7182818284590455", "2.718281828459045"),
+    // Mathematica's sum has a higher precision than its terms'.
+    ("1.`30 + Sqrt[2]", "2.41421356237309504880168872421`30.",
+        "2.4142135623730950488016887242096980785696718753769480731767`30.382775685337865"),
     // Big reals print the digits their bits hold; Mathematica's InputForm
     // prints more, and gives the parts of a complex number their own
     // precisions.
@@ -166,6 +208,7 @@ fn failures() {
         ("N[Pi, 30]", unavail("N[Pi, 30]")),
         ("N[{E, x}, 20]", unavail("N[{E, x}, 20]")),
         ("N[E^2, 20]", unavail("N[E^2, 20]")),
+        ("1.`30 + Pi", unavail("1.`30. + Pi")),
         ("N[Sin[1], 30]", unavail("Sin[1.`30.]")),
         (
             "N[1/3, 1000]",
@@ -201,4 +244,15 @@ fn attributes_as_in_mathematica() {
         "{{Protected}, {Protected}, {Constant, Protected, ReadProtected}, \
          {Constant, Protected, ReadProtected}, {Constant, Protected}}"
     );
+}
+
+/// A numeric function with no value stays next to an inexact number, as
+/// in Mathematica, where `N` gives it inexact arguments.
+#[test]
+fn numeric_functions_without_values_stay() {
+    let k = kernel(&["SetAttributes[nf, NumericFunction]"]);
+    assert_eq!(value(&k, "NumericQ[nf[1]]"), "True");
+    assert_eq!(value(&k, "2. + nf[1]"), "2. + nf[1]");
+    assert_eq!(value(&k, "2. nf[1/2]"), "2.*nf[1/2]");
+    assert_eq!(value(&k, "N[2 + nf[1]]"), "2. + nf[1.]");
 }

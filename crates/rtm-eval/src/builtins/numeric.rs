@@ -24,6 +24,14 @@
 //!
 //! `NumericQ[e]` is `True` for numbers, `Pi` and `E`, and calls of
 //! `NumericFunction` heads whose arguments all are numeric.
+//!
+//! Next to an inexact number, numeric terms become numbers at its
+//! precision when their value is one: `Plus` and `Times` take
+//! [`numeric_arguments`] (`2. Pi` is `6.283185307179586`, `x + 1. + Pi` is
+//! `4.141592653589793 + x`, but `2. f[1]` stays) and `Power`
+//! [`numeric_power`] (`2.^Pi`, `E^1.5`). At more digits than machine
+//! numbers have, `Pi` and `E` make it `General::unavail` until Phase 3:
+//! ``1.`30 + Pi``.
 
 use core::f64::consts;
 
@@ -214,6 +222,24 @@ impl Numeric<'_> {
         })
     }
 
+    /// The value of `e` with its numbers and constants at the precision,
+    /// evaluated.
+    fn value(&self, ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Value> {
+        let converted = match self.expr(ev, e) {
+            Ok(converted) => converted,
+            Err(Halt::Failed(failure)) => return Ok(Value::Failed(failure.into())),
+            Err(Halt::Stop(stop)) => return Err(stop),
+        };
+        let value = ev.evaluate_nested(&converted)?;
+        Ok(if value.as_number().is_some() {
+            Value::Number(value)
+        } else if value.has_head(system::Failure) {
+            Value::Failed(Outcome::Value(value))
+        } else {
+            Value::Other
+        })
+    }
+
     /// `b^k` for an exact `k`, which stays exact: computed when the base
     /// becomes a number, even in a held expression.
     fn power(&self, ev: &mut Evaluator<'_>, b: &Expr, k: &Expr) -> Result<Expr, Halt> {
@@ -256,6 +282,81 @@ impl Numeric<'_> {
         }
         Ok(Some(Number::from(Real::from_f64(value).expect("finite"))))
     }
+}
+
+/// `e`, a call of `Plus` or `Times` with an inexact number, with each of
+/// its other numeric arguments replaced by its value at the lowest
+/// precision of its numbers when that is a number, as in Mathematica:
+/// `2. Pi` is `6.283185307179586`, `x + 1. + Pi` is `4.141592653589793 +
+/// x`, but `2. f[1]` stays for a numeric function `f` with no value.
+/// `None` when no argument changes.
+pub(crate) fn numeric_arguments(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Option<Outcome>> {
+    let args = e.args();
+    let Some(precision) = lowest(args.iter().filter_map(Expr::as_number)) else {
+        return Ok(None);
+    };
+    let numeric = Numeric { precision, call: e };
+    let mut values: Option<Vec<Expr>> = None;
+    for (i, a) in args.iter().enumerate() {
+        if a.as_number().is_some() || !is_numeric(ev, a)? {
+            continue;
+        }
+        let value = match numeric.value(ev, a)? {
+            Value::Number(value) => value,
+            Value::Failed(failure) => return Ok(Some(failure)),
+            Value::Other => continue,
+        };
+        values.get_or_insert_with(|| args.to_vec())[i] = value;
+    }
+    let head = e.head().expect("a call");
+    Ok(values.map(|values| Outcome::Value(Expr::normal(head.clone(), values))))
+}
+
+/// `e`, `b^x` with one of `b` and `x` an inexact number and the other
+/// numeric, as a number at that precision: `2.^Pi`, `Pi^0.5`, and `E^1.5`
+/// as `e^1.5`.
+pub(crate) fn numeric_power(
+    ev: &mut Evaluator<'_>,
+    e: &Expr,
+    b: &Expr,
+    x: &Expr,
+) -> eval::Result<Option<Outcome>> {
+    let (n, other) = match (b.as_number(), x.as_number()) {
+        (Some(n), None) => (n, x),
+        (None, Some(n)) => (n, b),
+        _ => return Ok(None),
+    };
+    let Some(precision) = n.precision() else {
+        return Ok(None);
+    };
+    if !is_numeric(ev, other)? {
+        return Ok(None);
+    }
+    Ok(match (Numeric { precision, call: e }).value(ev, e)? {
+        Value::Number(value) => Some(Outcome::Value(value)),
+        Value::Failed(failure) => Some(failure),
+        Value::Other => None,
+    })
+}
+
+/// The value of a numeric expression at a precision.
+enum Value {
+    Number(Expr),
+    /// The failure the conversion or the evaluation gave.
+    Failed(Outcome),
+    /// Not a number: the expression stays as it is.
+    Other,
+}
+
+/// The lowest precision of the inexact `numbers`, machine below any big
+/// real; `None` when all are exact.
+fn lowest<'a>(numbers: impl Iterator<Item = &'a Number>) -> Option<Precision> {
+    numbers
+        .filter_map(Number::precision)
+        .min_by_key(|p| match p {
+            Precision::Machine => 0,
+            Precision::Bits(bits) => bits.get(),
+        })
 }
 
 /// `NumericQ[e]`.

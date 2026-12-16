@@ -44,6 +44,7 @@ use rtm_core::Attribute::{
 use rtm_core::{Expr, system};
 use rtm_num::{NumError, Number};
 
+use super::numeric::numeric_arguments;
 use super::{Builtin, Outcome, error};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count};
@@ -376,12 +377,15 @@ fn scaled(c: Number, rest: &[Expr]) -> Expr {
 
 /// `Plus[a, b, …]`: the sum, numbers combined and like terms collected
 /// (see the module documentation).
-fn plus(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+fn plus(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     let args = e.args();
     match args {
         [] => return Ok(Outcome::Value(Expr::number(0))),
         [x] => return Ok(Outcome::Value(x.clone())),
         _ => {}
+    }
+    if let Some(outcome) = numeric_arguments(ev, e)? {
+        return Ok(outcome);
     }
     if args.iter().any(is_infinity) {
         return Ok(infinite_sum(e));
@@ -538,6 +542,9 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
             }
         }
         _ => {}
+    }
+    if let Some(outcome) = numeric_arguments(ev, e)? {
+        return Ok(outcome);
     }
     let mut coefficient: Option<Number> = None;
     let mut numbers = 0;

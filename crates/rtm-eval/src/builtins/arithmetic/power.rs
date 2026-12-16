@@ -34,6 +34,7 @@ use rtm_core::{Expr, system};
 use rtm_num::{NumError, Number};
 
 use super::{changed, direction, indeterminate_failure};
+use crate::builtins::numeric::numeric_power;
 use crate::builtins::{MessageText, Outcome, error, unavailable_call};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count};
@@ -53,7 +54,10 @@ pub(super) fn power(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     Ok(match e.args() {
         [] => Outcome::Value(Expr::number(1)),
         [x] => Outcome::Value(x.clone()),
-        [b, x] => binary(ev, e, b, x),
+        [b, x] => match numeric_power(ev, e, b, x)? {
+            Some(outcome) => outcome,
+            None => binary(ev, e, b, x),
+        },
         // Right to left: `a^b^c` is `a^(b^c)`.
         [b, rest @ ..] => Outcome::Value(Expr::normal(
             system::Power,

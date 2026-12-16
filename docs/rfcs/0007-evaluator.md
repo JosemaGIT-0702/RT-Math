@@ -734,10 +734,12 @@ associations, so they arrive in Phase 2:
   `Pi` or `E` at `n` digits give `General::unavail`. Where Mathematica
   keeps `N[x, p]` unevaluated with `N::precbd` or warns with `N::precsm`
   and uses `$MinPrecision`, RT-Math fails with `N::precbd`; a precision
-  over `$MaxResultSize` fails with `General::maxsize`. Step 8e-3b makes
-  `Plus`, `Times` and `Power` turn numeric terms next to an inexact
-  number into numbers, as Mathematica does: `2. Pi` is
-  `6.283185307179586`.)*
+  over `$MaxResultSize` fails with `General::maxsize`. Step 8e-3b,
+  2026-12-16: `Plus`, `Times` and `Power` turn numeric terms next to an
+  inexact number into numbers at its precision when their value is one, as
+  Mathematica does: `2. Pi` is `6.283185307179586`, `E^1.5` is `e^1.5`,
+  but `2. f[1]` stays for a `NumericFunction` `f` with no value; at more
+  digits, `Pi` and `E` give `General::unavail` (``1.`30 + Pi``).)*
 
 ### Resource limits
 

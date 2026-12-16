@@ -190,6 +190,25 @@ impl Number {
         elementary::to_machine(self)
     }
 
+    /// The precision of an inexact number, the lower of its parts' for a
+    /// complex one (machine below any big real); `None` for an exact one.
+    pub fn precision(&self) -> Option<Precision> {
+        if self.is_exact() {
+            return None;
+        }
+        if self.is_machine() {
+            return Some(Precision::Machine);
+        }
+        let part = |x: Number| x.as_real().map(Real::precision);
+        match (part(self.re()), part(self.im())) {
+            (Some(Precision::Machine), _) | (_, Some(Precision::Machine)) => {
+                Some(Precision::Machine)
+            }
+            (Some(a), Some(b)) => Some(if a.bits() <= b.bits() { a } else { b }),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// This number as Mathematica's `N[x, p]` gives it: an exact number
     /// rounded to `precision`, an inexact one lowered to it but never
     /// raised, so that a machine number stays one. Each part of a complex

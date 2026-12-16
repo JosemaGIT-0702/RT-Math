@@ -9,19 +9,19 @@
 //!
 //! `Times` hands over its number in front and its factors `b^x` with a
 //! number `b`. The first of these rules that changes them applies, and
-//! evaluation takes the product again:
+//! evaluation takes the product again (an inexact number in front has
+//! already made numbers of them, `builtins/numeric.rs`: `2. Sqrt[2]` is
+//! `2.8284271247461903`):
 //!
-//! 1. an inexact number in front takes in the powers that are numbers,
-//!    each on its own: `2. Sqrt[2]` is `2.8284271247461903`;
-//! 2. powers of the same base add their exponents: `2^x Sqrt[2]` is
+//! 1. powers of the same base add their exponents: `2^x Sqrt[2]` is
 //!    `2^(1/2 + x)`, `I I^x` is `I^(1 + x)`;
-//! 3. powers with the same exponent, or opposite ones, multiply their bases
+//! 2. powers with the same exponent, or opposite ones, multiply their bases
 //!    when one of them is positive: `Sqrt[2] Sqrt[3]` is `Sqrt[6]`,
 //!    `3^x / 2^x` is `(3/2)^x`, `(-1)^x 2^x` is `(-2)^x`; but
 //!    `(-2)^(1/3) (-3)^(1/3)` stays, `6^(1/3)` being another number;
-//! 4. an imaginary number in front goes into a power of -1, `I` being
+//! 3. an imaginary number in front goes into a power of -1, `I` being
 //!    `(-1)^(1/2)`: `I (-1)^(1/3)` is `(-1)^(5/6)`;
-//! 5. two factors whose real or imaginary bases have a common factor (the
+//! 4. two factors whose real or imaginary bases have a common factor (the
 //!    number in front being one, to the power 1) are written over a
 //!    coprime base of their numerators and denominators: `6 4^x` is
 //!    `3 2^(1 + 2 x)` but `12 4^x` is `3 4^(1 + x)`, `72^x 2^y` is
@@ -37,7 +37,7 @@
 //!    `2 (-2)^(1/3) (-1)^(1/3)` stays too.
 
 use rtm_core::{Expr, system};
-use rtm_num::{Integer, NumError, Number, Precision, Rational, Real};
+use rtm_num::{Integer, NumError, Number, Rational};
 
 use super::power::roots::{Form, rational};
 use super::same_factors;
@@ -56,13 +56,6 @@ pub(super) fn combine(
     coefficient: Option<&Number>,
     powers: &[&Expr],
 ) -> eval::Result<Result<Option<Product>, NumError>> {
-    let numbered = match coefficient {
-        Some(c) if !c.is_exact() => numbered(c, powers),
-        _ => Ok(None),
-    };
-    if !matches!(numbered, Ok(None)) {
-        return Ok(numbered);
-    }
     if let Some(product) = same_base(ev, coefficient, powers)? {
         return Ok(Ok(Some(product)));
     }
@@ -87,49 +80,7 @@ fn power(b: Expr, x: Expr) -> Expr {
     Expr::normal(system::Power, [b, x])
 }
 
-/// Rule 1: an inexact `c` in front takes in the powers that are numbers at
-/// its precision.
-fn numbered(c: &Number, powers: &[&Expr]) -> Result<Option<Product>, NumError> {
-    let precision = precision(c);
-    let mut coefficient = c.clone();
-    let mut rest: Vec<Expr> = Vec::with_capacity(powers.len());
-    for f in powers {
-        let (b, x) = parts(f);
-        let value = match x.as_number() {
-            Some(n) if b.is_exact() && n.is_exact() => inexact(b, precision)?.pow(n)?,
-            _ => None,
-        };
-        match value {
-            Some(v) => coefficient = coefficient.checked_mul(&v)?,
-            None => rest.push((*f).clone()),
-        }
-    }
-    Ok((rest.len() < powers.len()).then_some(Product {
-        coefficient: Some(coefficient),
-        powers: rest,
-    }))
-}
-
-/// The precision of an inexact number.
-fn precision(c: &Number) -> Precision {
-    let re = c.re();
-    match re.as_real() {
-        Some(r) => r.precision(),
-        None => c.im().as_real().expect("an inexact part").precision(),
-    }
-}
-
-/// The exact number `b` at `precision`.
-fn inexact(b: &Number, precision: Precision) -> Result<Number, NumError> {
-    let real = |x: &Number| Number::from(Real::from_rational(&rational(x), precision));
-    if b.is_complex() {
-        Number::complex(real(&b.re()), real(&b.im()))
-    } else {
-        Ok(real(b))
-    }
-}
-
-/// Rule 2: powers of the same base, or of the complex number in front,
+/// Rule 1: powers of the same base, or of the complex number in front,
 /// add their exponents.
 fn same_base(
     ev: &mut Evaluator<'_>,
@@ -208,7 +159,7 @@ fn is_positive_real(b: &Number) -> bool {
     !b.is_complex() && b.is_positive()
 }
 
-/// Rule 3: powers with the same exponent up to its sign, one of whose
+/// Rule 2: powers with the same exponent up to its sign, one of whose
 /// bases is positive, multiply their bases: all the positive bases, and
 /// the first other one, whose exponent the product takes (`b^r` and
 /// `(1/b)^r` differ for a negative `b`).
@@ -264,7 +215,7 @@ fn same_exponent(coefficient: Option<&Number>, powers: &[&Expr]) -> Option<Produ
     None
 }
 
-/// Rule 4: `k I (-1)^r` is `k (-1)^(r + 1/2)` for a rational `r`.
+/// Rule 3: `k I (-1)^r` is `k (-1)^(r + 1/2)` for a rational `r`.
 fn imaginary_unit(coefficient: Option<&Number>, powers: &[&Expr]) -> Option<Product> {
     let c = coefficient?;
     if !(c.is_exact() && c.is_complex() && c.re().is_zero()) {
@@ -287,7 +238,7 @@ fn imaginary_unit(coefficient: Option<&Number>, powers: &[&Expr]) -> Option<Prod
     })
 }
 
-/// A real or imaginary base, or the number in front, for rule 5: `unit`
+/// A real or imaginary base, or the number in front, for rule 4: `unit`
 /// (1, -1, `I` or `-I`) times the positive rational `size`.
 struct Entry<'e> {
     /// The factor; `None` for the number in front, whose own unit stays
@@ -383,7 +334,7 @@ fn content(c: &Number) -> (Rational, Number) {
     (Rational::new(g, d).expect("d > 0"), rest)
 }
 
-/// Rule 5, for the first pair of entries with a common factor that it
+/// Rule 4, for the first pair of entries with a common factor that it
 /// changes.
 fn common_factors(coefficient: Option<&Number>, powers: &[&Expr]) -> Option<Product> {
     let mut entries: Vec<(Option<usize>, Entry<'_>)> = Vec::with_capacity(powers.len() + 1);
