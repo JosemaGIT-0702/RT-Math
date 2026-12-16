@@ -146,6 +146,9 @@ system_symbols! {
     // Expansion (RFC 0007, step 8d).
     Expand, Modulus, Trig, Xor, Nand, Nor, Implies,
 
+    // Elementary functions (RFC 0007, step 8e).
+    Exp, Log, Sin, Cos, Tan,
+
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,
     HoldAllComplete, SequenceHold, NumericFunction, Protected, Locked,

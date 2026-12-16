@@ -21,6 +21,7 @@ mod assignment;
 mod association;
 mod attributes;
 mod control;
+mod elementary;
 mod expand;
 mod matching;
 mod messages;
@@ -106,6 +107,7 @@ const TABLE: &[&[Builtin]] = &[
     matching::BUILTINS,
     order::BUILTINS,
     expand::BUILTINS,
+    elementary::BUILTINS,
 ];
 
 /// The messages of the evaluator itself, by symbol, whether the symbol is
@@ -317,6 +319,12 @@ impl Registry {
 /// The `Failure` of calling the reserved name `f`, not implemented yet.
 pub(crate) fn unavailable(f: SymbolId) -> Failure {
     Failure::new(system::General, "unavail", [Expr::symbol(f)])
+}
+
+/// The `Failure` of `e`, a call of a built-in function for arguments it
+/// has no value for yet: ``Sin[1.5`30]`` before Phase 3's big reals.
+pub(crate) fn unavailable_call(e: &Expr) -> Failure {
+    Failure::new(system::General, "unavail", [e.clone()])
 }
 
 #[cfg(test)]

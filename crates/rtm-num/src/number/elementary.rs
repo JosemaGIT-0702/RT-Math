@@ -248,24 +248,14 @@ pub(super) fn takes(base: &Number, exp: &Number) -> bool {
     match &exp.0 {
         Repr::Integer(_) => false,
         Repr::Rational(e) => {
-            is_machine(base)
+            base.is_machine()
                 && (matches!(base.0, Repr::MachineComplex(_)) || base.is_negative())
                 && e.denom().to_u64() != Some(2)
         }
-        Repr::Real(x) => x.is_machine() || is_machine(base),
+        Repr::Real(x) => x.is_machine() || base.is_machine(),
         Repr::MachineComplex(_) => true,
         // An exact complex exponent, or one with big-real parts.
-        Repr::Complex(_) => is_machine(base),
-    }
-}
-
-/// Is `n` a machine number, real or complex?
-#[inline]
-fn is_machine(n: &Number) -> bool {
-    match &n.0 {
-        Repr::Real(x) => x.is_machine(),
-        Repr::MachineComplex(_) => true,
-        _ => false,
+        Repr::Complex(_) => base.is_machine(),
     }
 }
 
@@ -296,13 +286,16 @@ pub(super) fn pow(base: &Number, exp: &Number) -> Result<Option<Number>, NumErro
             let m = m(&e)?;
             return Ok(Some(Number::from(if odd { -m } else { m })));
         }
+        let pi = core::f64::consts::PI;
         if let Repr::Rational(f) = &exp.0 {
             // An exact angle: (-8.)^(1/3) == 2 (cos π/3 + I sin π/3).
-            let m = m(exp)?;
-            let angle = core::f64::consts::PI * turn(f);
-            let re = m.checked_mul(&real::cos(angle))?;
-            let im = m.checked_mul(&real::sin(angle))?;
-            return Ok(Some(parts(re, im)));
+            return polar(m(exp)?, pi * turn(f)).map(Some);
+        }
+        if let Some(y) = y.as_machine() {
+            // As in Mathematica, |x|^y (cos πy + I sin πy) with πy in f64:
+            // (-2.)^2.5 == 5.66 (cos 7.853981633974483 + I sin …), whose real
+            // part is 1.73*^-15. Better than e^(y log x) for a large y.
+            return polar(m(&e)?, pi * y).map(Some);
         }
     }
     // e^(w log z).
@@ -316,9 +309,16 @@ pub(super) fn pow(base: &Number, exp: &Number) -> Result<Option<Number>, NumErro
     }
 }
 
+/// `m (cos θ + I sin θ)`.
+fn polar(m: Real, angle: f64) -> Result<Number, NumError> {
+    let re = m.checked_mul(&real::cos(angle))?;
+    let im = m.checked_mul(&real::sin(angle))?;
+    Ok(parts(re, im))
+}
+
 /// `n` as a machine number: its machine parts, or big reals with 53 bits
 /// for parts beyond the `f64` range.
-fn to_machine(n: &Number) -> Number {
+pub(super) fn to_machine(n: &Number) -> Number {
     if n.is_complex() {
         return from_parts(machine_part(&n.re()), machine_part(&n.im()));
     }

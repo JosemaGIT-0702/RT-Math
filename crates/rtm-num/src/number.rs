@@ -164,6 +164,32 @@ impl Number {
         }
     }
 
+    /// Is this a machine number: a machine real, or a complex number with
+    /// machine parts?
+    #[inline]
+    pub fn is_machine(&self) -> bool {
+        match &self.0 {
+            Repr::Real(x) => x.is_machine(),
+            Repr::MachineComplex(_) => true,
+            _ => false,
+        }
+    }
+
+    /// This number at machine precision, each part of a complex number on
+    /// its own: what Mathematica's `N` gives. Values beyond the `f64` range
+    /// are big reals with 53 bits, as elsewhere.
+    ///
+    /// ```
+    /// use rtm_num::{Number, Rational};
+    ///
+    /// let third = Number::from(Rational::new(1.into(), 3.into()).unwrap());
+    /// assert_eq!(third.to_machine().to_string(), "0.3333333333333333");
+    /// assert!(third.to_machine().is_machine());
+    /// ```
+    pub fn to_machine(&self) -> Number {
+        elementary::to_machine(self)
+    }
+
     /// The exact value as a fraction, borrowed when it already is one.
     fn exact(&self) -> Option<Cow<'_, Rational>> {
         match &self.0 {

@@ -719,7 +719,14 @@ associations, so they arrive in Phase 2:
   elementary functions at precision `n` unavailable until Phase 3. Step
   8e-1, 2026-12-16: `rtm-num` gives `exp`, `log`, `sin`, `cos`, `tan` and
   powers with inexact exponents for machine numbers, real and complex,
-  with out-of-range results as 53-bit big reals.)*
+  with out-of-range results as 53-bit big reals. Step 8e-2, 2026-12-16:
+  the built-ins `Exp` (`Exp[x]` is `E^x`), `Log` (`Log[b, z]` is
+  `Log[z]/Log[b]`), `Sin`, `Cos` and `Tan` compute machine arguments;
+  big-real arguments and big-real powers give `General::unavail`. The
+  `libm` crate's `pow` is off by an ulp in about one case in ten
+  (`2.^1.5` is `2.82842712474619`, Mathematica `2.8284271247461903`);
+  decided to keep it until Phase 3 rather than port more accurate
+  routines now.)*
 
 ### Resource limits
 

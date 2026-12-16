@@ -13,7 +13,8 @@
 //!   `Power[a, Power[b, c]]`; `Sqrt[x]` is `Power[x, 1/2]`;
 //! - `x^0` is 1 (`x^0.` is `1.`), `x^1` is `x`, `1^x` is 1 (`1.^x` is
 //!   `1.`), `(1/2)^x` is `2^(-x)`, and numbers raise to numbers as
-//!   `rtm-num` does, roots in Mathematica's form (`roots.rs`);
+//!   `rtm-num` does, roots in Mathematica's form (`roots.rs`), inexact
+//!   exponents to machine numbers (`2^0.5`, `(-8.)^(1/3)`);
 //! - `(x^a)^n` is `x^(a n)` and `(x y)^n` is `x^n y^n`, both for an
 //!   integer `n` only;
 //! - a positive number factor comes out of any other power:
@@ -26,13 +27,14 @@
 //! `Power::infy`, `0^0` `Power::indet`, `Infinity^0` and `x^Infinity`
 //! `Infinity::indet`. An exact power whose number would be larger than
 //! `$MaxResultSize` gives ``General::maxsize`` before any of it is
-//! computed (RFC 0007, "Resource limits").
+//! computed (RFC 0007, "Resource limits"). A power of big reals with no
+//! machine number, ``2^1.5`30``, gives `General::unavail` until Phase 3.
 
 use rtm_core::{Expr, system};
 use rtm_num::{NumError, Number};
 
 use super::{changed, direction, indeterminate_failure};
-use crate::builtins::{MessageText, Outcome, error};
+use crate::builtins::{MessageText, Outcome, error, unavailable_call};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count};
 
@@ -256,6 +258,8 @@ fn numbers(ev: &mut Evaluator<'_>, e: &Expr, base: &Number, n: &Number) -> Outco
         }
         Ok(None) => match n.as_rational() {
             Some(r) if base.is_exact() => roots::root(e, base, r),
+            // A big-real power without a machine number: ``2^1.5`30``.
+            _ if !(base.is_exact() && n.is_exact()) => unavailable_call(e).into(),
             _ => Outcome::Unevaluated,
         },
         Err(error) => power_failure(error, e).into(),

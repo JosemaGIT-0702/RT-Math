@@ -71,7 +71,9 @@
 //! their products in Mathematica's form; and `Sort`, `OrderedQ` and
 //! `Order` in the user order, in which sums and products also print; and
 //! `Expand`, with `$MaxResultSize` bounding the expansion before it is
-//! computed, and sums of monomials multiplied without the evaluator.
+//! computed, and sums of monomials multiplied without the evaluator; and
+//! `Exp`, `Log`, `Sin`, `Cos` and `Tan`, with machine values and powers
+//! with inexact exponents (exact special values come later).
 //! Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.

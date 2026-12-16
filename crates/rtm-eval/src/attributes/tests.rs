@@ -160,21 +160,21 @@ fn failures_pass_through_numeric_functions() {
         format!("Failure[\"Multiple\", <|\"Failures\" -> {{{one}, {one}}}|>]")
     );
     // Different ones combine, flat.
-    let two = failure("General", "unavail", "Sin");
-    let three = failure("General", "unavail", "Cos");
+    let two = failure("General", "unavail", "Limit");
+    let three = failure("General", "unavail", "Series");
     assert_eq!(
-        value(&kernel, "nf[Integrate[x], Sin[x]]"),
+        value(&kernel, "nf[Integrate[x], Limit[x]]"),
         format!("Failure[\"Multiple\", <|\"Failures\" -> {{{one}, {two}}}|>]")
     );
     assert_eq!(
-        value(&kernel, "nf[nf[Integrate[x], Sin[x]], Cos[x]]"),
+        value(&kernel, "nf[nf[Integrate[x], Limit[x]], Series[x]]"),
         format!("Failure[\"Multiple\", <|\"Failures\" -> {{{one}, {two}, {three}}}|>]")
     );
     // Other heads keep them.
-    assert_eq!(value(&kernel, "g[Sin[x]]"), format!("g[{two}]"));
+    assert_eq!(value(&kernel, "g[Limit[x]]"), format!("g[{two}]"));
     // Listable first: each element on its own.
     assert_eq!(
-        value(&kernel, "nfl[{a, Sin[x]}]"),
+        value(&kernel, "nfl[{a, Limit[x]}]"),
         format!("{{nfl[a], {two}}}")
     );
 }

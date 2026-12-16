@@ -152,7 +152,8 @@
 //!
 //! Real values come from the `libm` crate, a Rust port of musl's, so every
 //! platform gives the same digits; complex ones from the standard formulas
-//! on them (`e^(a + b I) = e^a (cos b + I sin b)`, `z^w = e^(w log z)`). A
+//! on them (`e^(a + b I) = e^a (cos b + I sin b)`, `z^w = e^(w log z)`,
+//! and Mathematica's `|x|^y (cos πy + I sin πy)` for a negative `x`). A
 //! result beyond the range of `f64` is a big real with 53 bits, as for
 //! arithmetic: `e^1000.` is about ``1.97`15.9*^434``. The logarithm of 0
 //! is [`NumError::Indeterminate`], as `Log[0.]` in Mathematica, and a
@@ -221,8 +222,9 @@
 //! - **Elementary functions of machine numbers may differ in the last
 //!   digit.** `libm` is within an ulp but not always correctly rounded:
 //!   `e^1.` is `2.7182818284590455` here, `2.718281828459045` (correctly
-//!   rounded) in Mathematica. Correctly rounded functions come with
-//!   Phase 3.
+//!   rounded) in Mathematica. Its `pow` is off by an ulp in about one case
+//!   in ten: `2.^1.5` is `2.82842712474619`, `2.8284271247461903` in
+//!   Mathematica. Correctly rounded functions come with Phase 3.
 //! - The tangent of the `f64` nearest `π/2` with an imaginary `0.` is a
 //!   number here, `ComplexInfinity` in Mathematica (the real tangent is a
 //!   number in both).
