@@ -624,11 +624,28 @@ associations, so they arrive in Phase 2:
   `Infinity^0`, `x^Infinity` and `1^Infinity` give `Infinity::indet`.
   Where Mathematica gives `ComplexInfinity` without a message
   (`(-2)^Infinity`, `Infinity^Infinity`), RT-Math gives `Power::infy`.
-- **Exact roots** extract what Mathematica extracts: divide out small primes,
-  then test whether the cofactor is a perfect power. This reproduces
-  Mathematica on `Sqrt[8]` (`2 Sqrt[2]`), `Sqrt[(2^61 - 1)^2 3]`
+- **Exact roots** extract what Mathematica extracts: divide out the primes
+  below 2^16, then test whether the cofactor is a perfect power. This
+  reproduces Mathematica on `Sqrt[8]` (`2 Sqrt[2]`), `Sqrt[(2^61 - 1)^2 3]`
   (`2305843009213693951 Sqrt[3]`) and `Sqrt[(2^89 - 1)^2 (2^61 - 1)]` (left
-  alone).
+  alone). *(Implemented 2026-12-16, step 8b-2a.)* Each factor's exponent
+  is split into an integer part, rounded toward 0, which goes in front,
+  and the rest; factors with the same rest in absolute value share one
+  base (`12^(1/3)` is `2^(2/3) 3^(1/3)`, `(2/3)^(1/2)` stays, `(1/4)^(1/3)`
+  is `2^(-2/3)`). The sign is the factor `(-1)^1`, `±I` is
+  `(-1)^(±1/2)`, and the exponent of `-1` is taken into `[0, 1)`:
+  `(-8)^(1/3)` is `2 (-1)^(1/3)`, `(-12)^(1/3)` is `(-3)^(1/3) 2^(2/3)`,
+  `(-1)^(4/3)` is `-(-1)^(1/3)`, `I^(1/3)` is `(-1)^(1/6)`. A complex
+  base has its principal root when that is a Gaussian rational
+  (`(2 + 11 I)^(1/3)` is `2 + I`, found near a numerical root and
+  checked); otherwise its content comes out when the rest has a Gaussian
+  root (`(9 + 12 I)^(1/2)` is `(2 + I) Sqrt[3]`), or the perfect power in
+  its content (`(12 + 12 I)^(1/2)` is `2 Sqrt[3 + 3 I]`). Real negative
+  bases have no such roots, as in Mathematica: `(-4)^(1/4)` is
+  `(-1)^(1/4) Sqrt[2]`, not `1 + I`. A power of a number's power
+  multiplies the exponents when that keeps the value, for a positive base
+  or an exponent of at most 1 in absolute value: `(2^(1/2))^x` is
+  `2^(x/2)`, `((-2)^(2/3))^(1/2)` is `(-2)^(1/3)`.
 - **Sums and products** *(implemented 2026-12-16, step 8a)*: `Plus` and
   `Times` have Mathematica's attributes (`Flat`, `Listable`,
   `NumericFunction`, `OneIdentity`, `Orderless`, `Protected`), so patterns

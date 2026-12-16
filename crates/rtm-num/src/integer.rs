@@ -282,7 +282,7 @@ impl Integer {
     /// # Panics
     ///
     /// If `self` is negative or `n` is 0.
-    pub(crate) fn root_exact(&self, n: usize) -> Option<Integer> {
+    pub fn root_exact(&self, n: usize) -> Option<Integer> {
         assert!(!self.is_negative() && n > 0, "root_exact({self}, {n})");
         if n == 1 || self.is_zero() || self.is_one() {
             return Some(self.clone());
@@ -535,5 +535,6 @@ impl Neg for Integer {
     }
 }
 
+mod factors;
 #[cfg(test)]
 mod tests;

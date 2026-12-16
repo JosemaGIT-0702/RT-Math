@@ -110,8 +110,13 @@
 //! - **Powers and roots.** Every integer power has a value. A square root
 //!   `z^(p/2)` of a negative or complex number has one when it is exact,
 //!   that is a Gaussian rational (`(3 + 4 I)^(1/2)` is `2 + I`), or when
-//!   `z` is inexact. Other roots and non-integer exponents give `Ok(None)`
-//!   for now (see [Not yet](#not-yet)).
+//!   `z` is inexact; so has a root of any degree of an exact complex
+//!   number whose principal root is a Gaussian rational
+//!   (`(2 + 11 I)^(1/3)` is `2 + I`). Other roots and non-integer
+//!   exponents give `Ok(None)` (see [Not yet](#not-yet)): the evaluator
+//!   writes exact ones in Mathematica's form, with
+//!   [`Integer::partial_factors`], the primes below 2^16 and a perfect
+//!   power, as Mathematica takes numbers apart for roots.
 //! - **`abs`** is exact when the result is rational (`|3 + 4 I|` is 5) and
 //!   `Ok(None)` otherwise (`|1 + I|` is `Sqrt[2]`); with inexact parts it is
 //!   a real. `floor`, `ceil` and `round` work part by part.
@@ -202,9 +207,6 @@
 //!   functions: Phase 3. Until then [`Number::pow`] gives `Ok(None)` for
 //!   them, and for roots of degree 3 or more of inexact negative or complex
 //!   numbers (`(-8.)^(1/3)`).
-//! - Exact roots of degree 3 or more of complex numbers (`(2 + 11 I)^(1/3)`,
-//!   which Mathematica gives as `2 + I`): with Gaussian factorization, next
-//!   to the other deferred factorization work.
 //! - Ball arithmetic and accuracy marks: Phase 3.
 //! - Faster algorithms for very large numbers. GCDs use the backend's
 //!   Lehmer algorithm, quadratic; a half-GCD would be subquadratic.

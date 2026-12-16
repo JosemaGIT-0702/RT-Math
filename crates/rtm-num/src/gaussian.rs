@@ -127,6 +127,105 @@ pub(crate) fn sqrt(re: &Rational, im: &Rational) -> Option<(Rational, Rational)>
     Some((x, y))
 }
 
+/// The principal `q`-th root of `re + im I`, for `im != 0`, if it is
+/// itself a Gaussian rational: `(2 + 11 I)^(1/3) == 2 + I`,
+/// `(-7 + 24 I)^(1/4) == 2 + I`; `None` for `(1 + I)^(1/2)` or
+/// `(-2 - 11 I)^(1/3)`, whose Gaussian cube root `-2 - I` is not the
+/// principal one.
+///
+/// The root is found near an approximation of the principal root by
+/// Newton steps in Gaussian integers, then checked exactly: the other
+/// `q`-th roots are too far from the approximation to be found instead.
+pub(crate) fn root(re: &Rational, im: &Rational, q: usize) -> Option<(Rational, Rational)> {
+    debug_assert!(!im.is_zero() && q >= 2);
+    if q == 2 {
+        return sqrt(re, im);
+    }
+    // The norm of a q-th power is a q-th power: most bases stop here.
+    let norm = &(re * re) + &(im * im);
+    norm.numer().root_exact(q)?;
+    norm.denom().root_exact(q)?;
+    // re + im I = (a + b I) / d, and its root is the root of the Gaussian
+    // integer (a + b I) d^(q-1), divided by d.
+    let (rd, id) = (
+        re.denom().ibig().into_owned(),
+        im.denom().ibig().into_owned(),
+    );
+    let g = Integer::from_ibig(rd.clone())
+        .gcd(&Integer::from_ibig(id.clone()))
+        .ibig()
+        .into_owned();
+    let d = &rd / &g * &id;
+    let scale = d.pow(q - 1);
+    let a = re.numer().ibig().into_owned() * (&d / &rd) * &scale;
+    let b = im.numer().ibig().into_owned() * (&d / &id) * &scale;
+    let (x, y) = integer_root(&a, &b, q)?;
+    let d = Integer::from_ibig(d);
+    let part = |v: IBig| Rational::new(Integer::from_ibig(v), d.clone()).expect("d > 0");
+    Some((part(x), part(y)))
+}
+
+/// The principal `q`-th root of the Gaussian integer `a + b I` if it is a
+/// Gaussian integer.
+fn integer_root(a: &IBig, b: &IBig, q: usize) -> Option<(IBig, IBig)> {
+    use dashu_int::ops::BitTest;
+    // The principal root in polar form, from the leading 60 bits of a and b:
+    // its argument arg(a + b I) / q, its size |a + b I|^(1/q) as a power
+    // of 2.
+    let bits = a.bit_len().max(b.bit_len());
+    let shift = bits.saturating_sub(60);
+    let top = |v: &IBig| i64::try_from(&(v >> shift)).expect("60 bits") as f64;
+    let (af, bf) = (top(a), top(b));
+    let angle = bf.atan2(af) / q as f64;
+    let size = (af.hypot(bf).log2() + shift as f64) / q as f64;
+    // Within the precision of an f64 when the root fits one; else a start
+    // for Newton's method, scaled by 2^k.
+    let k = (size.floor() as i64 - 48).max(0);
+    let scale = (size - k as f64).exp2();
+    let start = |c: f64| IBig::from((scale * c).round() as i64) << (k as usize);
+    let mut v = (start(angle.cos()), start(angle.sin()));
+    if k > 0 {
+        v = newton(a, b, q, v)?;
+    }
+    (power(v.0.clone(), v.1.clone(), q) == (a.clone(), b.clone())).then_some(v)
+}
+
+/// Newton's method for `v^q == a + b I` from `v`, in Gaussian integers:
+/// `v ← ((q - 1) v^q + a + b I) / (q v^(q-1))`, rounded, until it stops
+/// moving.
+fn newton(a: &IBig, b: &IBig, q: usize, mut v: (IBig, IBig)) -> Option<(IBig, IBig)> {
+    let q_big = IBig::from(q);
+    for _ in 0..128 {
+        let (pr, pi) = power(v.0.clone(), v.1.clone(), q - 1);
+        let (vr, vi) = (&pr * &v.0 - &pi * &v.1, &pr * &v.1 + &pi * &v.0);
+        let nr = (&q_big - IBig::ONE) * vr + a;
+        let ni = (&q_big - IBig::ONE) * vi + b;
+        let (dr, di) = (&q_big * pr, &q_big * pi);
+        let norm = &dr * &dr + &di * &di;
+        if norm == IBig::ZERO {
+            return None;
+        }
+        // (nr + ni I) / (dr + di I), each part rounded to the nearest.
+        let next = (
+            round_div(&nr * &dr + &ni * &di, &norm),
+            round_div(&ni * &dr - &nr * &di, &norm),
+        );
+        if next == v {
+            return Some(v);
+        }
+        v = next;
+    }
+    Some(v)
+}
+
+/// `x / n` rounded to the nearest integer, for `n > 0`.
+fn round_div(x: IBig, n: &IBig) -> IBig {
+    use dashu_int::ops::DivEuclid;
+    let twice: IBig = n * IBig::from(2u8);
+    let shifted: IBig = x * IBig::from(2u8) + n;
+    shifted.div_euclid(twice)
+}
+
 /// The square root of `r >= 0` if it is rational.
 fn rational_sqrt(r: &Rational) -> Option<Rational> {
     let (p, q) = (r.numer().root_exact(2)?, r.denom().root_exact(2)?);

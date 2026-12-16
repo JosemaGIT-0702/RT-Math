@@ -7,16 +7,18 @@
 //! Powers of complex numbers, and square roots of negative numbers
 //! (RFC 0001, "Complex numbers"; Phase 2 step 2c).
 //!
-//! - Exact numbers: exact Gaussian powers, and `z^(p/2)` when the principal
-//!   square root is a Gaussian rational (`(3 + 4 I)^(1/2) == 2 + I`).
+//! - Exact numbers: exact Gaussian powers, and `z^(p/q)` when the principal
+//!   `q`-th root is a Gaussian rational (`(3 + 4 I)^(1/2) == 2 + I`,
+//!   `(2 + 11 I)^(1/3) == 2 + I`).
 //! - Big-real parts: each part correctly rounded.
 //! - Machine parts: the standard formulas, built only from IEEE operations
 //!   (`+`, `*`, fused multiply-add, `sqrt`), so that every platform gives the
 //!   same digits; out of range, the exact value rounded to 53 bits.
 //!
-//! Roots of higher degree and inexact or complex exponents need the
-//! elementary functions of Phase 3 and give no result yet, except for the
-//! bases 0 and 1.
+//! Other roots of exact numbers stay symbolic; roots of higher degree of
+//! inexact numbers and inexact or complex exponents need the elementary
+//! functions of Phase 3 and give no result yet, except for the bases 0
+//! and 1.
 
 use super::{
     Number, Repr, big_bits, exact, from_parts, is_exact_zero, machine, machine_div, machine_mul,
@@ -37,8 +39,23 @@ pub(in crate::number) fn pow(base: &Number, exp: &Number) -> Result<Option<Numbe
     match &exp.0 {
         Repr::Integer(n) => pow_integer(base, n).map(Some),
         Repr::Rational(e) if e.denom().to_u64() == Some(2) => pow_half(base, e.numer()),
+        Repr::Rational(e) if base.is_exact() => pow_root(base, e),
         _ => Ok(None),
     }
+}
+
+/// `z^(p/q)` for an exact complex `z` and `q > 2`: the principal `q`-th
+/// root to the power `p`, when the root is a Gaussian rational:
+/// `(2 + 11 I)^(2/3) == 3 + 4 I`.
+fn pow_root(z: &Number, e: &Rational) -> Result<Option<Number>, NumError> {
+    let Some(q) = e.denom().to_u64().and_then(|q| usize::try_from(q).ok()) else {
+        return Ok(None);
+    };
+    let (re, im) = parts(z);
+    let Some((x, y)) = gaussian::root(&rational(&re), &rational(&im), q) else {
+        return Ok(None);
+    };
+    pow_integer(&from_parts(Number::from(x), Number::from(y)), e.numer()).map(Some)
 }
 
 /// `x^(p/2)` for a negative real `x` and odd `p`: `I^p |x|^(p/2)`, as in

@@ -376,12 +376,13 @@ impl Number {
     /// - `Ok(None)`: no number here, so the expression should stay
     ///   symbolic:
     ///   - an exact power that is not rational or Gaussian rational:
-    ///     `2^(1/2)`, `(-2)^(1/2)`, `I^(1/2)`, and roots of higher degree of
-    ///     negative or complex numbers (`(-8)^(1/3)`; `(2 + 11 I)^(1/3)`,
-    ///     which Mathematica gives as `2 + I`, needs Gaussian
-    ///     factorization). Taking out perfect-power factors
-    ///     (`12^(1/2) == 2*3^(1/2)`) needs factorization and is left to the
-    ///     evaluator;
+    ///     `2^(1/2)`, `(-2)^(1/2)`, `I^(1/2)`, `(1 + I)^(1/2)`, and roots of
+    ///     higher degree of negative numbers (`(-8)^(1/3)`, and
+    ///     `(-4)^(1/4)` too, whose principal root `1 + I` Mathematica does
+    ///     not give either). A complex base has its principal root when it
+    ///     is a Gaussian rational: `(2 + 11 I)^(1/3) == 2 + I`. Taking out
+    ///     perfect-power factors (`12^(1/2) == 2*3^(1/2)`) is left to the
+    ///     evaluator, with [`Integer::partial_factors`];
     ///   - an inexact base whose root of degree 3 or more is not real, such
     ///     as `(-8.)^(1/3)`;
     ///   - any **real or complex exponent**, such as `2^0.5` or `2^I`: they

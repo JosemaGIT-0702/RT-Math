@@ -35,6 +35,7 @@ use crate::builtins::{MessageText, Outcome, error};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count};
 
+mod roots;
 #[cfg(test)]
 mod tests;
 
@@ -83,6 +84,9 @@ fn binary(ev: &mut Evaluator<'_>, e: &Expr, b: &Expr, x: &Expr) -> Outcome {
         if b.as_number().is_some_and(|b| b.is_one() && !b.is_complex()) {
             return Outcome::Value(b.clone());
         }
+        if let Some(value) = power_of_power(b, x) {
+            return Outcome::Value(value);
+        }
         return factored(e, b, x);
     };
     if let Some(base) = b.as_number() {
@@ -96,6 +100,9 @@ fn binary(ev: &mut Evaluator<'_>, e: &Expr, b: &Expr, x: &Expr) -> Outcome {
         return Outcome::Value(b.clone());
     }
     let integer = n.as_integer().is_some();
+    if !integer && let Some(value) = power_of_power(b, x) {
+        return Outcome::Value(value);
+    }
     if integer
         && let [a, c] = b.args()
         && b.has_head(system::Power)
@@ -113,6 +120,34 @@ fn binary(ev: &mut Evaluator<'_>, e: &Expr, b: &Expr, x: &Expr) -> Outcome {
         return Outcome::Value(Expr::normal(system::Times, powers));
     }
     factored(e, b, x)
+}
+
+/// `(c^s)^x` as `c^(s x)` for an exponent `x` other than an integer (an
+/// integer one always multiplies), when that is the same number: for a
+/// positive `c` and real `s`, and for a negative `c` and `|s| <= 1`, whose
+/// `c^s` has the argument `π s`: `(2^(1/2))^x` is `2^(x/2)`,
+/// `((-1)^(2/3))^(1/2)` is `(-1)^(1/3)`, as in Mathematica.
+fn power_of_power(b: &Expr, x: &Expr) -> Option<Expr> {
+    let [c, s] = b.args() else {
+        return None;
+    };
+    if !b.has_head(system::Power) {
+        return None;
+    }
+    let (c_number, s_number) = (c.as_number()?, s.as_number()?);
+    if c_number.is_complex() || s_number.is_complex() {
+        return None;
+    }
+    let same = c_number.is_positive()
+        || s_number
+            .abs()
+            .ok()
+            .flatten()
+            .is_some_and(|a| a.checked_sub(&Number::ONE).is_ok_and(|d| !d.is_positive()));
+    same.then(|| {
+        let exponent = Expr::normal(system::Times, [s.clone(), x.clone()]);
+        Expr::normal(system::Power, [c.clone(), exponent])
+    })
 }
 
 /// `b^x` for a product `b` and an exponent `x` other than an integer: its
@@ -210,8 +245,10 @@ fn numbers(ev: &mut Evaluator<'_>, e: &Expr, base: &Number, n: &Number) -> Outco
         Ok(None) if n.is_zero() => {
             Outcome::Value(Expr::number(n.checked_add(&Number::ONE).expect("0 + 1")))
         }
-        // Roots that are not numbers wait for step 8b-2.
-        Ok(None) => Outcome::Unevaluated,
+        Ok(None) => match n.as_rational() {
+            Some(r) if base.is_exact() => roots::root(e, base, r),
+            _ => Outcome::Unevaluated,
+        },
         Err(error) => power_failure(error, e).into(),
     }
 }
