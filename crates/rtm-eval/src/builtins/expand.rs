@@ -39,8 +39,11 @@ use super::{Builtin, Outcome};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_range, pattern_failure};
 
+mod poly;
 #[cfg(test)]
 mod tests;
+
+use poly::Polynomials;
 
 pub(super) const BUILTINS: &[Builtin] = &[Builtin {
     symbol: system::Expand,
@@ -158,62 +161,87 @@ impl Expander<'_> {
                 .collect::<Result<Vec<_>>>()?;
             return Ok(Expr::normal(head.clone(), args));
         }
-        Ok(sum(self.terms(ev, e)?))
+        Ok(self.expanded(ev, e)?.expr)
     }
 
-    /// The terms of `e` expanded, evaluated, like terms collected; none
-    /// for 0.
-    fn terms(&self, ev: &mut Evaluator<'_>, e: &Expr) -> Result<Vec<Expr>> {
+    /// `e`, an evaluated expression, expanded and evaluated; `e` itself
+    /// when nothing in it expands.
+    fn expanded(&self, ev: &mut Evaluator<'_>, e: &Expr) -> Result<Expanded> {
         ev.check_stack()?;
         ev.check_abort()?;
         let ExprKind::Normal { head, args } = e.kind() else {
-            return Ok(vec![e.clone()]);
+            return Ok(Expanded::factor(e));
         };
         if self.free(ev, e)? {
-            return Ok(vec![e.clone()]);
+            return Ok(Expanded::factor(e));
         }
         match (head.as_symbol(), args) {
             (Some(system::Plus), _) => {
-                let mut all = Vec::with_capacity(args.len());
-                for a in args {
-                    all.extend(self.terms(ev, a)?);
+                let parts = self.each(ev, args)?;
+                if parts
+                    .iter()
+                    .zip(args)
+                    .all(|(p, a)| Expr::ptr_eq(&p.expr, a))
+                {
+                    return Ok(Expanded::sum(e.clone()));
                 }
-                collect(ev, all)
+                let mut all = Vec::with_capacity(args.len());
+                for p in &parts {
+                    all.extend_from_slice(p.terms());
+                }
+                if let Some(sum) = Polynomials::new(ev).and_then(|mut p| p.sum(ev, &all)) {
+                    return Ok(Expanded::sum(sum));
+                }
+                ev.check_abort()?;
+                Ok(Expanded::sum(collect(ev, all)?))
             }
             (Some(system::Times), _) => {
-                let mut product = vec![Expr::from(1)];
-                for a in args {
-                    let factor = self.terms(ev, a)?;
-                    product = self.product(ev, &product, &factor)?;
+                let factors = self.each(ev, args)?;
+                let sums = factors.iter().filter(|f| f.terms().len() > 1).count();
+                let same = factors
+                    .iter()
+                    .zip(args)
+                    .all(|(f, a)| Expr::ptr_eq(&f.expr, a));
+                if sums == 0 && same {
+                    return Ok(Expanded::factor(e));
+                }
+                let mut product = Expanded::factor(&Expr::from(1));
+                for f in &factors {
+                    product = self.product(ev, &product, f)?;
                 }
                 Ok(product)
             }
             (Some(system::Power), [base, n]) => self.power_terms(ev, e, base, n),
-            _ => Ok(vec![e.clone()]),
+            _ => Ok(Expanded::factor(e)),
         }
     }
 
-    /// The terms of `e = base^n` expanded: for a positive integer `n`, or
-    /// a positive rational one, whose fractional part stays as a factor.
+    /// `args` expanded one by one.
+    fn each(&self, ev: &mut Evaluator<'_>, args: &[Expr]) -> Result<Vec<Expanded>> {
+        args.iter().map(|a| self.expanded(ev, a)).collect()
+    }
+
+    /// `e = base^n` expanded: for a positive integer `n`, or a positive
+    /// rational one, whose fractional part stays as a factor.
     fn power_terms(
         &self,
         ev: &mut Evaluator<'_>,
         e: &Expr,
         base: &Expr,
         n: &Expr,
-    ) -> Result<Vec<Expr>> {
+    ) -> Result<Expanded> {
         let Some(n) = n
             .as_number()
             .filter(|n| n.is_exact() && !n.is_complex() && n.is_positive())
         else {
-            return Ok(vec![e.clone()]);
+            return Ok(Expanded::factor(e));
         };
         let (whole, fraction) = match n.as_rational() {
             None => (n.as_integer().expect("an integer").clone(), None),
             Some(q) => {
                 let whole = q.floor();
                 if whole.is_zero() {
-                    return Ok(vec![e.clone()]);
+                    return Ok(Expanded::factor(e));
                 }
                 let rest = n
                     .checked_sub(&Number::from(whole.clone()))
@@ -224,14 +252,17 @@ impl Expander<'_> {
         let Some(whole) = whole.to_u64() else {
             return Err(self.too_large(ev));
         };
-        let terms = self.terms(ev, base)?;
-        let power = self.power(ev, &terms, whole)?;
+        let base_sum = self.expanded(ev, base)?;
+        if base_sum.terms().len() <= 1 && Expr::ptr_eq(&base_sum.expr, base) {
+            return Ok(Expanded::factor(e));
+        }
+        let power = self.power(ev, &base_sum, whole)?;
         match fraction {
             None => Ok(power),
             Some(rest) => {
                 let root = Expr::normal(system::Power, [base.clone(), Expr::number(rest)]);
                 let root = ev.evaluate_nested(&root)?;
-                self.product(ev, &power, &[root])
+                self.product(ev, &power, &Expanded::factor(&root))
             }
         }
     }
@@ -262,14 +293,15 @@ impl Expander<'_> {
         Ok(true)
     }
 
-    /// The terms of the product of two sums, given by their terms.
-    fn product(&self, ev: &mut Evaluator<'_>, a: &[Expr], b: &[Expr]) -> Result<Vec<Expr>> {
-        if is_one(a) {
-            return Ok(b.to_vec());
+    /// The product of two expanded sums, expanded.
+    fn product(&self, ev: &mut Evaluator<'_>, a: &Expanded, b: &Expanded) -> Result<Expanded> {
+        if is_one(&a.expr) {
+            return Ok(b.clone());
         }
-        if is_one(b) {
-            return Ok(a.to_vec());
+        if is_one(&b.expr) {
+            return Ok(a.clone());
         }
+        let (a, b) = (a.terms(), b.terms());
         let count = a.len() as f64 * b.len() as f64;
         let (a_size, b_size) = (Size::average(a), Size::average(b));
         let term = Size {
@@ -277,27 +309,32 @@ impl Expander<'_> {
             bits: a_size.bits + b_size.bits,
         };
         self.check(ev, count, term.total())?;
-        let mut terms = Vec::with_capacity(a.len() * b.len());
+        if let Some(product) = Polynomials::new(ev).and_then(|mut p| p.product(ev, a, b)) {
+            return Ok(Expanded::sum(product));
+        }
+        ev.check_abort()?;
+        let mut product = Vec::with_capacity(a.len() * b.len());
         for x in a {
             for y in b {
-                terms.push(Expr::normal(system::Times, [x.clone(), y.clone()]));
+                product.push(Expr::normal(system::Times, [x.clone(), y.clone()]));
             }
         }
-        collect(ev, terms)
+        Ok(Expanded::sum(collect(ev, product)?))
     }
 
-    /// The terms of the `n`th power of a sum, given by its terms: the
-    /// multinomial expansion.
-    fn power(&self, ev: &mut Evaluator<'_>, terms: &[Expr], n: u64) -> Result<Vec<Expr>> {
+    /// The `n`th power of an expanded sum, expanded: the multinomial
+    /// expansion.
+    fn power(&self, ev: &mut Evaluator<'_>, sum: &Expanded, n: u64) -> Result<Expanded> {
+        let terms = sum.terms();
         let m = terms.len();
         match terms {
-            [] => return Ok(Vec::new()),
+            [] => return Ok(Expanded::sum(Expr::from(0))),
             [single] => {
                 let power = Expr::normal(
                     system::Power,
                     [single.clone(), Expr::from(Integer::from(n))],
                 );
-                return Ok(split(ev.evaluate_nested(&power)?));
+                return Ok(Expanded::factor(&ev.evaluate_nested(&power)?));
             }
             _ => {}
         }
@@ -308,6 +345,10 @@ impl Expander<'_> {
         let bytes = factors * size.bytes;
         let bits = n as f64 * ((m as f64).log2() + size.bits);
         self.check(ev, compositions(n, m), bytes + bits / 8.0)?;
+        if let Some(power) = Polynomials::new(ev).and_then(|mut p| p.power(ev, terms, n)) {
+            return Ok(Expanded::sum(power));
+        }
+        ev.check_abort()?;
         let factorials = factorials(n);
         let mut exponents = vec![0; m];
         exponents[0] = n as usize;
@@ -346,7 +387,7 @@ impl Expander<'_> {
             exponents[i] -= 1;
             exponents[i + 1] = last + 1;
         }
-        collect(ev, out)
+        Ok(Expanded::sum(collect(ev, out)?))
     }
 
     /// A `General::maxsize` failure unless `count` terms of `bytes` each
@@ -365,39 +406,54 @@ impl Expander<'_> {
     }
 }
 
-/// The sum of `terms`, unevaluated.
-fn sum(mut terms: Vec<Expr>) -> Expr {
-    match terms.len() {
-        0 => Expr::from(0),
-        1 => terms.pop().expect("one term"),
-        _ => Expr::normal(system::Plus, terms),
-    }
-}
-
 /// `terms` added: evaluated, like terms collected.
-fn collect(ev: &mut Evaluator<'_>, terms: Vec<Expr>) -> Result<Vec<Expr>> {
-    let e = match terms.len() {
-        0 => return Ok(terms),
-        1 => terms.into_iter().next().expect("one term"),
-        _ => Expr::normal(system::Plus, terms),
-    };
-    Ok(split(ev.evaluate_nested(&e)?))
+fn collect(ev: &mut Evaluator<'_>, terms: Vec<Expr>) -> eval::Result<Expr> {
+    match terms.len() {
+        0 => Ok(Expr::from(0)),
+        1 => ev.evaluate_nested(&terms[0]),
+        _ => ev.evaluate_nested(&Expr::normal(system::Plus, terms)),
+    }
 }
 
-/// The terms of an evaluated expression: none for an exact 0.
-fn split(e: Expr) -> Vec<Expr> {
-    if e.has_head(system::Plus) {
-        return e.args().to_vec();
-    }
-    if e.as_number().is_some_and(|n| n.is_zero() && n.is_exact()) {
-        return Vec::new();
-    }
-    vec![e]
+/// An expanded expression, evaluated: a sum of its terms, or a single
+/// factor (a sum free of the pattern stays one).
+#[derive(Clone)]
+struct Expanded {
+    expr: Expr,
+    sum: bool,
 }
 
-/// Whether `terms` is the sum 1.
-fn is_one(terms: &[Expr]) -> bool {
-    matches!(terms, [t] if t.as_number().is_some_and(|n| n.is_one() && n.is_exact()))
+impl Expanded {
+    fn sum(expr: Expr) -> Expanded {
+        Expanded { expr, sum: true }
+    }
+
+    fn factor(expr: &Expr) -> Expanded {
+        Expanded {
+            expr: expr.clone(),
+            sum: false,
+        }
+    }
+
+    /// Its terms: none for an exact 0.
+    fn terms(&self) -> &[Expr] {
+        if self.sum && self.expr.has_head(system::Plus) {
+            return self.expr.args();
+        }
+        if is_zero(&self.expr) {
+            return &[];
+        }
+        core::slice::from_ref(&self.expr)
+    }
+}
+
+fn is_zero(e: &Expr) -> bool {
+    e.as_number().is_some_and(|n| n.is_zero() && n.is_exact())
+}
+
+/// Whether `e` is an exact 1.
+fn is_one(e: &Expr) -> bool {
+    e.as_number().is_some_and(|n| n.is_one() && n.is_exact())
 }
 
 /// The number of terms of the `n`th power of a sum of `m` terms, at most:

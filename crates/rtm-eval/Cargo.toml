@@ -15,6 +15,7 @@ rtm-pattern = { path = "../rtm-pattern" }
 
 [dev-dependencies]
 divan.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

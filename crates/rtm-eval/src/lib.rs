@@ -71,7 +71,8 @@
 //! their products in Mathematica's form; and `Sort`, `OrderedQ` and
 //! `Order` in the user order, in which sums and products also print; and
 //! `Expand`, with `$MaxResultSize` bounding the expansion before it is
-//! computed. Operator
+//! computed, and sums of monomials multiplied without the evaluator.
+//! Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.
 

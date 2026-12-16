@@ -4,6 +4,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::sync::atomic::Ordering::Relaxed;
+
+use proptest::collection::vec;
+use proptest::prelude::*;
+
+use super::poly::OFF;
 use crate::testing::{kernel, messages, value};
 
 /// Input and Mathematica 15's result in `InputForm`.
@@ -208,4 +214,140 @@ fn expansions_beyond_max_result_size_fail() {
     assert!(value(&k, "Expand[(a + b)^(10^30)]").starts_with("Failure[\"maxsize\""));
     assert!(value(&k, "Expand[(a + b)^100 (c + d)^100]").starts_with("Failure[\"maxsize\""));
     assert_eq!(terms(&k, "Expand[(a + b)^20]"), 21);
+}
+
+/// Held by the tests that turn the fast path off, so that they do not turn
+/// it on under each other.
+static TOGGLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Definitions that could change a product send `Expand` the general way:
+/// up-values of a factor or of numbers, values of `Times`, and `Times`
+/// without `Orderless`.
+#[test]
+fn definitions_take_the_general_way() {
+    let setups = [
+        "a /: a b = q",
+        "Unprotect[Times]; a b = q",
+        "Unprotect[Times]; ClearAttributes[Times, Orderless]",
+        "Unprotect[Integer]; Integer /: 2 a = q",
+    ];
+    let inputs = [
+        "Expand[a (a + b)]",
+        "Expand[(a + b) (b + a)]",
+        "Expand[(2 + a)^2]",
+        "Expand[(1 + a)^2]",
+        "Expand[(b + c) (a + d)]",
+    ];
+    let _toggle = TOGGLE.lock().unwrap_or_else(|e| e.into_inner());
+    for setup in setups {
+        let k = kernel(&[setup]);
+        for input in inputs {
+            OFF.store(true, Relaxed);
+            let general = value(&k, input);
+            OFF.store(false, Relaxed);
+            assert_eq!(value(&k, input), general, "{setup}: {input}");
+        }
+    }
+    let k = kernel(&[setups[0]]);
+    assert_eq!(value(&k, inputs[0]), "a^2 + q");
+    let k = kernel(&[setups[1]]);
+    assert_eq!(value(&k, inputs[1]), "a^2 + b^2 + 2*q");
+    let k = kernel(&[setups[2]]);
+    assert_eq!(value(&k, inputs[4]), "b*a + c*a + b*d + c*d");
+    let k = kernel(&[setups[3]]);
+    assert_eq!(value(&k, inputs[3]), "1 + a^2 + q");
+}
+
+/// A long expansion stops soon after an abort.
+#[test]
+fn aborts() {
+    use std::time::{Duration, Instant};
+    let k = kernel(&[]);
+    let handle = k.abort_handle();
+    let evaluation = k.evaluate("Expand[(a + b + c + d + e + f + g)^30];");
+    std::thread::sleep(Duration::from_millis(50));
+    let start = Instant::now();
+    handle.abort();
+    let values: Vec<rtm_core::Expr> = evaluation
+        .filter_map(|event| match event {
+            crate::kernel::Event::Result(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    let [aborted] = values.as_slice() else {
+        panic!("{values:?}")
+    };
+    assert!(aborted.is_symbol(rtm_core::system::DollarAborted));
+}
+
+/// The value of `input`, a single statement.
+fn result(k: &crate::Kernel, input: &str) -> rtm_core::Expr {
+    let mut values = k.evaluate(input).filter_map(|event| match event {
+        crate::kernel::Event::Result(e) => Some(e),
+        _ => None,
+    });
+    values.next().expect("a value")
+}
+
+/// Random sums, products and powers: of symbols and calls the fast path
+/// takes, and of numbers and powers it leaves to the general way.
+fn expression() -> impl Strategy<Value = String> {
+    let leaf = prop_oneof![
+        Just("a"),
+        Just("b"),
+        Just("c"),
+        Just("f[x]"),
+        Just("f[a]"),
+        Just("g[y]"),
+        Just("z"),
+        Just("2"),
+        Just("-1"),
+        Just("1/2"),
+        Just("-3/4"),
+        Just("I"),
+        Just("a^-1"),
+        Just("b^-2"),
+        Just("2^x"),
+        Just("0.5"),
+        Just("Sqrt[2]"),
+        Just("c^n"),
+    ]
+    .prop_map(String::from);
+    leaf.prop_recursive(3, 24, 3, |inner| {
+        prop_oneof![
+            vec(inner.clone(), 2..4).prop_map(|v| format!("({})", v.join(" + "))),
+            vec(inner.clone(), 2..4).prop_map(|v| format!("({})", v.join(" "))),
+            (inner, 0u32..5).prop_map(|(e, n)| format!("({e})^{n}")),
+        ]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// The fast path gives what the general way gives, to the last
+    /// argument.
+    #[test]
+    fn fast_path_agrees(e in expression()) {
+        let _toggle = TOGGLE.lock().unwrap_or_else(|e| e.into_inner());
+        let k = kernel(&[]);
+        let input = format!("Expand[{e}]");
+        OFF.store(true, Relaxed);
+        let general = result(&k, &input);
+        OFF.store(false, Relaxed);
+        let fast = result(&k, &input);
+        let ctx = rtm_lang::Contexts::default();
+        prop_assert!(
+            fast == general,
+            "{}\nfast:    {}\ngeneral: {}",
+            e,
+            rtm_lang::full_form(&fast, &ctx),
+            rtm_lang::full_form(&general, &ctx)
+        );
+    }
 }

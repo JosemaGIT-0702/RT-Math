@@ -80,7 +80,16 @@ rtm-pattern → rtm-core, rtm-num
   threaded over, parts free of `pattern` left alone; `Modulus` and `Trig`
   only with their defaults for now. Powers of sums use the multinomial
   expansion; the number of terms, and from it the size of the result, is
-  checked against `$MaxResultSize` before any term is made.)*
+  checked against `$MaxResultSize` before any term is made.)* *(Step 8d-2,
+  2026-12-16: sums of monomials, exact numbers times integer powers of
+  symbols and calls of user functions without up-values, are multiplied
+  without the evaluator: like terms are collected by hashing their
+  exponents, and the result is built as the evaluator would leave it, in
+  the canonical order, and marked evaluated. Anything else takes the
+  general way through `Plus` and `Times`, and so does every expansion once
+  `Plus`, `Times` or `Power` have definitions of the session's own, numbers
+  have up-values, or `Plus` or `Times` lose `Flat` or `Orderless`; tests
+  check on random expressions that both ways give the same expression.)*
 
 ### Sessions
 
@@ -808,11 +817,17 @@ which symbols have definitions.
 The milestone's `Expand` is measured against Mathematica 15.0.1 on the same
 machine (Apple Silicon, 2026-12-11):
 
-| Input | Terms | Mathematica |
-|---|---|---|
-| `Expand[(a+b)^20]` | 21 | 14 µs |
-| `Expand[(a+b+c+d)^20]` | 1771 | 1.75 ms |
-| `Expand[(a+b+c+d+e)^20]` | 10626 | 11.5 ms |
+| Input | Terms | Mathematica | RT-Math (step 8d-2) |
+|---|---|---|---|
+| `Expand[(a+b)^20]` | 21 | 14 µs | 17 µs |
+| `Expand[(a+b+c+d)^20]` | 1771 | 1.75 ms | 0.54 ms |
+| `Expand[(a+b+c+d+e)^20]` | 10626 | 11.5 ms | 3.7 ms |
+
+RT-Math's times *(measured 2026-12-16, `cargo bench -p rtm-eval --
+expand`, medians)* include a round trip through the kernel, about 5 µs.
+Step 8d-1's general way took 27 µs, 2.8 ms and 19.6 ms; the fast path for
+sums of monomials (see "`Expand` is built into `rtm-eval`") gives the
+times above. What remains is mostly making and freeing the result's nodes.
 
 **Target** *(decided 2026-12-11)*: as fast as we can make it. Mathematica's
 times are the reference to measure against, not a threshold that ends the
