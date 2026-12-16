@@ -134,14 +134,17 @@ fn sequences(
         .then_with(|| a.numbers.len().cmp(&b.numbers.len()))
 }
 
+/// The base and exponent of a power: a call of `Power` with two
+/// arguments. Another call of `Power` is compared as any other call.
+fn power(e: &Expr) -> Option<(&Expr, &Expr)> {
+    match e.args() {
+        [b, n] if e.has_head(system::Power) => Some((b, n)),
+        _ => None,
+    }
+}
+
 /// Two factors: by base, then by exponent.
 fn factor(x: &Expr, y: &Expr, depth: usize) -> Ordering {
-    fn power(e: &Expr) -> Option<(&Expr, &Expr)> {
-        match e.args() {
-            [b, n] if e.has_head(system::Power) => Some((b, n)),
-            _ => None,
-        }
-    }
     let (px, py) = (power(x), power(y));
     if px.is_none() && py.is_none() {
         return base(x, y, depth);
@@ -180,9 +183,8 @@ fn base(x: &Expr, y: &Expr, depth: usize) -> Ordering {
 /// Two terms of sums: products, powers and sums (in a sum not flattened)
 /// as such, other expressions by kind.
 fn term(x: &Expr, y: &Expr, depth: usize) -> Ordering {
-    let compound = |e: &Expr| {
-        e.has_head(system::Times) || e.has_head(system::Power) || e.has_head(system::Plus)
-    };
+    let compound =
+        |e: &Expr| e.has_head(system::Times) || power(e).is_some() || e.has_head(system::Plus);
     if compound(x) || compound(y) {
         return cmp(x, y, depth);
     }

@@ -368,3 +368,20 @@ mod matching {
         .bench_refs(|e| evaluate(&kernel, e.clone()));
     }
 }
+
+/// `Expand`, the Phase 2 milestone (RFC 0007, "Performance"; Mathematica
+/// 15.0.1 on the same machine: 14 µs, 1.75 ms and 11.5 ms).
+mod expand {
+    use super::*;
+
+    /// `Expand[(a + b + …)^20]`, with `n` terms in the sum.
+    #[divan::bench(args = [2, 4, 5])]
+    fn power(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        let names = ["a", "b", "c", "d", "e"];
+        let sum = call(system::Plus, n, |i| Expr::symbol(sym(names[i])));
+        let power = Expr::normal(system::Power, [sum, int(20)]);
+        let e = Expr::normal(system::Expand, [power]);
+        b.bench(|| evaluate(&kernel, black_box(e.clone())));
+    }
+}

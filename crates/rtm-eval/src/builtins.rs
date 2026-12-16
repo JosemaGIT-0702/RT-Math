@@ -21,6 +21,7 @@ mod assignment;
 mod association;
 mod attributes;
 mod control;
+mod expand;
 mod matching;
 mod messages;
 mod options;
@@ -104,6 +105,7 @@ const TABLE: &[&[Builtin]] = &[
     replace::BUILTINS,
     matching::BUILTINS,
     order::BUILTINS,
+    expand::BUILTINS,
 ];
 
 /// The messages of the evaluator itself, by symbol, whether the symbol is

@@ -143,6 +143,9 @@ system_symbols! {
     // Ordering (RFC 0001, "Canonical order"; RFC 0007, step 8c).
     Sort, OrderedQ, Order,
 
+    // Expansion (RFC 0007, step 8d).
+    Expand, Modulus, Trig, Xor, Nand, Nor, Implies,
+
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,
     HoldAllComplete, SequenceHold, NumericFunction, Protected, Locked,

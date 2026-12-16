@@ -69,7 +69,9 @@
 //! `Minus`, `Subtract`, `Divide`, `Power`, `Sqrt` and the infinities,
 //! with `$MaxResultSize` bounding exact powers, and roots of numbers and
 //! their products in Mathematica's form; and `Sort`, `OrderedQ` and
-//! `Order` in the user order, in which sums and products also print. Operator
+//! `Order` in the user order, in which sums and products also print; and
+//! `Expand`, with `$MaxResultSize` bounding the expansion before it is
+//! computed. Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.
 

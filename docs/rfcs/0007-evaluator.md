@@ -71,7 +71,16 @@ rtm-pattern → rtm-core, rtm-num
   products and integer powers of sums is arithmetic on expressions, like
   `Plus`, `Times` and `Power` themselves. `rtm-poly` (Phase 4) may later
   provide a faster method through the method registry; the result does not
-  change.
+  change. *(Step 8d-1, 2026-12-16: `Expand[e]` and `Expand[e, pattern]`
+  as in Mathematica: products and positive integer powers of sums
+  multiplied out at any depth of sums and products, the fractional part of
+  a positive rational power kept as a factor (`(a + b)^(5/2)` gives terms
+  times `Sqrt[a + b]`), denominators and arguments of other functions left
+  alone, lists, rules, equations, inequalities and logical operators
+  threaded over, parts free of `pattern` left alone; `Modulus` and `Trig`
+  only with their defaults for now. Powers of sums use the multinomial
+  expansion; the number of terms, and from it the size of the result, is
+  checked against `$MaxResultSize` before any term is made.)*
 
 ### Sessions
 

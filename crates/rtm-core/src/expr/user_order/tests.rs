@@ -254,3 +254,26 @@ fn nested_sums_are_transitive() {
     v.sort_by(Expr::user_cmp);
     assert_ne!(v[0].user_cmp(&v[2]), Greater);
 }
+
+/// Calls of `Power` without two arguments are calls like any other, not
+/// powers: comparing them ends.
+#[test]
+fn malformed_powers_compare() {
+    let (a, b, x) = (sym("a"), sym("b"), sym("x"));
+    let one = Expr::normal(system::Power, [x.clone()]);
+    let three = Expr::normal(system::Power, [a.clone(), b.clone(), x.clone()]);
+    let none = Expr::normal(system::Power, []);
+    let values = [
+        one,
+        three,
+        none,
+        x.clone(),
+        power(a.clone(), b.clone()),
+        times(&[a, x]),
+    ];
+    for p in &values {
+        for q in &values {
+            assert_eq!(p.user_cmp(q), q.user_cmp(p).reverse(), "{p:?} {q:?}");
+        }
+    }
+}

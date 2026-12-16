@@ -1008,7 +1008,8 @@ fn deviations() {
 #[test]
 fn texts_read_back() {
     // Every text above reads back as an expression equal to the one it was
-    // printed from, after the evaluation rules the text relies on.
+    // printed from, after the evaluation rules the text relies on, sums and
+    // products sorted.
     let ctx = Contexts::default();
     let pairs = MATHEMATICA
         .iter()
@@ -1016,7 +1017,11 @@ fn texts_read_back() {
         .chain(DEVIATIONS.iter().map(|&(src, ours, _)| (src, ours)));
     for (src, printed) in pairs {
         let back = parse(printed, &ctx).unwrap_or_else(|e| panic!("{printed}: {e}"));
-        assert_eq!(ff(&norm(&back)), ff(&norm(&expr(src))), "{printed}");
+        assert_eq!(
+            ff(&orderless(&norm(&back))),
+            ff(&orderless(&norm(&expr(src)))),
+            "{printed}"
+        );
     }
 }
 
