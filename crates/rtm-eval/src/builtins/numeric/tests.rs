@@ -256,3 +256,40 @@ fn numeric_functions_without_values_stay() {
     assert_eq!(value(&k, "2. nf[1/2]"), "2.*nf[1/2]");
     assert_eq!(value(&k, "N[2 + nf[1]]"), "2. + nf[1.]");
 }
+
+/// Signs and sizes of numeric expressions come from machine values only
+/// when those keep about 8 digits and are clear of the boundary, until
+/// Phase 3 decides them with ball arithmetic: otherwise the expression
+/// stays. Mathematica, with more digits, gives the values in comments.
+#[test]
+fn untrusted_machine_values_decide_nothing() {
+    let k = kernel(&[]);
+    for (input, output) in [
+        // Infinity: the sum keeps 21 digits fewer than its terms.
+        (
+            "(10^20 Pi - 314159265358979323846) Infinity",
+            "(-314159265358979323846 + 100000000000000000000*Pi)*Infinity",
+        ),
+        (
+            "DirectedInfinity[10^20 Pi - 314159265358979323846]",
+            "DirectedInfinity[-314159265358979323846 + 100000000000000000000*Pi]",
+        ),
+        // I*Pi + Log[-314159265358979323846 + 100000000000000000000*Pi].
+        (
+            "Log[-(10^20 Pi - 314159265358979323846)]",
+            "Log[314159265358979323846 - 100000000000000000000*Pi]",
+        ),
+        // 0: the sine of a large argument.
+        ("Sin[2^30]^Infinity", "Sin[1073741824]^Infinity"),
+        // Infinity: the exponent is within 1e-8 of 0.
+        ("Infinity^(Pi/10^10)", "Infinity^(Pi/10000000000)"),
+        // Mathematica cannot tell either: Infinity::indet.
+        (
+            "(1 + Pi/10^20)^Infinity",
+            "(1 + Pi/100000000000000000000)^Infinity",
+        ),
+    ] {
+        assert_eq!(value(&k, input), output, "{input}");
+        assert!(messages(&k, input).is_empty(), "{input}");
+    }
+}

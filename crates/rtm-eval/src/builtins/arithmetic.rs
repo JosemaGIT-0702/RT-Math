@@ -22,7 +22,9 @@
 //!   is `Sqrt[6]`, `6 2^x` is `3 2^(1 + x)`;
 //! - `Infinity` swallows finite terms (`Infinity + x` is `Infinity`) and
 //!   takes positive factors into its direction (`2 Infinity` is
-//!   `Infinity`, `I Infinity` is `DirectedInfinity[I]`);
+//!   `Infinity`, `I Infinity` is `DirectedInfinity[I]`), real numeric
+//!   ones as their sign from their machine value (`(1 - Pi) Infinity` is
+//!   `-Infinity`; see `numeric::machine_value`);
 //! - a product of a sum and a rational with numerator -1, and nothing
 //!   else, takes the sign into the sum: `-(a + b)` is `-a - b` and
 //!   `-(a + b)/2` is `(-a - b)/2`, but `-y (a + b)`, `-2 (a + b)` and
@@ -44,7 +46,7 @@ use rtm_core::Attribute::{
 use rtm_core::{Expr, system};
 use rtm_num::{NumError, Number};
 
-use super::numeric::numeric_arguments;
+use super::numeric::{machine_sign, numeric_arguments};
 use super::{Builtin, Outcome, error};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count};
@@ -228,15 +230,26 @@ fn is_infinity(e: &Expr) -> bool {
 /// `DirectedInfinity[0]` and `DirectedInfinity[]`, Mathematica's
 /// `ComplexInfinity`, have no value (RFC 0002, deviation 4). A direction
 /// whose absolute value is irrational is divided by its root:
-/// `DirectedInfinity[1 + I]` is `DirectedInfinity[(1 + I)/Sqrt[2]]`.
-fn directed_infinity(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+/// `DirectedInfinity[1 + I]` is `DirectedInfinity[(1 + I)/Sqrt[2]]`. A
+/// real numeric direction is its sign, from its machine value:
+/// `DirectedInfinity[1 - Pi]` is `-Infinity`.
+fn directed_infinity(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     let d = match e.args() {
         [] => return Ok(undefined(e).into()),
         [d] => d,
         args => return Ok(argument_count(system::DirectedInfinity, args.len(), 1).into()),
     };
     let Some(n) = d.as_number() else {
-        return Ok(Outcome::Unevaluated);
+        let unit = match machine_sign(ev, d)? {
+            Some(core::cmp::Ordering::Greater) => 1,
+            Some(_) => -1,
+            None => return Ok(Outcome::Unevaluated),
+        };
+        let unit = Expr::number(unit);
+        return Ok(Outcome::Value(Expr::normal(
+            system::DirectedInfinity,
+            [unit],
+        )));
     };
     if n.is_zero() {
         return Ok(undefined(e).into());
@@ -584,7 +597,7 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         });
     }
     if infinities {
-        return Ok(infinite_product(e, coefficient));
+        return infinite_product(ev, e, coefficient);
     }
     let mut powers: Option<Vec<Expr>> = None;
     if !others.is_empty() {
@@ -698,8 +711,14 @@ fn sum_of_exponents(
 /// and the numeric directions multiply into one direction
 /// (`I x Infinity` is `x DirectedInfinity[I]`); with symbolic directions,
 /// a positive coefficient goes (`2 DirectedInfinity[x]` is
-/// `DirectedInfinity[x]`), as in Mathematica, and another one stays.
-fn infinite_product(e: &Expr, coefficient: Option<Number>) -> Outcome {
+/// `DirectedInfinity[x]`), as in Mathematica, and another one stays. Real
+/// numeric factors go into the coefficient as their sign, from their
+/// machine value (`(1 - Pi) Infinity` is `-Infinity`).
+fn infinite_product(
+    ev: &mut Evaluator<'_>,
+    e: &Expr,
+    mut coefficient: Option<Number>,
+) -> eval::Result<Outcome> {
     let mut direction_number = Number::ONE;
     let mut symbolic: Vec<Expr> = Vec::new();
     let mut rest: Vec<Expr> = Vec::new();
@@ -711,11 +730,20 @@ fn infinite_product(e: &Expr, coefficient: Option<Number>) -> Outcome {
             Some(d) => match d.as_number() {
                 Some(n) => match direction_number.checked_mul(n) {
                     Ok(product) => direction_number = product,
-                    Err(error) => return number_failure(error, e).into(),
+                    Err(error) => return Ok(number_failure(error, e).into()),
                 },
                 None => symbolic.push(d.clone()),
             },
-            None => rest.push(a.clone()),
+            None => match machine_sign(ev, a)? {
+                Some(core::cmp::Ordering::Greater) => {}
+                Some(_) => {
+                    coefficient = Some(match coefficient {
+                        None => Number::MINUS_ONE,
+                        Some(c) => -c,
+                    });
+                }
+                None => rest.push(a.clone()),
+            },
         }
     }
     let mut outside = None;
@@ -724,7 +752,7 @@ fn infinite_product(e: &Expr, coefficient: Option<Number>) -> Outcome {
             if symbolic.is_empty() {
                 direction_number = match direction_number.checked_mul(&c) {
                     Ok(product) => product,
-                    Err(error) => return number_failure(error, e).into(),
+                    Err(error) => return Ok(number_failure(error, e).into()),
                 };
             }
         } else {
@@ -749,13 +777,13 @@ fn infinite_product(e: &Expr, coefficient: Option<Number>) -> Outcome {
     new_args.extend(rest);
     new_args.push(Expr::normal(system::DirectedInfinity, [direction]));
     if new_args.len() > 1 && same_factors(&new_args, e.args()) {
-        return Outcome::Unevaluated;
+        return Ok(Outcome::Unevaluated);
     }
     let value = match new_args.len() {
         1 => new_args.pop().expect("one factor"),
         _ => Expr::normal(system::Times, new_args),
     };
-    changed(value, e)
+    Ok(changed(value, e))
 }
 
 /// Whether `factors`, in any order, are `args`, which are sorted: the

@@ -15,7 +15,8 @@
 //!   number gives `Log[2 I] == (I/2) Pi + Log[2]`, as does an imaginary
 //!   number times a power of `E`: `Log[I E] == 1 + (I/2) Pi`;
 //! - `Log[E^w]` is `w` for a numeric `w`, moved into the principal branch:
-//!   `Log[E^(4 I)] == 4 I - 2 I Pi`;
+//!   `Log[E^(4 I)] == 4 I - 2 I Pi`, and so is `Log[c E^w]` for `c` -1 or
+//!   `±I`: `Log[-E^(I Pi/3)] == -(2 I/3) Pi`;
 //! - a root of a rational or imaginary number gives `Log[2^(2/3)] ==
 //!   (2 Log[2])/3`, `Log[(-2)^(1/3)] == (I Pi + Log[2])/3`;
 //! - `Log[b, b]` is 1; `Log[b, z]` is the exponent `r` when `z` is `b^r`
@@ -26,13 +27,18 @@
 //!
 //! Other arguments stay: `Log[8]`, `Log[3/2]`, `Log[1 + I]`, `Log[-x]`,
 //! `Log[I Pi]`, `Log[2 Sqrt[2]]`.
+//!
+//! Signs and branches of numeric expressions come from their machine
+//! values, when trusted (see `numeric::machine_value`); an imaginary part
+//! that is an exact multiple of π decides the branch exactly
+//! (`Log[-E^2] == 2 + I Pi`).
 
 use core::f64::consts::PI;
 
 use rtm_core::{Expr, system};
 use rtm_num::{Integer, Number, Rational};
 
-use crate::builtins::numeric::machine_value;
+use crate::builtins::numeric::{MARGIN, machine_sign, machine_value};
 use crate::eval::{self, Evaluator};
 
 /// The value of `Log[z]` for an exact `z`, if it has one.
@@ -98,19 +104,26 @@ fn number(n: &Number) -> Option<Expr> {
 /// `Log[E^w]`: `w` for a numeric `w`, minus the multiple of `2 I Pi` that
 /// brings its imaginary part into `(-π, π]`.
 fn principal(ev: &mut Evaluator<'_>, w: &Expr) -> eval::Result<Option<Expr>> {
-    let Some(value) = machine_value(ev, w)? else {
-        return Ok(None);
+    let k = if let Some(r) = pi_multiple(ev, w)? {
+        // y = rπ exactly: r - 2k in (-1, 1].
+        -((1.0 - r) / 2.0).floor()
+    } else {
+        let Some(value) = machine_value(ev, w)? else {
+            return Ok(None);
+        };
+        let Some(y) = value.im().to_machine().as_real().and_then(|y| y.to_f64()) else {
+            return Ok(None);
+        };
+        // y - 2πk in (-π, π], decided only away from the odd multiples of
+        // π, where the branch changes, and for |y| up to 2^20.
+        let t = (PI - y) / (2.0 * PI);
+        if y.abs() > 1_048_576.0 || (t - t.round()).abs() * 2.0 * PI < MARGIN {
+            return Ok(None);
+        }
+        -t.floor()
     };
-    let Some(y) = value.im().to_machine().as_real().and_then(|y| y.to_f64()) else {
-        return Ok(None);
-    };
-    // y - 2πk in (-π, π].
-    let k = -((PI - y) / (2.0 * PI)).floor();
     if k == 0.0 {
         return Ok(Some(w.clone()));
-    }
-    if k.abs() > 2f64.powi(52) {
-        return Ok(None);
     }
     let shift = Expr::normal(
         system::Times,
@@ -121,6 +134,47 @@ fn principal(ev: &mut Evaluator<'_>, w: &Expr) -> eval::Result<Option<Expr>> {
         ],
     );
     Ok(Some(plus(w.clone(), shift)))
+}
+
+/// `r` when the imaginary part of the numeric `w` is exactly `rπ`: its
+/// terms `c Pi` for exact numbers `c` have imaginary parts adding to `r`,
+/// and the others have a real machine value. Only for `|r| < 2^20` and
+/// denominators below 2^20, where an `f64` tells the branch exactly.
+fn pi_multiple(ev: &mut Evaluator<'_>, w: &Expr) -> eval::Result<Option<f64>> {
+    let terms: &[Expr] = if w.has_head(system::Plus) {
+        w.args()
+    } else {
+        core::slice::from_ref(w)
+    };
+    let mut r = Number::ZERO;
+    let mut others: Vec<Expr> = Vec::new();
+    for t in terms {
+        if let [c, pi] = t.args()
+            && t.has_head(system::Times)
+            && pi.as_symbol() == Some(system::Pi)
+            && let Some(c) = c.as_number().filter(|c| c.is_exact())
+        {
+            r = r.checked_add(&c.im()).expect("exact");
+        } else {
+            others.push(t.clone());
+        }
+    }
+    if !others.is_empty() {
+        let rest = Expr::normal(system::Plus, others);
+        if machine_value(ev, &rest)?.is_none_or(|v| v.is_complex()) {
+            return Ok(None);
+        }
+    }
+    let (numer, denom) = match (r.as_integer(), r.as_rational()) {
+        (Some(i), _) => (i.to_i64(), Some(1)),
+        (_, Some(q)) => (q.numer().to_i64(), q.denom().to_i64()),
+        _ => return Ok(None),
+    };
+    let limit = 1 << 20;
+    Ok(match (numer, denom) {
+        (Some(p), Some(q)) if q < limit && (p / q).abs() < limit => Some(p as f64 / q as f64),
+        _ => None,
+    })
 }
 
 /// `Log[c^s]` for a rational or imaginary `c` and a rational `s` with
@@ -157,9 +211,19 @@ fn times(ev: &mut Evaluator<'_>, z: &Expr) -> eval::Result<Option<Expr>> {
             _ => Expr::normal(system::Times, rest.iter().cloned()),
         }
     };
+    // A unit times a power of E: Log[-E^(I Pi/3)] == -(2 I/3) Pi.
+    if let [power] = rest
+        && let [base, w] = power.args()
+        && power.has_head(system::Power)
+        && base.as_symbol() == Some(system::E)
+        && let Some(log_c) = unit_log(c)
+    {
+        let sum = ev.evaluate_nested(&plus(log_c, w.clone()))?;
+        return principal(ev, &sum);
+    }
     if !c.is_complex() && c.is_negative() {
         let w = others();
-        let positive = machine_value(ev, &w)?.is_some_and(|v| !v.is_complex() && v.is_positive());
+        let positive = machine_sign(ev, &w)? == Some(core::cmp::Ordering::Greater);
         if !positive {
             return Ok(None);
         }
@@ -187,6 +251,16 @@ fn times(ev: &mut Evaluator<'_>, z: &Expr) -> eval::Result<Option<Expr>> {
         return Ok(Some(plus(log_unit, log(magnitude))));
     }
     Ok(None)
+}
+
+/// `Log[c]` for -1 and `±I`.
+fn unit_log(c: &Number) -> Option<Expr> {
+    let unit = if c.is_complex() {
+        c.re().is_zero() && c.im().abs().ok().flatten().is_some_and(|a| a.is_one())
+    } else {
+        c.is_negative() && c.abs().ok().flatten().is_some_and(|a| a.is_one())
+    };
+    unit.then(|| number(c)).flatten()
 }
 
 /// `Log[b, z]` when it is a rational number or 1, as in Mathematica;
@@ -218,7 +292,7 @@ pub(super) fn base(
         && z.has_head(system::Power)
         && c == b
         && r.as_number().and_then(rational).is_some()
-        && machine_value(ev, b)?.is_some_and(|v| !v.is_complex() && v.is_positive())
+        && machine_sign(ev, b)? == Some(core::cmp::Ordering::Greater)
     {
         return Ok(Ok(Some(r.clone())));
     }

@@ -748,10 +748,17 @@ associations, so they arrive in Phase 2:
   limit, which `Limit` will give: `Log[0]` (Mathematica's `-Infinity`)
   fails with `General::infy`, as `1/0` does with `Power::infy`, and so
   will `Tan[Pi/2]`; infinite arguments keep Mathematica's arithmetic
-  (`Log[Infinity] == Infinity`). 8e-4b brings powers of `E`
-  (`E^Log[x] == x`) and infinite exponents and products with numeric
-  factors (`Pi^Infinity`, `Pi Infinity`), 8e-4c the exact values of
-  `Sin`, `Cos` and `Tan`.)*
+  (`Log[Infinity] == Infinity`). Step 8e-4b, 2026-12-16: exact powers of
+  `E` as in Mathematica (`E^Log[x] == x`, `E^(2 Log[x] + y) == E^y x^2`,
+  `E^(I Pi/2) == I`, `E^(I Pi + 1) == -E`), and infinities with numeric
+  operands (`Pi^Infinity == Infinity`, `(1 - Pi) Infinity == -Infinity`,
+  `Infinity^-Pi == 0`). Until Phase 3's ball arithmetic, the sign or size
+  of a numeric expression comes from its machine value, trusted only when
+  it is 1e-8 clear of the boundary (0, or 1 for a magnitude), no sum in
+  it is below 1e-8 times its terms, and no `Sin`, `Cos` or `Tan` takes an
+  argument above 2^20; otherwise the expression stays
+  (`(10^20 Pi - 314159265358979323846) Infinity`). 8e-4c brings the exact
+  values of `Sin`, `Cos` and `Tan`.)*
 
 ### Resource limits
 

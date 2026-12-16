@@ -348,12 +348,55 @@ enum Value {
     Other,
 }
 
-/// The machine value of the numeric `e`, if it has one: what tells the
-/// sign or the argument of an exact numeric expression, as in Mathematica.
+/// How far a machine value must be from a boundary (0, or 1 for a
+/// magnitude) to decide on which side the exact value is, and the
+/// relative size a sum must keep of its terms for its value to be trusted.
+pub(crate) const MARGIN: f64 = 1e-8;
+
+/// The machine value of the numeric `e`, when it can be trusted to about
+/// 8 digits: what tells the sign or the argument of an exact numeric
+/// expression, as in Mathematica, until Phase 3 decides them with ball
+/// arithmetic. `None` when `e` is not numeric, has no machine value, or
+/// loses digits: a sum in it is smaller than [`MARGIN`] times its terms
+/// (`10^20 Pi - 314159265358979323846`), or `Sin`, `Cos` or `Tan` takes
+/// an argument above 2^20.
 pub(crate) fn machine_value(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Option<Number>> {
-    if !is_numeric(ev, e)? {
+    if !is_numeric(ev, e)? || !trusted(ev, e)? {
         return Ok(None);
     }
+    raw_machine_value(ev, e)
+}
+
+/// The sign of the real numeric `e`, from its trusted machine value;
+/// `None` when it has none, is not real, or is within [`MARGIN`] of 0.
+pub(crate) fn machine_sign(
+    ev: &mut Evaluator<'_>,
+    e: &Expr,
+) -> eval::Result<Option<core::cmp::Ordering>> {
+    let Some(value) = machine_value(ev, e)? else {
+        return Ok(None);
+    };
+    if value.is_complex() {
+        return Ok(None);
+    }
+    Ok(magnitude(&value).filter(|m| *m >= MARGIN).map(|_| {
+        if value.is_negative() {
+            core::cmp::Ordering::Less
+        } else {
+            core::cmp::Ordering::Greater
+        }
+    }))
+}
+
+/// `|n|` for a machine number; `None` beyond the machine range.
+pub(crate) fn magnitude(n: &Number) -> Option<f64> {
+    let part = |x: Number| x.to_machine().as_real().and_then(|r| r.to_f64());
+    let m = part(n.re())?.hypot(part(n.im())?);
+    m.is_finite().then_some(m)
+}
+
+/// The machine value of the numeric `e`, trusted or not.
+fn raw_machine_value(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Option<Number>> {
     let numeric = Numeric {
         precision: Precision::Machine,
         call: e,
@@ -362,6 +405,43 @@ pub(crate) fn machine_value(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Op
         Value::Number(value) => value.as_number().cloned(),
         Value::Failed(_) | Value::Other => None,
     })
+}
+
+/// Whether the machine value of the numeric `e` keeps about 8 digits (see
+/// [`machine_value`]).
+fn trusted(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<bool> {
+    ev.check_stack()?;
+    let ExprKind::Normal { head, args } = e.kind() else {
+        return Ok(true);
+    };
+    for a in args {
+        if !trusted(ev, a)? {
+            return Ok(false);
+        }
+    }
+    let size = |ev: &mut Evaluator<'_>, x: &Expr| -> eval::Result<Option<f64>> {
+        Ok(raw_machine_value(ev, x)?.as_ref().and_then(magnitude))
+    };
+    match head.as_symbol() {
+        Some(system::Plus) => {
+            let mut terms = 0.0;
+            for a in args {
+                let Some(m) = size(ev, a)? else {
+                    return Ok(false);
+                };
+                terms += m;
+            }
+            let Some(sum) = size(ev, e)? else {
+                return Ok(false);
+            };
+            Ok(sum >= MARGIN * terms)
+        }
+        Some(system::Sin | system::Cos | system::Tan) => match args {
+            [x] => Ok(size(ev, x)?.is_some_and(|m| m <= 1_048_576.0)),
+            _ => Ok(true),
+        },
+        _ => Ok(true),
+    }
 }
 
 /// The lowest precision of the inexact `numbers`, machine below any big

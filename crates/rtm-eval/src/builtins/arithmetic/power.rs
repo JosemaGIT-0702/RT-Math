@@ -21,7 +21,11 @@
 //!   `(2 x)^(1/2)` is `Sqrt[2] Sqrt[x]`, `(2 x)^a` is `2^a x^a`,
 //!   `(-2 x)^(1/2)` is `Sqrt[2] Sqrt[-x]`;
 //! - infinities: `Infinity^2` is `Infinity`, `Infinity^-1` is 0,
-//!   `2^Infinity` is `Infinity`, `(1/2)^Infinity` is 0.
+//!   `2^Infinity` is `Infinity`, `(1/2)^Infinity` is 0, and the same for
+//!   numeric operands from their machine values: `Pi^Infinity` is
+//!   `Infinity`, `Infinity^-Pi` is 0 (see `numeric::machine_value`);
+//! - exact powers of `E` (`exponential.rs`): `E^Log[x]` is `x`,
+//!   `E^(Log[x] + y)` is `E^y x`, `E^(I Pi/2)` is `I`.
 //!
 //! Undefined results are failures (RFC 0002, deviation 4): `1/0` gives
 //! `Power::infy`, `0^0` `Power::indet`, `Infinity^0` and `x^Infinity`
@@ -34,11 +38,13 @@ use rtm_core::{Expr, system};
 use rtm_num::{NumError, Number};
 
 use super::{changed, direction, indeterminate_failure};
-use crate::builtins::numeric::numeric_power;
+use crate::builtins::numeric::magnitude as machine_magnitude;
+use crate::builtins::numeric::{MARGIN, is_numeric, machine_value, numeric_power};
 use crate::builtins::{MessageText, Outcome, error, unavailable_call};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count};
 
+mod exponential;
 pub(super) mod roots;
 #[cfg(test)]
 mod tests;
@@ -56,13 +62,109 @@ pub(super) fn power(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         [x] => Outcome::Value(x.clone()),
         [b, x] => match numeric_power(ev, e, b, x)? {
             Some(outcome) => outcome,
-            None => binary(ev, e, b, x),
+            None => match numeric_operands(ev, e, b, x)? {
+                Some(outcome) => outcome,
+                None => binary(ev, e, b, x),
+            },
         },
         // Right to left: `a^b^c` is `a^(b^c)`.
         [b, rest @ ..] => Outcome::Value(Expr::normal(
             system::Power,
             [b.clone(), Expr::normal(system::Power, rest.iter().cloned())],
         )),
+    })
+}
+
+/// The rules for numeric operands that are not numbers: powers of `E`
+/// (`exponential.rs`), and infinite powers decided by machine values
+/// (`Pi^Infinity` is `Infinity`, `Infinity^-Pi` is 0).
+fn numeric_operands(
+    ev: &mut Evaluator<'_>,
+    e: &Expr,
+    b: &Expr,
+    x: &Expr,
+) -> eval::Result<Option<Outcome>> {
+    if let Some(d) = direction(b) {
+        if x.as_number().is_none() && direction(x).is_none() && is_numeric(ev, x)? {
+            return Ok(Some(numeric_infinite_base(ev, e, d, x)?));
+        }
+        return Ok(None);
+    }
+    if let Some(d) = direction(x) {
+        if b.as_number().is_none() && is_numeric(ev, b)? {
+            return Ok(Some(numeric_infinite_exponent(ev, e, b, d)?));
+        }
+        return Ok(None);
+    }
+    if b.as_symbol() == Some(system::E) && x.as_number().is_none() {
+        return Ok(exponential::power_of_e(ev, x)?.map(|value| changed(value, e)));
+    }
+    Ok(None)
+}
+
+/// `DirectedInfinity[d]^x` for a numeric `x` other than a number, from
+/// its machine value: as for a number (see [`infinite_base`]), and
+/// unevaluated when the value cannot be trusted or is too near 0.
+fn numeric_infinite_base(
+    ev: &mut Evaluator<'_>,
+    e: &Expr,
+    d: &Expr,
+    x: &Expr,
+) -> eval::Result<Outcome> {
+    let Some(value) = machine_value(ev, x)? else {
+        return Ok(Outcome::Unevaluated);
+    };
+    if value.is_complex() {
+        return Ok(indeterminate_failure(e));
+    }
+    if machine_magnitude(&value).is_none_or(|m| m < MARGIN) {
+        return Ok(Outcome::Unevaluated);
+    }
+    if value.is_negative() {
+        return Ok(Outcome::Value(Expr::number(0)));
+    }
+    if d.as_number().is_none() {
+        return Ok(Outcome::Unevaluated);
+    }
+    let direction = Expr::normal(system::Power, [d.clone(), x.clone()]);
+    Ok(Outcome::Value(Expr::normal(
+        system::DirectedInfinity,
+        [direction],
+    )))
+}
+
+/// `b^DirectedInfinity[d]` for a numeric `b` other than a number, from its
+/// machine value: as for a number (see [`infinite_exponent`]), and
+/// unevaluated when `|b|` cannot be told from 1, or from 0 for
+/// `-Infinity`.
+fn numeric_infinite_exponent(
+    ev: &mut Evaluator<'_>,
+    e: &Expr,
+    b: &Expr,
+    d: &Expr,
+) -> eval::Result<Outcome> {
+    let reciprocal = match d.as_number() {
+        Some(d) if d.is_one() => false,
+        Some(d) if !d.is_complex() && d.is_negative() => true,
+        _ => return Ok(indeterminate_failure(e)),
+    };
+    let Some(value) = machine_value(ev, b)? else {
+        return Ok(Outcome::Unevaluated);
+    };
+    let Some(m) = machine_magnitude(&value) else {
+        return Ok(Outcome::Unevaluated);
+    };
+    if (m - 1.0).abs() < MARGIN || (reciprocal && m < MARGIN) {
+        return Ok(Outcome::Unevaluated);
+    }
+    Ok(if (m > 1.0) != reciprocal {
+        if is_positive_real(&value) {
+            Outcome::Value(Expr::normal(system::DirectedInfinity, [Expr::number(1)]))
+        } else {
+            infinite(e)
+        }
+    } else {
+        Outcome::Value(Expr::number(0))
     })
 }
 
