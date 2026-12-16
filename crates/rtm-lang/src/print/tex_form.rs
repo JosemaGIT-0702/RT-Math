@@ -457,6 +457,7 @@ fn notation(head: SymbolId, args: &[Expr], names: &mut ShortNames<'_>) -> Option
             _ => None,
         },
         system::List => Some(list(args)),
+        system::DirectedInfinity => infinity(args, names),
         system::Part => part(args),
         system::CompoundExpression => compound(args),
         system::Span if (2..=3).contains(&args.len()) => Some(run(args, "\\text{;;}", SPAN)),
@@ -501,6 +502,34 @@ fn notation(head: SymbolId, args: &[Expr], names: &mut ShortNames<'_>) -> Option
             _ => None,
         },
         _ => styled(head, args),
+    }
+}
+
+/// `\infty` for `DirectedInfinity[d]` with a positive real `d`, `-\infty`
+/// for a negative one, else `d \infty` with `d` a factor that does not
+/// start with a sign (`i \infty`, `(-i) \infty`, `x \infty`), and
+/// `\text{ComplexInfinity}` for `DirectedInfinity[]`, as Mathematica
+/// writes them. A sum keeps `+` before `-\infty` (`a+-\infty`), since the
+/// term is not a product with a negative coefficient.
+fn infinity(args: &[Expr], names: &mut ShortNames<'_>) -> Option<Layout> {
+    let infinity = Expr::symbol(system::Infinity);
+    match args {
+        [] => Some(Layout::atom("\\text{ComplexInfinity}".to_owned())),
+        [d] => Some(match d.as_number() {
+            Some(n) if !n.is_complex() && n.is_positive() => layout(&infinity, names),
+            Some(n) if !n.is_complex() => {
+                layout(&Expr::normal(system::Times, [d.clone(), infinity]), names)
+            }
+            _ => Layout {
+                prec: TIMES,
+                pieces: vec![
+                    Piece::Expr(d.clone(), TIMES),
+                    Piece::Space,
+                    Piece::Text("\\infty".to_owned()),
+                ],
+            },
+        }),
+        _ => None,
     }
 }
 

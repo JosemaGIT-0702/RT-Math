@@ -16,6 +16,7 @@
 //!
 //! The modules register by area; [`TABLE`] lists them.
 
+mod arithmetic;
 mod assignment;
 mod association;
 mod attributes;
@@ -65,7 +66,7 @@ pub(crate) struct MessageText {
 }
 
 /// The value of a built-in variable.
-pub(crate) type Value = fn(&Evaluator<'_>) -> Expr;
+pub(crate) type Value = fn(&mut Evaluator<'_>) -> Expr;
 
 /// A built-in function: given the call, with its arguments evaluated as
 /// its attributes say, what it does.
@@ -91,6 +92,7 @@ impl From<Failure> for Outcome {
 /// The modules' registrations.
 const TABLE: &[&[Builtin]] = &[
     structure::BUILTINS,
+    arithmetic::BUILTINS,
     control::BUILTINS,
     attributes::BUILTINS,
     association::BUILTINS,
@@ -130,6 +132,9 @@ const GENERAL: &[MessageText] = &[
         "Argument `1` at position `2` is expected to be a symbol.",
     ),
     error("unavail", "`1` is not available in RT-Math yet."),
+    error("undef", "`1` is not a defined value in RT-Math."),
+    error("ovfl", "Overflow occurred in computation."),
+    error("unfl", "Underflow occurred in computation."),
     error(
         "argt",
         "`1` called with `2` arguments; `3` or `4` arguments are expected.",

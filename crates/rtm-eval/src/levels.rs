@@ -355,9 +355,15 @@ pub(crate) fn delete(e: &Expr, positions: &[&[Step]]) -> Expr {
     }
 }
 
+/// `Infinity`, written or evaluated (`DirectedInfinity[1]`).
+pub(crate) fn is_infinity(e: &Expr) -> bool {
+    e.is_symbol(system::Infinity)
+        || (e.has_head(system::DirectedInfinity) && e.args() == [Expr::from(1)])
+}
+
 /// A bound: an integer or `Infinity`.
 fn bound(e: &Expr) -> Option<Bound> {
-    if e.is_symbol(system::Infinity) {
+    if is_infinity(e) {
         return Some(Bound::Infinity);
     }
     let n = e.as_number()?.as_integer()?.to_i64()?;

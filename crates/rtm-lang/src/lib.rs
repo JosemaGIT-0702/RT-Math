@@ -109,7 +109,10 @@
 //!   always the same tree: `1/3` reads back as `Times[1, Power[3, -1]]`,
 //!   `1 + 2*I` as `Plus[1, Times[2, I]]`, `<|a -> 1|>` as `Association[a
 //!   -> 1]`, `Sqrt[x]` as itself rather than `Power[x, 1/2]`, `%` as
-//!   `Out[]`. Only an association prints as `<|...|>`: the normal
+//!   `Out[]`, `-Infinity` as `Times[-1, DirectedInfinity[1]]`. As in
+//!   Mathematica, `DirectedInfinity[1]`, `DirectedInfinity[-1]` and
+//!   `DirectedInfinity[]` print as `Infinity`, `-Infinity` and
+//!   `ComplexInfinity`. Only an association prints as `<|...|>`: the normal
 //!   expression `Association[a -> 1]` (held, never evaluated) stays a call,
 //!   as in Mathematica.
 //! - **`TeXForm`** writes LaTeX math for pasting into a paper, in the

@@ -60,7 +60,7 @@ pub(super) fn is_option(e: &Expr) -> bool {
 
 /// A non-negative integer, or `Infinity` (`u64::MAX`): a count limit.
 pub(super) fn limit(e: &Expr) -> Option<u64> {
-    if e.is_symbol(system::Infinity) {
+    if crate::levels::is_infinity(e) {
         return Some(u64::MAX);
     }
     e.as_number()?.as_integer()?.to_u64()

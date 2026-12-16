@@ -615,8 +615,32 @@ associations, so they arrive in Phase 2:
   Mathematica on `Sqrt[8]` (`2 Sqrt[2]`), `Sqrt[(2^61 - 1)^2 3]`
   (`2305843009213693951 Sqrt[3]`) and `Sqrt[(2^89 - 1)^2 (2^61 - 1)]` (left
   alone).
+- **Sums and products** *(implemented 2026-12-16, step 8a)*: `Plus` and
+  `Times` have Mathematica's attributes (`Flat`, `Listable`,
+  `NumericFunction`, `OneIdentity`, `Orderless`, `Protected`), so patterns
+  such as `a_. x + b_.` match `x`, `2 x` and `3 + x` as in Mathematica.
+  Numbers combine; like terms collect their numeric coefficients and like
+  factors their exponents (an exponent sum that is not a number is
+  evaluated: `x x^a` is `x^(1 + a)`); no product is distributed
+  (`2 (a + b)` stays). An inexact zero stays where Mathematica keeps it:
+  `x + 0.` is `0. + x`, `0. x` is `0.`, and terms that cancel to an
+  inexact zero leave it (`y + 2. x - 2. x` is `0. + y`). `Minus`,
+  `Subtract` and `Divide` rewrite to `Times[-1, x]`, `Plus[a, Times[-1,
+  b]]` and `Times[a, Power[b, -1]]`.
+- **Infinities**: `Infinity` is `DirectedInfinity[1]`, and a numeric
+  direction is made a unit (`DirectedInfinity[2 I]` is
+  `DirectedInfinity[I]`). A sum with infinities drops its finite terms and
+  keeps one of each direction; a product takes numbers into the direction
+  (`2 Infinity` is `Infinity`, `I x Infinity` is `x DirectedInfinity[I]`),
+  and infinities with symbolic directions multiply their directions
+  (`DirectedInfinity[x] DirectedInfinity[y]` is `DirectedInfinity[x y]`).
 - **Undefined results** give a `Failure` (RFC 0002, deviation 4); directed
-  infinities stay values (`Infinity + 1` is `Infinity`).
+  infinities stay values (`Infinity + 1` is `Infinity`). Opposite
+  infinities in a sum and `0 Infinity` (also `0.`) give
+  `Infinity::indet` with the whole call, as in Mathematica; the names
+  `ComplexInfinity` and `Indeterminate`, and `DirectedInfinity[]` and
+  `DirectedInfinity[0]`, give `General::undef`. Number overflow and
+  underflow give `General::ovfl` and `General::unfl`.
 - **Elementary functions** (`Sin`, `Exp`, `Log`, …) get their exact special
   values and machine-precision `N` in Phase 2, as far as tests and the `D`
   example need them; guaranteed digits with balls come in Phase 3.

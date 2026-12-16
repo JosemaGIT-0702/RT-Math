@@ -3292,3 +3292,59 @@ fn typeset(engine: &str, texts: &[String]) {
     assert!(status.success(), "{engine}: {}", errors.join("\n"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Infinities: inputs, our text and Mathematica's `TeXForm` (checked
+/// 2026-12-16). A direction other than a positive real is a factor.
+const INFINITIES: &[(&str, &str, &str)] = &[
+    ("DirectedInfinity[1]", r"\infty", r"\infty"),
+    ("DirectedInfinity[1.]", r"\infty", r"\infty"),
+    ("DirectedInfinity[-1]", r"-\infty", r"-\infty"),
+    ("Plus[a, DirectedInfinity[-1]]", r"a+-\infty", r"a+-\infty "),
+    (
+        "Plus[a, Times[-1, DirectedInfinity[1]]]",
+        r"a-\infty",
+        r"a-\infty ",
+    ),
+    (
+        "Times[x, DirectedInfinity[-1]]",
+        r"x (-\infty)",
+        r"x (-\infty )",
+    ),
+    ("Times[x, DirectedInfinity[1]]", r"x \infty", r"x \infty"),
+    (
+        "Power[DirectedInfinity[-1], x]",
+        r"(-\infty)^x",
+        r"(-\infty )^x",
+    ),
+    (
+        "Power[x, DirectedInfinity[-1]]",
+        r"x^{-\infty}",
+        r"x^{-\infty }",
+    ),
+    ("f[DirectedInfinity[-1]]", r"f(-\infty)", r"f(-\infty )"),
+    ("DirectedInfinity[x]", r"x \infty", r"x \infty"),
+    ("DirectedInfinity[Complex[0, 1]]", r"i \infty", r"i \infty"),
+    (
+        "Times[x, DirectedInfinity[Complex[0, 1]]]",
+        r"x (i \infty)",
+        r"x (i \infty )",
+    ),
+    (
+        "DirectedInfinity[Complex[0, -1]]",
+        r"(-i) \infty",
+        r"(-i) \infty",
+    ),
+    (
+        "DirectedInfinity[]",
+        r"\text{ComplexInfinity}",
+        r"\text{ComplexInfinity}",
+    ),
+];
+
+#[test]
+fn infinities_as_in_mathematica() {
+    for &(src, expected, mathematica) in INFINITIES {
+        assert_eq!(tex_with_numbers(src), expected, "{src}");
+        assert_eq!(tokens(expected), tokens(mathematica), "{src}");
+    }
+}

@@ -683,9 +683,7 @@ impl Limit {
     /// Sets it to `value`, an integer at least [`min`](Self::min) or
     /// `Infinity`.
     fn set(self, settings: &mut Settings, value: &Expr) -> Result<(), Failure> {
-        let infinite = value.is_symbol(system::Infinity)
-            || (value.has_head(system::DirectedInfinity) && value.args() == [Expr::from(1)]);
-        let n = if infinite {
+        let n = if crate::levels::is_infinity(value) {
             Some(u64::MAX)
         } else {
             value

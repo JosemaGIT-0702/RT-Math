@@ -317,6 +317,27 @@ fn is_exact_zero(n: &Number) -> bool {
     n.is_zero() && n.is_exact()
 }
 
+/// `Infinity` for `DirectedInfinity[1]`, `-Infinity` for
+/// `DirectedInfinity[-1]` and `ComplexInfinity` for `DirectedInfinity[]`,
+/// as Mathematica writes them; other directions stay calls. `-Infinity` is
+/// one piece, never folded into a sum (`a + -Infinity`, as Mathematica
+/// writes it), but bracketed like a minus sign (`(-Infinity)^x`).
+fn infinity(args: &[Expr]) -> Option<Layout> {
+    let (prec, text) = match args {
+        [] => (ATOM, "ComplexInfinity"),
+        [d] => match d.as_number() {
+            Some(n) if *n == Number::ONE => (ATOM, "Infinity"),
+            Some(n) if *n == Number::MINUS_ONE => (MINUS, "-Infinity"),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Layout {
+        prec,
+        pieces: vec![Piece::Str(text)],
+    })
+}
+
 /// The operator form of `head[args]`, if it has one for these arguments.
 fn operator(head: SymbolId, args: &[Expr]) -> Option<Layout> {
     let one = args.len() == 1;
@@ -331,6 +352,7 @@ fn operator(head: SymbolId, args: &[Expr]) -> Option<Layout> {
             pieces.push(Piece::Str("}"));
             Some(Layout { prec: ATOM, pieces })
         }
+        system::DirectedInfinity => infinity(args),
         system::Part => part(args),
         system::CompoundExpression => compound(args),
         system::Span if (2..=3).contains(&args.len()) => Some(run(args, " ;; ", SPAN)),

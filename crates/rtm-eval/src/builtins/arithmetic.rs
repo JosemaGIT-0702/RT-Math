@@ -1,0 +1,669 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Arithmetic: `Plus`, `Times`, `Minus`, `Subtract`, `Divide`, and the
+//! infinities (RFC 0007, "Numbers and arithmetic").
+//!
+//! The arguments of `Plus` and `Times` arrive evaluated, flattened and
+//! sorted in the canonical order, numbers first. Each function then does
+//! what Mathematica does automatically (checked against Mathematica 15):
+//!
+//! - numbers combine, exact with inexact as `rtm-num` does: `1 + 2.5` is
+//!   `3.5`;
+//! - like terms collect, their numeric coefficients added: `x + 2 x` is
+//!   `3 x`; a coefficient that adds up to an inexact 0 leaves that 0:
+//!   `y + 2. x - 2. x` is `0. + y`;
+//! - like factors collect, their exponents added: `x x^a` is `x^(1 + a)`,
+//!   `x / x` is 1. Powers of numbers are left to `Power` (step 8b);
+//! - `Infinity` swallows finite terms (`Infinity + x` is `Infinity`) and
+//!   takes positive factors into its direction (`2 Infinity` is
+//!   `Infinity`, `I Infinity` is `DirectedInfinity[I]`).
+//!
+//! Undefined results are failures (RFC 0002, deviation 4):
+//! `Infinity - Infinity` and `0 Infinity` give `Infinity::indet`, and the
+//! values Mathematica has for them, `ComplexInfinity` and `Indeterminate`,
+//! as well as `DirectedInfinity[0]`, give ``General::undef``.
+
+use std::slice;
+
+use rtm_core::Attribute::{
+    Flat, Listable, Locked, NumericFunction, OneIdentity, Orderless, Protected, ReadProtected,
+};
+use rtm_core::{Expr, system};
+use rtm_num::{NumError, Number};
+
+use super::{Builtin, MessageText, Outcome, error};
+use crate::eval::{self, Evaluator};
+use crate::failure::{Failure, argument_count};
+
+#[cfg(test)]
+mod tests;
+
+/// The attributes of `Plus` and `Times`.
+const SUM_OR_PRODUCT: &[rtm_core::Attribute] = &[
+    Flat,
+    Listable,
+    NumericFunction,
+    OneIdentity,
+    Orderless,
+    Protected,
+];
+
+pub(super) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        symbol: system::Plus,
+        attributes: SUM_OR_PRODUCT,
+        messages: &[],
+        function: Some(plus),
+        value: None,
+    },
+    Builtin {
+        symbol: system::Times,
+        attributes: SUM_OR_PRODUCT,
+        messages: &[],
+        function: Some(times),
+        value: None,
+    },
+    Builtin {
+        symbol: system::Minus,
+        attributes: &[Listable, NumericFunction, Protected],
+        messages: &[],
+        function: Some(minus),
+        value: None,
+    },
+    Builtin {
+        symbol: system::Subtract,
+        attributes: &[Listable, NumericFunction, Protected],
+        messages: &[],
+        function: Some(subtract),
+        value: None,
+    },
+    Builtin {
+        symbol: system::Divide,
+        attributes: &[Listable, NumericFunction, Protected],
+        messages: &[],
+        function: Some(divide),
+        value: None,
+    },
+    // Its rules come in step 8b; until then its calls stay as they are.
+    Builtin {
+        symbol: system::Power,
+        attributes: &[Listable, NumericFunction, OneIdentity, Protected],
+        messages: &[POWER_INFY],
+        function: None,
+        value: None,
+    },
+    Builtin {
+        symbol: system::DirectedInfinity,
+        attributes: &[Listable, Protected, ReadProtected],
+        messages: &[],
+        function: Some(directed_infinity),
+        value: None,
+    },
+    Builtin {
+        symbol: system::I,
+        attributes: &[Locked, Protected, ReadProtected],
+        messages: &[],
+        function: None,
+        value: Some(imaginary_unit),
+    },
+    Builtin {
+        symbol: system::Infinity,
+        attributes: &[Protected, ReadProtected],
+        messages: &[error("indet", "Indeterminate expression `1` encountered.")],
+        function: None,
+        value: Some(infinity),
+    },
+    Builtin {
+        symbol: system::ComplexInfinity,
+        attributes: &[Protected, ReadProtected],
+        messages: &[],
+        function: None,
+        value: Some(complex_infinity),
+    },
+    Builtin {
+        symbol: system::Indeterminate,
+        attributes: &[Protected],
+        messages: &[],
+        function: None,
+        value: Some(indeterminate),
+    },
+];
+
+/// `Power::infy`, for a division by zero.
+const POWER_INFY: MessageText = error("infy", "Infinite expression `1` encountered.");
+
+/// The `Failure` for `e`, a call that computed with numbers and got
+/// `error`.
+pub(crate) fn number_failure(error: NumError, e: &Expr) -> Failure {
+    match error {
+        NumError::DivisionByZero => Failure::new(system::Power, "infy", [e.clone()]),
+        NumError::Overflow => Failure::new(system::General, "ovfl", []),
+        NumError::Underflow => Failure::new(system::General, "unfl", []),
+        // `Indeterminate`, and any later kind of undefined result.
+        _ => Failure::new(system::Infinity, "indet", [e.clone()]),
+    }
+}
+
+/// The `Failure` for an indeterminate `e`.
+fn indeterminate_failure(e: &Expr) -> Outcome {
+    Failure::new(system::Infinity, "indet", [e.clone()]).into()
+}
+
+/// `value`, unless it is `e` itself: a function whose result is its call
+/// would be evaluated again without end.
+fn changed(value: Expr, e: &Expr) -> Outcome {
+    if value == *e {
+        Outcome::Unevaluated
+    } else {
+        Outcome::Value(value)
+    }
+}
+
+/// `I` is the complex number `I`.
+fn imaginary_unit(_: &mut Evaluator<'_>) -> Expr {
+    Expr::number(Number::i())
+}
+
+/// `Infinity` is `DirectedInfinity[1]`.
+fn infinity(_: &mut Evaluator<'_>) -> Expr {
+    Expr::normal(system::DirectedInfinity, [Expr::number(1)])
+}
+
+/// `ComplexInfinity` has no value in RT-Math (RFC 0002, deviation 4).
+fn complex_infinity(ev: &mut Evaluator<'_>) -> Expr {
+    let e = Expr::symbol(system::ComplexInfinity);
+    ev.fail(undefined(&e), &e)
+}
+
+/// `Indeterminate` has no value in RT-Math (RFC 0002, deviation 4).
+fn indeterminate(ev: &mut Evaluator<'_>) -> Expr {
+    let e = Expr::symbol(system::Indeterminate);
+    ev.fail(undefined(&e), &e)
+}
+
+/// ``General::undef`` about `e`.
+fn undefined(e: &Expr) -> Failure {
+    Failure::new(system::General, "undef", [e.clone()])
+}
+
+/// The direction of `e` when it is `DirectedInfinity[d]`: `Some(d)`.
+fn direction(e: &Expr) -> Option<&Expr> {
+    match e.args() {
+        [d] if e.has_head(system::DirectedInfinity) => Some(d),
+        _ => None,
+    }
+}
+
+/// Whether the term `e` is infinite: an infinity, or a product with one.
+fn is_infinite(e: &Expr) -> bool {
+    direction(e).is_some() || (e.has_head(system::Times) && e.args().iter().any(is_infinity))
+}
+
+fn is_infinity(e: &Expr) -> bool {
+    direction(e).is_some()
+}
+
+/// `DirectedInfinity[d]`: an infinity in the direction of `d`, `d` divided
+/// by its absolute value when it is a number: `DirectedInfinity[-3/2]` is
+/// `-Infinity`, `DirectedInfinity[2 I]` is `DirectedInfinity[I]`.
+/// `DirectedInfinity[0]` and `DirectedInfinity[]`, Mathematica's
+/// `ComplexInfinity`, have no value (RFC 0002, deviation 4). A direction
+/// whose absolute value is irrational, `1 + I`, waits for `Power`.
+fn directed_infinity(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    let d = match e.args() {
+        [] => return Ok(undefined(e).into()),
+        [d] => d,
+        args => return Ok(argument_count(system::DirectedInfinity, args.len(), 1).into()),
+    };
+    let Some(n) = d.as_number() else {
+        return Ok(Outcome::Unevaluated);
+    };
+    if n.is_zero() {
+        return Ok(undefined(e).into());
+    }
+    let unit = match unit(n) {
+        Ok(Some(unit)) => unit,
+        Ok(None) => return Ok(Outcome::Unevaluated),
+        Err(error) => return Ok(number_failure(error, e).into()),
+    };
+    if unit == *n && (unit.is_exact() || !n.is_complex()) {
+        return Ok(Outcome::Unevaluated);
+    }
+    Ok(Outcome::Value(Expr::normal(
+        system::DirectedInfinity,
+        [Expr::number(unit)],
+    )))
+}
+
+/// `n / |n|` for a nonzero number: exactly ±1 for a real one; `None` when
+/// the absolute value is irrational.
+fn unit(n: &Number) -> Result<Option<Number>, NumError> {
+    if !n.is_complex() {
+        return Ok(Some(if n.is_negative() {
+            Number::MINUS_ONE
+        } else {
+            Number::ONE
+        }));
+    }
+    match n.abs()? {
+        Some(r) => n.checked_div(&r).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// `Minus[x]` is `-x`, `Times[-1, x]`.
+fn minus(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    Ok(match e.args() {
+        [x] => Outcome::Value(Expr::normal(system::Times, [Expr::number(-1), x.clone()])),
+        args => argument_count(system::Minus, args.len(), 1).into(),
+    })
+}
+
+/// `Subtract[a, b]` is `a - b`, `Plus[a, Times[-1, b]]`.
+fn subtract(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    Ok(match e.args() {
+        [a, b] => {
+            let minus_b = Expr::normal(system::Times, [Expr::number(-1), b.clone()]);
+            Outcome::Value(Expr::normal(system::Plus, [a.clone(), minus_b]))
+        }
+        args => argument_count(system::Subtract, args.len(), 2).into(),
+    })
+}
+
+/// `Divide[a, b]` is `a / b`, `Times[a, Power[b, -1]]`.
+fn divide(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    Ok(match e.args() {
+        [a, b] => {
+            let recip = Expr::normal(system::Power, [b.clone(), Expr::number(-1)]);
+            Outcome::Value(Expr::normal(system::Times, [a.clone(), recip]))
+        }
+        args => argument_count(system::Divide, args.len(), 2).into(),
+    })
+}
+
+/// A term of a sum: its numeric coefficient and the factors it multiplies,
+/// by which like terms are found: `2 x y` is `2` and `[x, y]`, `x` is 1 and
+/// `[x]`.
+struct Term<'e> {
+    coefficient: Number,
+    rest: &'e [Expr],
+    term: &'e Expr,
+}
+
+impl<'e> Term<'e> {
+    fn of(term: &'e Expr) -> Term<'e> {
+        if term.has_head(system::Times) {
+            let args = term.args();
+            if let [first, rest @ ..] = args
+                && let Some(n) = first.as_number()
+                && !rest.is_empty()
+            {
+                return Term {
+                    coefficient: n.clone(),
+                    rest,
+                    term,
+                };
+            }
+            return Term {
+                coefficient: Number::ONE,
+                rest: args,
+                term,
+            };
+        }
+        Term {
+            coefficient: Number::ONE,
+            rest: slice::from_ref(term),
+            term,
+        }
+    }
+}
+
+/// `c` times the factors `rest`: `rest` alone for an exact 1.
+fn scaled(c: Number, rest: &[Expr]) -> Expr {
+    if c.is_one() && c.is_exact() {
+        return match rest {
+            [x] => x.clone(),
+            _ => Expr::normal(system::Times, rest.iter().cloned()),
+        };
+    }
+    let mut args = Vec::with_capacity(rest.len() + 1);
+    args.push(Expr::number(c));
+    args.extend(rest.iter().cloned());
+    Expr::normal(system::Times, args)
+}
+
+/// `Plus[a, b, …]`: the sum, numbers combined and like terms collected
+/// (see the module documentation).
+fn plus(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    let args = e.args();
+    match args {
+        [] => return Ok(Outcome::Value(Expr::number(0))),
+        [x] => return Ok(Outcome::Value(x.clone())),
+        _ => {}
+    }
+    if args.iter().any(is_infinity) {
+        return Ok(infinite_sum(e));
+    }
+    let mut total: Option<Number> = None;
+    let mut numbers = 0;
+    let mut terms: Vec<Term<'_>> = Vec::with_capacity(args.len());
+    for a in args {
+        match a.as_number() {
+            Some(n) => {
+                numbers += 1;
+                total = Some(match total {
+                    None => n.clone(),
+                    Some(t) => match t.checked_add(n) {
+                        Ok(sum) => sum,
+                        Err(error) => return Ok(number_failure(error, e).into()),
+                    },
+                });
+            }
+            None => terms.push(Term::of(a)),
+        }
+    }
+    // Like terms are next to each other once sorted by their factors.
+    terms.sort_by(|a, b| a.rest.cmp(b.rest));
+    let mut collected: Vec<Expr> = Vec::with_capacity(terms.len() + 1);
+    let mut merged = false;
+    let mut i = 0;
+    while i < terms.len() {
+        let rest = terms[i].rest;
+        let mut j = i + 1;
+        while j < terms.len() && terms[j].rest == rest {
+            j += 1;
+        }
+        if j == i + 1 {
+            collected.push(terms[i].term.clone());
+        } else {
+            merged = true;
+            let mut c = terms[i].coefficient.clone();
+            for t in &terms[i + 1..j] {
+                c = match c.checked_add(&t.coefficient) {
+                    Ok(c) => c,
+                    Err(error) => return Ok(number_failure(error, e).into()),
+                };
+            }
+            if c.is_zero() {
+                // An inexact 0 stays, as a number: `2. x - 2. x` is `0.`.
+                if !c.is_exact() {
+                    numbers += 1;
+                    total = Some(match total {
+                        None => c,
+                        Some(t) => t.checked_add(&c).unwrap_or(t),
+                    });
+                }
+            } else {
+                collected.push(scaled(c, rest));
+            }
+        }
+        i = j;
+    }
+    let exact_zero = total.as_ref().is_some_and(|t| t.is_zero() && t.is_exact());
+    if !merged && numbers <= 1 && !exact_zero {
+        return Ok(Outcome::Unevaluated);
+    }
+    let mut new_args = Vec::with_capacity(collected.len() + 1);
+    if let Some(t) = total
+        && !(t.is_zero() && t.is_exact())
+    {
+        new_args.push(Expr::number(t));
+    }
+    new_args.extend(collected);
+    let value = match new_args.len() {
+        0 => Expr::number(0),
+        1 => new_args.pop().expect("one term"),
+        _ => Expr::normal(system::Plus, new_args),
+    };
+    Ok(changed(value, e))
+}
+
+/// A sum with an infinity among its terms: the finite terms go, equal
+/// infinities merge, and opposite ones are indeterminate.
+fn infinite_sum(e: &Expr) -> Outcome {
+    let mut kept: Vec<&Expr> = Vec::new();
+    let mut directions: Vec<&Number> = Vec::new();
+    for a in e.args() {
+        if !is_infinite(a) {
+            continue;
+        }
+        if let Some(d) = direction(a).and_then(Expr::as_number) {
+            if directions.contains(&d) {
+                continue;
+            }
+            let opposite = directions
+                .iter()
+                .any(|other| other.checked_add(d).is_ok_and(|sum| sum.is_zero()));
+            if opposite {
+                return indeterminate_failure(e);
+            }
+            directions.push(d);
+        }
+        kept.push(a);
+    }
+    let value = match kept.as_slice() {
+        [x] => (*x).clone(),
+        _ => Expr::normal(system::Plus, kept.into_iter().cloned()),
+    };
+    changed(value, e)
+}
+
+/// A factor of a product: its base and exponent, by which like factors are
+/// found: `x^2` is `x` and 2, `x` is `x` and 1.
+struct Factor<'e> {
+    base: &'e Expr,
+    exponent: Exponent<'e>,
+    factor: &'e Expr,
+}
+
+enum Exponent<'e> {
+    Number(Number),
+    Other(&'e Expr),
+}
+
+impl<'e> Factor<'e> {
+    fn of(factor: &'e Expr) -> Factor<'e> {
+        if let [base, exponent] = factor.args()
+            && factor.has_head(system::Power)
+        {
+            return Factor {
+                base,
+                exponent: match exponent.as_number() {
+                    Some(n) => Exponent::Number(n.clone()),
+                    None => Exponent::Other(exponent),
+                },
+                factor,
+            };
+        }
+        Factor {
+            base: factor,
+            exponent: Exponent::Number(Number::ONE),
+            factor,
+        }
+    }
+}
+
+/// `Times[a, b, …]`: the product, numbers combined and like factors
+/// collected (see the module documentation).
+fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    let args = e.args();
+    match args {
+        [] => return Ok(Outcome::Value(Expr::number(1))),
+        [x] => return Ok(Outcome::Value(x.clone())),
+        _ => {}
+    }
+    let mut coefficient: Option<Number> = None;
+    let mut numbers = 0;
+    let mut factors: Vec<Factor<'_>> = Vec::with_capacity(args.len());
+    // Powers of numbers wait for `Power`, and infinities are apart.
+    let mut others: Vec<&Expr> = Vec::new();
+    let mut infinities = false;
+    for a in args {
+        if let Some(n) = a.as_number() {
+            numbers += 1;
+            coefficient = Some(match coefficient {
+                None => n.clone(),
+                Some(c) => match c.checked_mul(n) {
+                    Ok(product) => product,
+                    Err(error) => return Ok(number_failure(error, e).into()),
+                },
+            });
+        } else if is_infinity(a) {
+            infinities = true;
+        } else {
+            let factor = Factor::of(a);
+            if factor.base.as_number().is_some() {
+                others.push(a);
+            } else {
+                factors.push(factor);
+            }
+        }
+    }
+    if let Some(c) = &coefficient
+        && c.is_zero()
+    {
+        // `0 x` is 0 and `0. x` is `0.`, but `0 Infinity` has no value.
+        return Ok(if infinities {
+            indeterminate_failure(e)
+        } else {
+            Outcome::Value(Expr::number(c.clone()))
+        });
+    }
+    if infinities {
+        return Ok(infinite_product(e, coefficient));
+    }
+    factors.sort_by(|a, b| a.base.cmp(b.base));
+    let mut collected: Vec<Expr> = Vec::with_capacity(factors.len() + others.len() + 1);
+    let mut merged = false;
+    let mut i = 0;
+    while i < factors.len() {
+        let base = factors[i].base;
+        let mut j = i + 1;
+        while j < factors.len() && factors[j].base == base {
+            j += 1;
+        }
+        if j == i + 1 {
+            collected.push(factors[i].factor.clone());
+        } else {
+            merged = true;
+            let exponent = match sum_of_exponents(ev, &factors[i..j]) {
+                Ok(exponent) => exponent?,
+                Err(error) => return Ok(number_failure(error, e).into()),
+            };
+            match exponent.as_number() {
+                Some(n) if n.is_zero() && n.is_exact() => {}
+                Some(n) if n.is_one() && n.is_exact() => collected.push(base.clone()),
+                _ => collected.push(Expr::normal(system::Power, [base.clone(), exponent])),
+            }
+        }
+        i = j;
+    }
+    let exact_one = coefficient
+        .as_ref()
+        .is_some_and(|c| c.is_one() && c.is_exact());
+    if !merged && numbers <= 1 && !exact_one {
+        return Ok(Outcome::Unevaluated);
+    }
+    let mut new_args = Vec::with_capacity(collected.len() + others.len() + 1);
+    if let Some(c) = coefficient
+        && !(c.is_one() && c.is_exact())
+    {
+        new_args.push(Expr::number(c));
+    }
+    new_args.extend(others.into_iter().cloned());
+    new_args.extend(collected);
+    let value = match new_args.len() {
+        0 => Expr::number(1),
+        1 => new_args.pop().expect("one factor"),
+        _ => Expr::normal(system::Times, new_args),
+    };
+    Ok(changed(value, e))
+}
+
+/// The sum of the exponents of `factors`, which have the same base: added
+/// as numbers when they all are, else `Plus[…]` evaluated.
+fn sum_of_exponents(
+    ev: &mut Evaluator<'_>,
+    factors: &[Factor<'_>],
+) -> Result<eval::Result<Expr>, NumError> {
+    let mut sum = Number::ZERO;
+    let mut symbolic: Vec<Expr> = Vec::new();
+    for f in factors {
+        match &f.exponent {
+            Exponent::Number(n) => sum = sum.checked_add(n)?,
+            Exponent::Other(x) => symbolic.push((*x).clone()),
+        }
+    }
+    if symbolic.is_empty() {
+        return Ok(Ok(Expr::number(sum)));
+    }
+    if !(sum.is_zero() && sum.is_exact()) {
+        symbolic.insert(0, Expr::number(sum));
+    }
+    Ok(ev.evaluate_nested(&Expr::normal(system::Plus, symbolic)))
+}
+
+/// A product with an infinity among its factors: the numeric coefficient
+/// and the numeric directions multiply into one direction
+/// (`I x Infinity` is `x DirectedInfinity[I]`); with symbolic directions,
+/// a positive coefficient goes (`2 DirectedInfinity[x]` is
+/// `DirectedInfinity[x]`), as in Mathematica, and another one stays.
+fn infinite_product(e: &Expr, coefficient: Option<Number>) -> Outcome {
+    let mut direction_number = Number::ONE;
+    let mut symbolic: Vec<Expr> = Vec::new();
+    let mut rest: Vec<Expr> = Vec::new();
+    for a in e.args() {
+        if a.as_number().is_some() {
+            continue;
+        }
+        match direction(a) {
+            Some(d) => match d.as_number() {
+                Some(n) => match direction_number.checked_mul(n) {
+                    Ok(product) => direction_number = product,
+                    Err(error) => return number_failure(error, e).into(),
+                },
+                None => symbolic.push(d.clone()),
+            },
+            None => rest.push(a.clone()),
+        }
+    }
+    let mut outside = None;
+    if let Some(c) = coefficient {
+        if symbolic.is_empty() || (!c.is_complex() && c.is_positive()) {
+            if symbolic.is_empty() {
+                direction_number = match direction_number.checked_mul(&c) {
+                    Ok(product) => product,
+                    Err(error) => return number_failure(error, e).into(),
+                };
+            }
+        } else {
+            outside = Some(c);
+        }
+    }
+    let direction = if symbolic.is_empty() {
+        Expr::number(direction_number)
+    } else {
+        if !(direction_number.is_one() && direction_number.is_exact()) {
+            symbolic.insert(0, Expr::number(direction_number));
+        }
+        match symbolic.len() {
+            1 => symbolic.pop().expect("one direction"),
+            _ => Expr::normal(system::Times, symbolic),
+        }
+    };
+    let mut new_args = Vec::with_capacity(rest.len() + 2);
+    if let Some(c) = outside {
+        new_args.push(Expr::number(c));
+    }
+    new_args.extend(rest);
+    new_args.push(Expr::normal(system::DirectedInfinity, [direction]));
+    let value = match new_args.len() {
+        1 => new_args.pop().expect("one factor"),
+        _ => Expr::normal(system::Times, new_args),
+    };
+    changed(value, e)
+}

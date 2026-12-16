@@ -141,6 +141,12 @@ the project's name or branding.
    value is not well defined (`1/0` does not say which infinity it is).
    Directed infinities (`Infinity`, `-Infinity`, `DirectedInfinity[z]`, e.g.
    from a one-sided `Limit`) remain ordinary values.
+   *(Decided 2026-12-16.)* The names `ComplexInfinity` and `Indeterminate`,
+   and `DirectedInfinity[]` and `DirectedInfinity[0]`, which mean the same,
+   evaluate to a `Failure` with the message `General::undef` ("`1` is not a
+   defined value in RT-Math."), so a typed undefined value fails like a
+   computed one. Computed ones keep Mathematica's messages
+   (`Infinity::indet`, `Power::infy`).
    - A `Failure` **propagates**: functions with the `NumericFunction`
      attribute (`Plus`, `Times`, `Power`, `Sin`, …) return it unchanged, so
      the final result points to where the problem first occurred. Combining
@@ -643,3 +649,7 @@ Amended on 2026-12-15 (pattern matching): deviation 16, unevaluated
 
 Amended on 2026-12-16 (pattern matching): deviation 17, `Flat` heads
 match in one pass.
+
+Amended on 2026-12-16 (arithmetic): deviation 4, typed `ComplexInfinity`,
+`Indeterminate`, `DirectedInfinity[]` and `DirectedInfinity[0]` evaluate
+to a `Failure` with `General::undef`.

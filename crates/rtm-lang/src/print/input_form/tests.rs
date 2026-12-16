@@ -71,6 +71,27 @@ fn ff(e: &Expr) -> String {
 /// Mathematica's `InputForm` of each expression (checked 2026-12-09), as
 /// RT-Math writes it too. The expression is given in `FullForm`.
 const MATHEMATICA: &[(&str, &str)] = &[
+    // Infinities (checked 2026-12-16): `-Infinity` is one piece, never
+    // folded into a sum, bracketed like a minus sign.
+    ("Power[DirectedInfinity[-1], x]", "(-Infinity)^x"),
+    ("f[DirectedInfinity[-1]]", "f[-Infinity]"),
+    ("Plus[a, Times[-1, DirectedInfinity[1]]]", "a - Infinity"),
+    ("Plus[DirectedInfinity[-1], a]", "-Infinity + a"),
+    ("Plus[a, DirectedInfinity[-1]]", "a + -Infinity"),
+    ("Times[2, DirectedInfinity[-1]]", "2*-Infinity"),
+    ("Times[x, DirectedInfinity[-1]]", "x*-Infinity"),
+    ("Times[DirectedInfinity[-1], x]", "-Infinity*x"),
+    ("DirectedInfinity[]", "ComplexInfinity"),
+    ("Power[DirectedInfinity[1], 2]", "Infinity^2"),
+    (
+        "List[DirectedInfinity[-1], DirectedInfinity[1.]]",
+        "{-Infinity, DirectedInfinity[1.]}",
+    ),
+    ("Times[DirectedInfinity[1], Power[x, -1]]", "Infinity/x"),
+    ("Power[x, DirectedInfinity[-1]]", "x^(-Infinity)"),
+    ("Times[-1, DirectedInfinity[-1]]", "-(-Infinity)"),
+    ("Plus[DirectedInfinity[-1], Times[-1, a]]", "-Infinity - a"),
+    ("DirectedInfinity[Complex[0, 1]]", "DirectedInfinity[I]"),
     // Associations (checked 2026-12-14): like lists, never in parentheses.
     // A held `Association[...]` is not evaluated, and stays a call.
     (
@@ -1082,10 +1103,17 @@ fn precedences_follow_the_parser() {
 /// `Times[n, Power[d, -1]]`, products with `I` or a complex number
 /// multiplied out and sums of numbers with a complex one added (`1 + 2*I`
 /// reads back as `Plus[1, Times[2, I]]`), powers of powers and of products with integer
-/// exponents expanded, `Sqrt[x]` as a power and `Out[-1]` as `Out[]`.
+/// exponents expanded, `Sqrt[x]` as a power, `Out[-1]` as `Out[]`, and
+/// `Infinity`, `-Infinity` and `ComplexInfinity` as `DirectedInfinity`.
 fn norm(e: &Expr) -> Expr {
     match e.kind() {
         ExprKind::Symbol(system::I) => Expr::number(Number::i()),
+        // `Infinity`, `-Infinity` and `ComplexInfinity`.
+        ExprKind::Symbol(system::Infinity) => {
+            Expr::normal(system::DirectedInfinity, [Expr::from(1)])
+        }
+        ExprKind::Symbol(system::ComplexInfinity) => Expr::normal(system::DirectedInfinity, []),
+
         ExprKind::Number(n) if n.is_complex() && n.is_exact() => {
             // As a Gaussian integer over a denominator, as rationals are.
             let denominator = |x: Number| {
@@ -1128,7 +1156,23 @@ fn norm(e: &Expr) -> Expr {
             let head = norm(head);
             let args: Vec<Expr> = args.iter().map(norm).collect();
             match head.as_symbol() {
-                Some(system::Times) => norm_times(args),
+                Some(system::Times) => {
+                    // `-Infinity*x` reads back as `Times[-1, Infinity, x]`,
+                    // which evaluates to `Times[DirectedInfinity[-1], x]`.
+                    let infinity = Expr::normal(system::DirectedInfinity, [Expr::from(1)]);
+                    let mut args = args;
+                    if args.len() >= 2
+                        && args[0] == Expr::from(-1)
+                        && let Some(i) = args.iter().position(|a| *a == infinity)
+                    {
+                        args[i] = Expr::normal(system::DirectedInfinity, [Expr::from(-1)]);
+                        args.remove(0);
+                        if let [single] = args.as_slice() {
+                            return single.clone();
+                        }
+                    }
+                    norm_times(args)
+                }
                 Some(system::Power) if args.len() == 2 => {
                     norm_power(args[0].clone(), args[1].clone())
                 }

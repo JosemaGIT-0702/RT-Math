@@ -65,8 +65,11 @@
 //! `Flat` heads, and the limits are assigned as variables; `ReplaceAll`,
 //! `Replace` (with levels), `ReplaceRepeated` and
 //! `ReplaceList`; and `MatchQ`, `Cases`, `Position`, `Count`, `FreeQ`,
-//! `MemberQ` and `DeleteCases`. Operator forms (`ReplaceAll[rules]`) come
-//! later, `Off`, `On`, `Quiet` and `Check` with step 10.
+//! `MemberQ` and `DeleteCases`; and arithmetic so far: `Plus`, `Times`,
+//! `Minus`, `Subtract`, `Divide` and the infinities (`Power` follows in
+//! step 8b, the user order of sums and products in step 8c). Operator
+//! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
+//! `Check` with step 10.
 
 mod attributes;
 mod builtins;

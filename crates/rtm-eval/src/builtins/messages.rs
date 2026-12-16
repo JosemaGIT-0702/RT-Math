@@ -107,12 +107,12 @@ fn name_parts(e: &Expr) -> Option<(SymbolId, &str)> {
 
 /// `$MessageList`: `HoldForm[f::tag]` for each message of the statement
 /// being evaluated.
-fn message_list(ev: &Evaluator<'_>) -> Expr {
+fn message_list(ev: &mut Evaluator<'_>) -> Expr {
     Expr::normal(system::List, ev.session.log.names.iter().cloned())
 }
 
 /// `$MessageFailures`: what each message of the statement being evaluated
 /// is logged as, a `Failure` or a `Warning` *(decided 2026-12-15)*.
-fn message_failures(ev: &Evaluator<'_>) -> Expr {
+fn message_failures(ev: &mut Evaluator<'_>) -> Expr {
     Expr::normal(system::List, ev.session.log.failures.iter().cloned())
 }

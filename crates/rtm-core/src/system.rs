@@ -136,6 +136,9 @@ system_symbols! {
     Replace, ReplaceList, MaxIterations, Heads, Warning, Key, MatchQ, Cases, Position, Count,
     FreeQ, MemberQ, DeleteCases,
 
+    // Arithmetic (RFC 0007, step 8).
+    Minus, Subtract, Divide, ComplexInfinity, Indeterminate,
+
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,
     HoldAllComplete, SequenceHold, NumericFunction, Protected, Locked,
