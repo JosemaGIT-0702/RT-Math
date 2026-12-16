@@ -57,16 +57,7 @@ pub(super) fn root(e: &Expr, base: &Number, r: &Rational) -> Outcome {
             x.abs(),
         )
     };
-    let mut coefficient = Number::ONE;
-    // The bases by the absolute value of their exponents.
-    let mut groups: Vec<(Rational, Rational)> = Vec::new();
-    let mut group = |exponent: Rational, factor: Rational| match groups
-        .iter_mut()
-        .find(|(f, _)| *f == exponent)
-    {
-        Some((_, b)) => *b = &*b * &factor,
-        None => groups.push((exponent, factor)),
-    };
+    let mut form = Form::default();
     let atoms = size
         .numer()
         .partial_factors()
@@ -79,49 +70,14 @@ pub(super) fn root(e: &Expr, base: &Number, r: &Rational) -> Outcome {
                 .map(|(m, k)| (m, -Integer::from(k))),
         );
     for (m, k) in atoms {
-        let x = &Rational::from(k) * r;
-        let whole = if x.is_negative() { x.ceil() } else { x.floor() };
-        let rest = &x - &Rational::from(whole.clone());
-        if !whole.is_zero() {
-            let factor = Number::from(m.clone())
-                .pow(&Number::from(whole))
-                .expect("a power of an integer factor")
-                .expect("exact");
-            coefficient = coefficient.checked_mul(&factor).expect("exact");
-        }
-        if !rest.is_zero() {
-            let factor = Rational::from(m);
-            if rest.is_negative() {
-                group(-rest, factor.recip().expect("m > 1"));
-            } else {
-                group(rest, factor);
-            }
-        }
+        form.atom(&m, &(&Rational::from(k) * r));
     }
     if let Some(u) = unit {
-        // (-1)^x with x in [0, 1), and the sign of the whole turns.
-        let x = &u * r;
-        let whole = x.floor();
-        let rest = &x - &Rational::from(whole.clone());
-        if whole.is_odd() {
-            coefficient = -coefficient;
-        }
-        if rest == Rational::new(Integer::ONE, Integer::from(2)).expect("2 > 0") {
-            coefficient = coefficient.checked_mul(&Number::i()).expect("exact");
-        } else if !rest.is_zero() {
-            group(rest, Rational::from(Integer::MINUS_ONE));
-        }
+        form.unit(&(&u * r));
     }
-    let mut factors: Vec<Expr> = Vec::with_capacity(groups.len() + 1);
-    if !(coefficient.is_one()) {
-        factors.push(Expr::number(coefficient));
-    }
-    for (exponent, b) in groups {
-        factors.push(if b.numer().is_one() {
-            power(Rational::from(b.denom().clone()), -exponent)
-        } else {
-            power(b, exponent)
-        });
+    let (coefficient, mut factors) = form.finish();
+    if !coefficient.is_one() {
+        factors.insert(0, Expr::number(coefficient));
     }
     let value = match factors.len() {
         0 => Expr::number(1),
@@ -129,6 +85,89 @@ pub(super) fn root(e: &Expr, base: &Number, r: &Rational) -> Outcome {
         _ => Expr::normal(system::Times, factors),
     };
     changed(value, e)
+}
+
+/// A product of powers of numbers being written in the form above: an
+/// exact number in front, powers of integers `m > 1`, and a power of -1.
+#[derive(Default)]
+pub(in crate::builtins::arithmetic) struct Form {
+    coefficient: Option<Number>,
+    /// The bases by the absolute value of their exponents.
+    groups: Vec<(Rational, Rational)>,
+    unit: Rational,
+}
+
+impl Form {
+    /// Multiplies by `m^x`: the integer part of `x`, rounded toward 0, in
+    /// front, the rest to its group.
+    pub(in crate::builtins::arithmetic) fn atom(&mut self, m: &Integer, x: &Rational) {
+        let whole = if x.is_negative() { x.ceil() } else { x.floor() };
+        let rest = x - &Rational::from(whole.clone());
+        if !whole.is_zero() {
+            let factor = Number::from(m.clone())
+                .pow(&Number::from(whole))
+                .expect("a power of an integer factor")
+                .expect("exact");
+            self.times(&factor);
+        }
+        if !rest.is_zero() {
+            let factor = Rational::from(m.clone());
+            if rest.is_negative() {
+                self.group(-rest, factor.recip().expect("m > 1"));
+            } else {
+                self.group(rest, factor);
+            }
+        }
+    }
+
+    /// Multiplies by `(-1)^x`.
+    pub(in crate::builtins::arithmetic) fn unit(&mut self, x: &Rational) {
+        self.unit = &self.unit + x;
+    }
+
+    /// Multiplies the number in front by `c`, an exact number.
+    pub(in crate::builtins::arithmetic) fn times(&mut self, c: &Number) {
+        self.coefficient = Some(match self.coefficient.take() {
+            None => c.clone(),
+            Some(a) => a.checked_mul(c).expect("exact"),
+        });
+    }
+
+    fn group(&mut self, exponent: Rational, factor: Rational) {
+        match self.groups.iter_mut().find(|(f, _)| *f == exponent) {
+            Some((_, b)) => *b = &*b * &factor,
+            None => self.groups.push((exponent, factor)),
+        }
+    }
+
+    /// The number in front and the powers: the power of -1 with its
+    /// exponent taken into `[0, 1)`, the sign of the whole turning, and
+    /// `(-1)^(1/2)` being `I`; a base with numerator 1 with a negative
+    /// exponent.
+    pub(in crate::builtins::arithmetic) fn finish(mut self) -> (Number, Vec<Expr>) {
+        let whole = self.unit.floor();
+        let rest = &self.unit - &Rational::from(whole.clone());
+        if whole.is_odd() {
+            self.times(&Number::MINUS_ONE);
+        }
+        if rest == Rational::new(Integer::ONE, Integer::from(2)).expect("2 > 0") {
+            self.times(&Number::i());
+        } else if !rest.is_zero() {
+            self.group(rest, Rational::from(Integer::MINUS_ONE));
+        }
+        let factors = self
+            .groups
+            .into_iter()
+            .map(|(exponent, b)| {
+                if b.numer().is_one() {
+                    power(Rational::from(b.denom().clone()), -exponent)
+                } else {
+                    power(b, exponent)
+                }
+            })
+            .collect();
+        (self.coefficient.unwrap_or(Number::ONE), factors)
+    }
 }
 
 /// `z^r` for a complex `z` with nonzero parts whose root is not a
@@ -198,7 +237,7 @@ fn power(b: Rational, x: Rational) -> Expr {
 }
 
 /// An exact real number as a rational.
-fn rational(x: &Number) -> Rational {
+pub(in crate::builtins::arithmetic) fn rational(x: &Number) -> Rational {
     match (x.as_integer(), x.as_rational()) {
         (Some(i), _) => Rational::from(i.clone()),
         (_, Some(q)) => q.clone(),

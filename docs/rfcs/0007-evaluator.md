@@ -645,7 +645,27 @@ associations, so they arrive in Phase 2:
   `(-1)^(1/4) Sqrt[2]`, not `1 + I`. A power of a number's power
   multiplies the exponents when that keeps the value, for a positive base
   or an exponent of at most 1 in absolute value: `(2^(1/2))^x` is
-  `2^(x/2)`, `((-2)^(2/3))^(1/2)` is `(-2)^(1/3)`.
+  `2^(x/2)`, `((-2)^(2/3))^(1/2)` is `(-2)^(1/3)`. `(1/2)^x` is `2^(-x)`.
+- **Products of powers of numbers** *(implemented 2026-12-16, step
+  8b-2b)* follow Mathematica's rules, the first that changes the product
+  applying and evaluation taking it again: an inexact number in front
+  takes in the powers that are numbers, each on its own (`2. Sqrt[2]` is
+  `2.8284271247461903`); powers of one base add their exponents
+  (`2^x Sqrt[2]` is `2^(1/2 + x)`); powers with the same exponent, or
+  opposite ones, multiply their bases when one base is positive
+  (`Sqrt[2] Sqrt[3]` is `Sqrt[6]`, `3^x/2^x` is `(3/2)^x`, while
+  `(-2)^(1/3) (-3)^(1/3)` stays); `I (-1)^(1/3)` is `(-1)^(5/6)`; and two
+  factors whose bases share a factor, the number in front being one, are
+  written over a coprime base of the two, one pair at a time, rational
+  exponents ending in the form of roots above: `6 4^x` is `3 2^(1 + 2 x)`
+  and `12 4^x` is `3 4^(1 + x)`, `(1/2) Sqrt[6]` is `Sqrt[3/2]`,
+  `Sqrt[6] 2^(1/3)` is `2^(5/6) Sqrt[3]`, `2 (-6)^x` is
+  `(-3)^x 2^(1 + x)`. RT-Math differs on a few products, all rare:
+  `(2 I)^x I^y` stays (Mathematica: `I^(x + y) 2^x`); an inexact number
+  in front leaves roots of degree 3 or more of negative and complex
+  numbers until Phase 3 (`2. (-1)^(1/3)`); and it multiplies by the
+  machine root of an exact complex number, where Mathematica rounds a
+  more precise one (`2. (1 + I)^(1/2)` differs in the last digit).
 - **Sums and products** *(implemented 2026-12-16, step 8a)*: `Plus` and
   `Times` have Mathematica's attributes (`Flat`, `Listable`,
   `NumericFunction`, `OneIdentity`, `Orderless`, `Protected`), so patterns

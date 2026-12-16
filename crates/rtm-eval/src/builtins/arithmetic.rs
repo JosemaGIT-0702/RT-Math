@@ -17,7 +17,9 @@
 //!   `3 x`; a coefficient that adds up to an inexact 0 leaves that 0:
 //!   `y + 2. x - 2. x` is `0. + y`;
 //! - like factors collect, their exponents added: `x x^a` is `x^(1 + a)`,
-//!   `x / x` is 1. Powers of numbers are left to `Power` (step 8b);
+//!   `x / x` is 1. Powers of numbers combine with each other and with the
+//!   number in front by their own rules (`products.rs`): `Sqrt[2] Sqrt[3]`
+//!   is `Sqrt[6]`, `6 2^x` is `3 2^(1 + x)`;
 //! - `Infinity` swallows finite terms (`Infinity + x` is `Infinity`) and
 //!   takes positive factors into its direction (`2 Infinity` is
 //!   `Infinity`, `I Infinity` is `DirectedInfinity[I]`).
@@ -40,6 +42,7 @@ use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count};
 
 mod power;
+mod products;
 #[cfg(test)]
 mod tests;
 
@@ -564,6 +567,17 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     if infinities {
         return Ok(infinite_product(e, coefficient));
     }
+    let mut powers: Option<Vec<Expr>> = None;
+    if !others.is_empty() {
+        match products::combine(ev, coefficient.as_ref(), &others)? {
+            Ok(Some(product)) => {
+                coefficient = product.coefficient;
+                powers = Some(product.powers);
+            }
+            Ok(None) => {}
+            Err(error) => return Ok(number_failure(error, e).into()),
+        }
+    }
     factors.sort_by(|a, b| a.base.cmp(b.base));
     let mut collected: Vec<Expr> = Vec::with_capacity(factors.len() + others.len() + 1);
     let mut merged = false;
@@ -593,7 +607,7 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     let exact_one = coefficient
         .as_ref()
         .is_some_and(|c| c.is_one() && c.is_exact());
-    if !merged && numbers <= 1 && !exact_one {
+    if !merged && powers.is_none() && numbers <= 1 && !exact_one {
         return Ok(Outcome::Unevaluated);
     }
     let mut new_args = Vec::with_capacity(collected.len() + others.len() + 1);
@@ -602,7 +616,10 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     {
         new_args.push(Expr::number(c));
     }
-    new_args.extend(others.into_iter().cloned());
+    match powers {
+        Some(powers) => new_args.extend(powers),
+        None => new_args.extend(others.into_iter().cloned()),
+    }
     new_args.extend(collected);
     let value = match new_args.len() {
         0 => Expr::number(1),

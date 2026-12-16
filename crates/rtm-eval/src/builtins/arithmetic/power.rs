@@ -12,7 +12,8 @@
 //! - `Power[]` is 1, `Power[x]` is `x`, and `Power[a, b, c]` is
 //!   `Power[a, Power[b, c]]`; `Sqrt[x]` is `Power[x, 1/2]`;
 //! - `x^0` is 1 (`x^0.` is `1.`), `x^1` is `x`, `1^x` is 1 (`1.^x` is
-//!   `1.`), and numbers raise to numbers as `rtm-num` does;
+//!   `1.`), `(1/2)^x` is `2^(-x)`, and numbers raise to numbers as
+//!   `rtm-num` does, roots in Mathematica's form (`roots.rs`);
 //! - `(x^a)^n` is `x^(a n)` and `(x y)^n` is `x^n y^n`, both for an
 //!   integer `n` only;
 //! - a positive number factor comes out of any other power:
@@ -35,7 +36,7 @@ use crate::builtins::{MessageText, Outcome, error};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count};
 
-mod roots;
+pub(super) mod roots;
 #[cfg(test)]
 mod tests;
 
@@ -83,6 +84,14 @@ fn binary(ev: &mut Evaluator<'_>, e: &Expr, b: &Expr, x: &Expr) -> Outcome {
         // `1^x` is 1, `1.^x` is `1.`.
         if b.as_number().is_some_and(|b| b.is_one() && !b.is_complex()) {
             return Outcome::Value(b.clone());
+        }
+        // `(1/2)^x` is `2^(-x)`.
+        if let Some(r) = b.as_number().and_then(Number::as_rational)
+            && r.numer().is_one()
+        {
+            let exponent = Expr::normal(system::Times, [Expr::number(-1), x.clone()]);
+            let base = Expr::number(Number::from(r.denom().clone()));
+            return Outcome::Value(Expr::normal(system::Power, [base, exponent]));
         }
         if let Some(value) = power_of_power(b, x) {
             return Outcome::Value(value);
