@@ -73,7 +73,9 @@
 //! `Expand`, with `$MaxResultSize` bounding the expansion before it is
 //! computed, and sums of monomials multiplied without the evaluator; and
 //! `Exp`, `Log`, `Sin`, `Cos` and `Tan`, with machine values and powers
-//! with inexact exponents (exact special values come later).
+//! with inexact exponents (exact special values come later); and `N`,
+//! `NumericQ` and the constants `Pi` and `E` (machine values; at more
+//! digits only exact numbers until Phase 3).
 //! Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.

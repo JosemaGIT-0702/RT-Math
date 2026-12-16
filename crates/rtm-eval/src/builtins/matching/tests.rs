@@ -204,6 +204,7 @@ fn deep_expressions_stop_safely() {
         ),
         (system::ReplaceAll, vec![held.clone(), rule.clone()]),
         (system::ReplaceRepeated, vec![held.clone(), rule]),
+        (system::N, vec![held.clone()]),
     ];
     // Deeper than the kernel's stack allows: a Failure, not a crash.
     for (f, args) in calls {

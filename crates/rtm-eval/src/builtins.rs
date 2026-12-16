@@ -25,6 +25,7 @@ mod elementary;
 mod expand;
 mod matching;
 mod messages;
+mod numeric;
 mod options;
 mod order;
 mod replace;
@@ -108,6 +109,7 @@ const TABLE: &[&[Builtin]] = &[
     order::BUILTINS,
     expand::BUILTINS,
     elementary::BUILTINS,
+    numeric::BUILTINS,
 ];
 
 /// The messages of the evaluator itself, by symbol, whether the symbol is

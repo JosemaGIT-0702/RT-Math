@@ -726,7 +726,18 @@ associations, so they arrive in Phase 2:
   `libm` crate's `pow` is off by an ulp in about one case in ten
   (`2.^1.5` is `2.82842712474619`, Mathematica `2.8284271247461903`);
   decided to keep it until Phase 3 rather than port more accurate
-  routines now.)*
+  routines now. Step 8e-3a, 2026-12-16: `Pi` and `E` (symbolic,
+  `Constant`), `NumericQ`, and `N`, which converts numbers and constants
+  everywhere in an expression, held parts included, keeps exact exponents
+  of bases that are not numbers (`N[x^2]` is `x^2`), and computes `E^k`
+  as `e^k`; `N[e, n]` rounds exact numbers and lowers inexact ones, and
+  `Pi` or `E` at `n` digits give `General::unavail`. Where Mathematica
+  keeps `N[x, p]` unevaluated with `N::precbd` or warns with `N::precsm`
+  and uses `$MinPrecision`, RT-Math fails with `N::precbd`; a precision
+  over `$MaxResultSize` fails with `General::maxsize`. Step 8e-3b makes
+  `Plus`, `Times` and `Power` turn numeric terms next to an inexact
+  number into numbers, as Mathematica does: `2. Pi` is
+  `6.283185307179586`.)*
 
 ### Resource limits
 

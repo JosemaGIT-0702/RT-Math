@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use crate::error::{NumError, ParseNumberError};
 use crate::integer::Integer;
 use crate::rational::Rational;
-use crate::real::{self, Op, Real};
+use crate::real::{self, Op, Precision, Real};
 
 /// A number of any type, as stored in an expression: an [`Integer`], a
 /// [`Rational`], a [`Real`] or a complex number whose parts are any of
@@ -188,6 +188,44 @@ impl Number {
     /// ```
     pub fn to_machine(&self) -> Number {
         elementary::to_machine(self)
+    }
+
+    /// This number as Mathematica's `N[x, p]` gives it: an exact number
+    /// rounded to `precision`, an inexact one lowered to it but never
+    /// raised, so that a machine number stays one. Each part of a complex
+    /// number on its own.
+    ///
+    /// ```
+    /// use rtm_num::{Number, Precision, Rational};
+    ///
+    /// let p = Precision::from_digits(30.0).unwrap();
+    /// let third = Number::from(Rational::new(1.into(), 3.into()).unwrap());
+    /// assert_eq!(third.approximate(p).to_string(), "0.3333333333333333333333333333335`30.");
+    /// let half: Number = "0.5".parse().unwrap();
+    /// assert!(half.approximate(p).is_machine());
+    /// ```
+    pub fn approximate(&self, precision: Precision) -> Number {
+        if precision == Precision::Machine {
+            return self.to_machine();
+        }
+        if self.is_complex() {
+            return complex::from_parts(
+                self.re().approximate(precision),
+                self.im().approximate(precision),
+            );
+        }
+        match &self.0 {
+            Repr::Integer(_) | Repr::Rational(_) => {
+                Number::from(Real::from_rational(&self.rational(), precision))
+            }
+            Repr::Real(x) => match x.precision() {
+                Precision::Bits(bits) if precision.bits() < bits.get() => {
+                    Number::from(x.to_precision(precision))
+                }
+                _ => self.clone(),
+            },
+            Repr::MachineComplex(_) | Repr::Complex(_) => unreachable!("complex above"),
+        }
     }
 
     /// The exact value as a fraction, borrowed when it already is one.
