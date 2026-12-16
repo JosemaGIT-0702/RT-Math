@@ -24,6 +24,7 @@ mod control;
 mod matching;
 mod messages;
 mod options;
+mod order;
 mod replace;
 mod structure;
 mod symbols;
@@ -102,6 +103,7 @@ const TABLE: &[&[Builtin]] = &[
     values::BUILTINS,
     replace::BUILTINS,
     matching::BUILTINS,
+    order::BUILTINS,
 ];
 
 /// The messages of the evaluator itself, by symbol, whether the symbol is
@@ -127,6 +129,10 @@ const GENERAL: &[MessageText] = &[
         "`1` called with `2` arguments; `3` arguments are expected.",
     ),
     error("ssle", "Symbol or string expected at position `2` in `1`."),
+    error(
+        "normal",
+        "Nonatomic expression expected at position `1` in `2`.",
+    ),
     error(
         "sym",
         "Argument `1` at position `2` is expected to be a symbol.",

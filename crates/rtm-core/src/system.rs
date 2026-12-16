@@ -140,6 +140,9 @@ system_symbols! {
     // Arithmetic (RFC 0007, step 8).
     Minus, Subtract, Divide, ComplexInfinity, Indeterminate,
 
+    // Ordering (RFC 0001, "Canonical order"; RFC 0007, step 8c).
+    Sort, OrderedQ, Order,
+
     // Attributes (RFC 0001, "Symbols").
     Flat, Orderless, OneIdentity, Listable, HoldFirst, HoldRest, HoldAll,
     HoldAllComplete, SequenceHold, NumericFunction, Protected, Locked,

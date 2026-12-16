@@ -68,8 +68,9 @@
 //! `MemberQ` and `DeleteCases`; and arithmetic so far: `Plus`, `Times`,
 //! `Minus`, `Subtract`, `Divide`, `Power`, `Sqrt` and the infinities,
 //! with `$MaxResultSize` bounding exact powers, and roots of numbers and
-//! their products in Mathematica's form (the user order of sums and
-//! products follows in step 8c). Operator
+//! their products in Mathematica's form; and `Sort`, `OrderedQ` and
+//! `Order` in the user order (sums and products print in it from step
+//! 8c-2). Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.
 

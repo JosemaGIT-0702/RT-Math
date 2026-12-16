@@ -166,7 +166,19 @@ Hashes are still used for the fast path of equality and for hash tables.
 The canonical order is **not** the order users sort with. `Sort`, `Order`,
 `OrderedQ` and `Union` use a separate, documented **user order**: numbers by
 value, then strings and symbols alphabetically, then normal expressions, close
-to Wolfram's. Balls that overlap are ordered by midpoint and, for equal
+to Wolfram's. *(Implemented 2026-12-16, RFC 0007 step 8c-1, as
+`Expr::user_cmp`, checked against Mathematica 15 on generated lists.)* It is
+Mathematica's order but for numbers (below): numbers first; products
+compared factor by factor from the last, in the user order, with fewer
+factors first and their numbers last (`x < 2 x < x y < x^2 y`,
+`-x < x/2 < x`); powers by base, then exponent (`x^-1 < Sqrt[x] < x <
+x^2 < y`); sums term by term from the last, their numbers last (`-1 + x <
+x < 1 + x`, `a < a + b < b`); then strings, symbols and other normal
+expressions, these by head, then number of arguments, then arguments
+(`f[b] < f[a, b] < g[a]`). Strings and symbols compare alphabetically,
+small letters before capitals at the first difference (`a < A < ab < aB <
+Ab < b`); symbols put digits before letters and `$` after them, strings
+count punctuation and spaces only to break ties. Balls that overlap are ordered by midpoint and, for equal
 midpoints, smaller radius first, so the user order stays total *(decided
 2026-12-04)*. Numbers of different kinds with equal value are ordered exact
 first, then machine reals, then balls: `1`, `1.`, then a ball around 1.

@@ -740,7 +740,13 @@ of `Plus` and `Times` while printing, so an evaluated
 `1 + x + y + x^2 + c + a b` prints as Mathematica prints it,
 `1 + a*b + c + x + x^2 + y + y^2`. `FullForm` shows the stored order. The
 user order's exact rules are written in the evaluator step and checked
-against Mathematica on generated sums.
+against Mathematica on generated sums. *(Step 8c-1, 2026-12-16: the user
+order, RFC 0001, with `Sort`, `OrderedQ` and `Order`, checked on 25
+generated lists of sums, products and powers. `Sort[e, p]` keeps `e` when
+each argument may come before the next, and otherwise merge sorts it,
+taking the left argument unless `p` gives `False` or a negative number, as
+Mathematica does; an association sorts by its values. Step 8c-2 prints in
+this order.)*
 
 ### The REPL
 

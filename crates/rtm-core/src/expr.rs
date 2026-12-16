@@ -23,6 +23,7 @@ mod association;
 mod order;
 #[cfg(test)]
 mod tests;
+mod user_order;
 
 pub use association::{Association, NotARule};
 
