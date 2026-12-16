@@ -66,8 +66,10 @@
 //! `Replace` (with levels), `ReplaceRepeated` and
 //! `ReplaceList`; and `MatchQ`, `Cases`, `Position`, `Count`, `FreeQ`,
 //! `MemberQ` and `DeleteCases`; and arithmetic so far: `Plus`, `Times`,
-//! `Minus`, `Subtract`, `Divide` and the infinities (`Power` follows in
-//! step 8b, the user order of sums and products in step 8c). Operator
+//! `Minus`, `Subtract`, `Divide`, `Power`, `Sqrt` and the infinities,
+//! with `$MaxResultSize` bounding exact powers (the normal form of roots
+//! of numbers follows in step 8b-2, the user order of sums and products
+//! in step 8c). Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.
 

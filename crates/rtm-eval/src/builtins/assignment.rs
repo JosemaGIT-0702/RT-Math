@@ -111,6 +111,9 @@ pub(super) const BUILTINS: &[Builtin] = &[
     limit(system::DollarMatchStepLimit, |ev| {
         Limit::MatchSteps.value(&ev.session.settings)
     }),
+    limit(system::DollarMaxResultSize, |ev| {
+        Limit::ResultSize.value(&ev.session.settings)
+    }),
 ];
 
 const fn function(
@@ -623,6 +626,8 @@ pub(super) enum Limit {
     Recursion,
     Iteration,
     MatchSteps,
+    /// `$MaxResultSize`, in bytes.
+    ResultSize,
 }
 
 impl Limit {
@@ -632,6 +637,7 @@ impl Limit {
             system::DollarRecursionLimit => Limit::Recursion,
             system::DollarIterationLimit => Limit::Iteration,
             system::DollarMatchStepLimit => Limit::MatchSteps,
+            system::DollarMaxResultSize => Limit::ResultSize,
             _ => return None,
         })
     }
@@ -641,15 +647,16 @@ impl Limit {
             Limit::Recursion => system::DollarRecursionLimit,
             Limit::Iteration => system::DollarIterationLimit,
             Limit::MatchSteps => system::DollarMatchStepLimit,
+            Limit::ResultSize => system::DollarMaxResultSize,
         }
     }
 
     /// The smallest value allowed: Mathematica's 20 for its limits, 1 for
-    /// RT-Math's `$MatchStepLimit`.
+    /// RT-Math's `$MatchStepLimit` and `$MaxResultSize`.
     fn min(self) -> u64 {
         match self {
             Limit::Recursion | Limit::Iteration => 20,
-            Limit::MatchSteps => 1,
+            Limit::MatchSteps | Limit::ResultSize => 1,
         }
     }
 
@@ -660,6 +667,7 @@ impl Limit {
             Limit::Recursion => wide(settings.recursion_limit),
             Limit::Iteration => wide(settings.iteration_limit),
             Limit::MatchSteps => settings.match_step_limit,
+            Limit::ResultSize => settings.max_result_size,
         }
     }
 
@@ -669,6 +677,7 @@ impl Limit {
             Limit::Recursion => settings.recursion_limit = narrow(n),
             Limit::Iteration => settings.iteration_limit = narrow(n),
             Limit::MatchSteps => settings.match_step_limit = n,
+            Limit::ResultSize => settings.max_result_size = n,
         }
     }
 

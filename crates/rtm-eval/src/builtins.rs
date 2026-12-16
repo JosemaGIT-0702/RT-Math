@@ -136,6 +136,10 @@ const GENERAL: &[MessageText] = &[
     error("ovfl", "Overflow occurred in computation."),
     error("unfl", "Underflow occurred in computation."),
     error(
+        "maxsize",
+        "The result of `1` would need more than $MaxResultSize = `2` bytes.",
+    ),
+    error(
         "argt",
         "`1` called with `2` arguments; `3` or `4` arguments are expected.",
     ),

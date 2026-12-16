@@ -35,10 +35,11 @@ use rtm_core::Attribute::{
 use rtm_core::{Expr, system};
 use rtm_num::{NumError, Number};
 
-use super::{Builtin, MessageText, Outcome, error};
+use super::{Builtin, Outcome, error};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count};
 
+mod power;
 #[cfg(test)]
 mod tests;
 
@@ -88,12 +89,18 @@ pub(super) const BUILTINS: &[Builtin] = &[
         function: Some(divide),
         value: None,
     },
-    // Its rules come in step 8b; until then its calls stay as they are.
     Builtin {
         symbol: system::Power,
         attributes: &[Listable, NumericFunction, OneIdentity, Protected],
-        messages: &[POWER_INFY],
-        function: None,
+        messages: power::MESSAGES,
+        function: Some(power::power),
+        value: None,
+    },
+    Builtin {
+        symbol: system::Sqrt,
+        attributes: &[Listable, NumericFunction, Protected],
+        messages: &[],
+        function: Some(power::sqrt),
         value: None,
     },
     Builtin {
@@ -132,9 +139,6 @@ pub(super) const BUILTINS: &[Builtin] = &[
         value: Some(indeterminate),
     },
 ];
-
-/// `Power::infy`, for a division by zero.
-const POWER_INFY: MessageText = error("infy", "Infinite expression `1` encountered.");
 
 /// The `Failure` for `e`, a call that computed with numbers and got
 /// `error`.
@@ -212,7 +216,8 @@ fn is_infinity(e: &Expr) -> bool {
 /// `-Infinity`, `DirectedInfinity[2 I]` is `DirectedInfinity[I]`.
 /// `DirectedInfinity[0]` and `DirectedInfinity[]`, Mathematica's
 /// `ComplexInfinity`, have no value (RFC 0002, deviation 4). A direction
-/// whose absolute value is irrational, `1 + I`, waits for `Power`.
+/// whose absolute value is irrational is divided by its root:
+/// `DirectedInfinity[1 + I]` is `DirectedInfinity[(1 + I)/Sqrt[2]]`.
 fn directed_infinity(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     let d = match e.args() {
         [] => return Ok(undefined(e).into()),
@@ -227,7 +232,7 @@ fn directed_infinity(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     }
     let unit = match unit(n) {
         Ok(Some(unit)) => unit,
-        Ok(None) => return Ok(Outcome::Unevaluated),
+        Ok(None) => return Ok(irrational_unit(n, e)),
         Err(error) => return Ok(number_failure(error, e).into()),
     };
     if unit == *n && (unit.is_exact() || !n.is_complex()) {
@@ -237,6 +242,29 @@ fn directed_infinity(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         system::DirectedInfinity,
         [Expr::number(unit)],
     )))
+}
+
+/// `DirectedInfinity[n / Sqrt[a^2 + b^2]]` for an exact `n = a + b I`
+/// whose absolute value is irrational.
+fn irrational_unit(n: &Number, e: &Expr) -> Outcome {
+    let square = n
+        .re()
+        .checked_mul(&n.re())
+        .and_then(|a| a.checked_add(&n.im().checked_mul(&n.im())?));
+    match square {
+        Ok(square) => {
+            let minus_half = Number::MINUS_ONE
+                .checked_div(&Number::from(2))
+                .expect("-1/2");
+            let root = Expr::normal(
+                system::Power,
+                [Expr::number(square), Expr::number(minus_half)],
+            );
+            let unit = Expr::normal(system::Times, [Expr::number(n.clone()), root]);
+            Outcome::Value(Expr::normal(system::DirectedInfinity, [unit]))
+        }
+        Err(error) => number_failure(error, e).into(),
+    }
 }
 
 /// `n / |n|` for a nonzero number: exactly ±1 for a real one; `None` when
@@ -661,9 +689,20 @@ fn infinite_product(e: &Expr, coefficient: Option<Number>) -> Outcome {
     }
     new_args.extend(rest);
     new_args.push(Expr::normal(system::DirectedInfinity, [direction]));
+    if new_args.len() > 1 && same_factors(&new_args, e.args()) {
+        return Outcome::Unevaluated;
+    }
     let value = match new_args.len() {
         1 => new_args.pop().expect("one factor"),
         _ => Expr::normal(system::Times, new_args),
     };
     changed(value, e)
+}
+
+/// Whether `factors`, in any order, are `args`, which are sorted: the
+/// product would sort back into the call it came from.
+fn same_factors(factors: &[Expr], args: &[Expr]) -> bool {
+    let mut sorted = factors.to_vec();
+    sorted.sort();
+    sorted == args
 }

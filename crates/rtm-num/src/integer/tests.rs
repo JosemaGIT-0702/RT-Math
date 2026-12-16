@@ -244,3 +244,13 @@ proptest! {
         );
     }
 }
+
+#[test]
+fn bit_len() {
+    for (n, bits) in [("0", 0), ("1", 1), ("-1", 1), ("1000", 10), ("-1024", 11)] {
+        assert_eq!(n.parse::<Integer>().unwrap().bit_len(), bits, "{n}");
+    }
+    let big: Integer = "-18446744073709551616".parse().unwrap(); // -2^64
+    assert_eq!(big.bit_len(), 65);
+    assert_eq!(Integer::from(i64::MIN).bit_len(), 64);
+}

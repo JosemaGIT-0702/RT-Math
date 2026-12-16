@@ -131,6 +131,7 @@ system_symbols! {
     DollarIterationLimit = "$IterationLimit", Attributes, SetAttributes, ClearAttributes,
     Thread, Message, Syntax, DollarMessageList = "$MessageList",
     DollarMessageFailures = "$MessageFailures", DollarMatchStepLimit = "$MatchStepLimit",
+    DollarMaxResultSize = "$MaxResultSize",
     Clear, ClearAll, Protect, Unprotect, OwnValues, DownValues, UpValues, SubValues,
     DefaultValues, Messages,
     Replace, ReplaceList, MaxIterations, Heads, Warning, Key, MatchQ, Cases, Position, Count,

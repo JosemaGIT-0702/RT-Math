@@ -168,6 +168,12 @@ fn limits() {
     assert_eq!(value(&k, "$RecursionLimit =.; $RecursionLimit"), "1024");
     assert_eq!(value(&k, "Clear[$IterationLimit]; $IterationLimit"), "4096");
     assert_eq!(value(&k, "$MatchStepLimit := 50; $MatchStepLimit"), "50");
+    assert_eq!(
+        value(&k, "$MaxResultSize = 0"),
+        limset("$MaxResultSize", "0", 1)
+    );
+    assert_eq!(value(&k, "$MaxResultSize = 1000; $MaxResultSize"), "1000");
+    assert_eq!(value(&k, "$MaxResultSize =.; $MaxResultSize"), "2147483648");
 }
 
 #[test]

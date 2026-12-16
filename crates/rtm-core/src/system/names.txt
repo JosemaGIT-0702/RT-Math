@@ -9,8 +9,8 @@
 # Delete a line to stop reserving a name. Lines starting with # and empty
 # lines are ignored. Names after private-use characters (\[FormalA], …)
 # are left out until the parser reads those characters. RT-Math's own
-# System` names are listed too: $MatchStepLimit, $MessageFailures and
-# Warning (RFC 0007).
+# System` names are listed too: $MatchStepLimit, $MaxResultSize,
+# $MessageFailures and Warning (RFC 0007).
 #
 # Generated with Mathematica 15.0.1:
 #   Select[Names["System`*"],
@@ -182,6 +182,7 @@ $MaxMachineNumber
 $MaxNumber
 $MaxPiecewiseCases
 $MaxPrecision
+$MaxResultSize
 $MaxRootDegree
 $MessageFailures
 $MessageGroups

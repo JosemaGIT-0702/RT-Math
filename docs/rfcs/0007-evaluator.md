@@ -610,6 +610,20 @@ associations, so they arrive in Phase 2:
 - **`Plus`, `Times`, `Power`** combine numbers, collect like terms
   (`x + 2 x` → `3 x`, `x x^2` → `x^3`) and apply Mathematica's automatic
   power rules (`(x^a)^b` only for integer `b`, `(x y)^n` for integer `n`).
+- **Powers** *(implemented 2026-12-16, step 8b-1)*: `Power[]` is 1,
+  `Power[x]` is `x`, `Power[a, b, c]` is `a^(b^c)`, and `Sqrt[x]` is
+  `x^(1/2)`. `x^0` is 1 (`x^0.` is `1.`), `x^1` is `x`, `1^x` is 1 (`1.^x`
+  is `1.`); numbers raise to numbers as `rtm-num` does. Positive number
+  factors come out of a power with any exponent other than an integer:
+  `(2 x)^(1/2)` is `Sqrt[2] Sqrt[x]`, `(2 x)^a` is `2^a x^a`,
+  `(-2 x)^(1/2)` is `Sqrt[2] Sqrt[-x]`. A positive real power of an
+  infinity is the infinity in the power of its direction
+  (`(-Infinity)^(1/2)` is `DirectedInfinity[I]`), a negative one 0;
+  `b^Infinity` is `Infinity` for a real `b > 1` and 0 for `|b| < 1`.
+  `1/0` gives `Power::infy` and `0^0` `Power::indet`, as in Mathematica;
+  `Infinity^0`, `x^Infinity` and `1^Infinity` give `Infinity::indet`.
+  Where Mathematica gives `ComplexInfinity` without a message
+  (`(-2)^Infinity`, `Infinity^Infinity`), RT-Math gives `Power::infy`.
 - **Exact roots** extract what Mathematica extracts: divide out small primes,
   then test whether the cofactor is a perfect power. This reproduces
   Mathematica on `Sqrt[8]` (`2 Sqrt[2]`), `Sqrt[(2^61 - 1)^2 3]`
@@ -653,7 +667,11 @@ out-of-memory error). One session setting, **`$MaxResultSize`** (in bytes),
 bounds the estimated size of a single result (a number's digits, or `Expand`'s
 predicted number of terms times their size). Its default is a **fixed** 2 GiB,
 the same on every machine, so the same input fails the same way everywhere;
-users raise or lower it. Exceeding it gives a `Failure`.
+users raise or lower it. Exceeding it gives a `Failure` with the RT-Math
+message ``General::maxsize`` ("The result of `` `1` `` would need more than
+$MaxResultSize = `` `2` `` bytes.") *(decided 2026-12-16)*. An exact power
+of numbers is checked before it is computed (from the bits of its base
+times its exponent).
 
 ### Built-in names
 

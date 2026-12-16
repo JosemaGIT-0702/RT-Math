@@ -138,6 +138,18 @@ impl Integer {
         }
     }
 
+    /// The number of bits of the absolute value: 0 for 0, 1 for ±1, 10
+    /// for ±1000.
+    pub fn bit_len(&self) -> u64 {
+        match &self.0 {
+            Repr::Small(n) => u64::from(64 - n.unsigned_abs().leading_zeros()),
+            Repr::Big(b) => {
+                use dashu_int::ops::{BitTest, UnsignedAbs};
+                (&**b).unsigned_abs().bit_len() as u64
+            }
+        }
+    }
+
     /// The absolute value.
     pub fn abs(&self) -> Integer {
         if self.is_negative() {
