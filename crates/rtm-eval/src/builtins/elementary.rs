@@ -23,10 +23,10 @@
 //! `Log[1., 2.]`, `ComplexInfinity`, gives `Power::infy`. Big-real
 //! arguments, such as ``Sin[1.5`30]``, give `General::unavail` until
 //! Phase 3 computes them with guaranteed digits. Exact values of `Log` are
-//! in `log.rs`; those of `Sin`, `Cos` and `Tan` come later in step 8e.
+//! in `log.rs`, those of `Sin`, `Cos` and `Tan` in `trig.rs`.
 
 use rtm_core::Attribute::{Listable, NumericFunction, Protected, ReadProtected};
-use rtm_core::{Expr, SymbolId, system};
+use rtm_core::{Expr, system};
 use rtm_num::{NumError, Number};
 
 use super::arithmetic::{indeterminate_failure, number_failure};
@@ -38,6 +38,9 @@ use crate::failure::{argument_count, argument_range};
 mod log;
 #[cfg(test)]
 mod tests;
+mod trig;
+
+use trig::Trig;
 
 pub(super) const BUILTINS: &[Builtin] = &[
     Builtin {
@@ -164,26 +167,35 @@ fn machine_log(b: &Number, z: &Number) -> Result<Option<Number>, NumError> {
 }
 
 /// `Sin[x]`.
-fn sin(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
-    Ok(unary(e, system::Sin, Number::sin))
+fn sin(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    trigonometric(ev, e, Trig::Sin, Number::sin)
 }
 
 /// `Cos[x]`.
-fn cos(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
-    Ok(unary(e, system::Cos, Number::cos))
+fn cos(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    trigonometric(ev, e, Trig::Cos, Number::cos)
 }
 
 /// `Tan[x]`.
-fn tan(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
-    Ok(unary(e, system::Tan, Number::tan))
+fn tan(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    trigonometric(ev, e, Trig::Tan, Number::tan)
 }
 
-/// `f[x]` for a function of one argument with no rules but its numbers.
-fn unary(e: &Expr, f: SymbolId, function: Function) -> Outcome {
-    match e.args() {
-        [x] => numeric(e, x, function).unwrap_or(Outcome::Unevaluated),
-        args => argument_count(f, args.len(), 1).into(),
-    }
+/// `f[x]` for `Sin`, `Cos` and `Tan`: a number for an inexact `x`, else
+/// the exact rules of `trig.rs`.
+fn trigonometric(
+    ev: &mut Evaluator<'_>,
+    e: &Expr,
+    f: Trig,
+    function: Function,
+) -> eval::Result<Outcome> {
+    Ok(match e.args() {
+        [x] => match numeric(e, x, function) {
+            Some(outcome) => outcome,
+            None => trig::exact(ev, f, e, x)?.unwrap_or(Outcome::Unevaluated),
+        },
+        args => argument_count(f.symbol(), args.len(), 1).into(),
+    })
 }
 
 /// The value of `e`, `f[x]`, when `x` is an inexact number: a number, the

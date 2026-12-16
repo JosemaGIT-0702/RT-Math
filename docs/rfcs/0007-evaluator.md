@@ -757,8 +757,15 @@ associations, so they arrive in Phase 2:
   it is 1e-8 clear of the boundary (0, or 1 for a magnitude), no sum in
   it is below 1e-8 times its terms, and no `Sin`, `Cos` or `Tan` takes an
   argument above 2^20; otherwise the expression stays
-  (`(10^20 Pi - 314159265358979323846) Infinity`). 8e-4c brings the exact
-  values of `Sin`, `Cos` and `Tan`.)*
+  (`(10^20 Pi - 314159265358979323846) Infinity`). Step 8e-4c,
+  2026-12-17: exact values and symmetries of `Sin`, `Cos` and `Tan` as in
+  Mathematica: radicals at multiples of `Pi/12` and `Pi/10`, a multiple
+  of `Pi` reduced into `[-Pi/4, Pi/4]` (`Sin[x + Pi/3] == Cos[Pi/6 - x]`,
+  `Sin[8 Pi/7] == -Sin[Pi/7]`), a negative first term out
+  (`Sin[-x] == -Sin[x]`). `Tan[Pi/2]` fails with `General::infy`, and
+  `Sin[Infinity]` (Mathematica's `Interval[{-1, 1}]`) gives
+  `General::unavail`. Results Mathematica writes with `Cot`, `Sinh`,
+  `Cosh` or `Tanh` stay until those exist (`Tan[x + Pi/2]`, `Sin[I x]`).)*
 
 ### Resource limits
 

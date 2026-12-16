@@ -356,7 +356,7 @@ fn gcd(a: u64, b: u64) -> u64 {
 }
 
 /// An integer or a fraction as a rational.
-fn rational(n: &Number) -> Option<Rational> {
+pub(super) fn rational(n: &Number) -> Option<Rational> {
     match n.as_integer() {
         Some(i) => Some(Rational::from(i.clone())),
         None => n.as_rational().cloned(),

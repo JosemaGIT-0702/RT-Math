@@ -208,7 +208,7 @@ fn undefined(e: &Expr) -> Failure {
 }
 
 /// The direction of `e` when it is `DirectedInfinity[d]`: `Some(d)`.
-fn direction(e: &Expr) -> Option<&Expr> {
+pub(crate) fn direction(e: &Expr) -> Option<&Expr> {
     match e.args() {
         [d] if e.has_head(system::DirectedInfinity) => Some(d),
         _ => None,
