@@ -175,6 +175,9 @@
 //!   measured in Phase 2, they are a small share of what evaluation makes).
 //! - A symbol table that scales with many threads interning at once (it uses
 //!   one read-write lock).
+//! - Packed arrays, lists of machine numbers stored as one array: Phase 3
+//!   (RFC 0001, "Packed arrays"), with an argument access that replaces
+//!   [`Expr::args`]'s slice.
 //!
 //! # Performance
 //!

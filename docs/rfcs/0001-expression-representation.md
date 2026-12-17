@@ -309,6 +309,48 @@ rounded functions replace it in Phase 3, built with ball arithmetic.
 CORE-MATH's correctly rounded C library was considered: its bindings need a
 C compiler with 128-bit integers, which MSVC lacks.
 
+### Packed arrays (Phase 3)
+
+*(Decided 2026-12-17.)* Phase 3 adds **packed arrays**: a list whose
+elements are all machine numbers of one type (machine integers, machine
+reals or machine complex numbers) stored as one array of machine values;
+nested lists, when rectangular, as one array with a shape. Numerical work
+is mostly such arrays (event samples, Monte Carlo, histograms, numerical
+linear algebra), and computing on them a node per element is what keeps
+RT-Math from matching Mathematica there: `Sin` of 10⁵ machine reals takes
+2.5 ms against Mathematica's 267 µs (RFC 0007, "Performance").
+
+As in Mathematica, a packed array is a representation, not a type of the
+language. It prints, compares (`===`), hashes and orders exactly as the
+same list of number nodes, and patterns match it as a list (`{a_, b_,
+c_}`). Mathematica, verified: ``Developer`ToPackedArray[{1., 2., 3.}] ===
+{1., 2., 3.}`` and their `Hash`es agree; `{1, 2.}`, `{1. + I, 2.}`, lists
+of rationals or of big integers, and ragged nested lists do not pack;
+replacing an element by a symbol unpacks; `Range` and `Sin` of a packed
+array give packed arrays. Built-ins then work on the whole array: the
+numeric functions, `Plus` and `Times` element by element, `Total`, `Dot`,
+`Part`, `Length`, with `Range` and `Table` giving packed results, in loops
+over machine values that the compiler can vectorize.
+
+**The argument API changes** *(chosen 2026-12-17)*. A packed array cannot
+serve `Expr::args() -> &[Expr]` without making a node for each element.
+`args()` therefore gives way to an access that serves both kinds of list:
+the number of arguments, the argument at an index (an `Expr`, made on
+demand for an element of a packed array), iteration, and the raw array
+itself for the code that works on packed arrays. Every crate that reads
+arguments (`rtm-pattern`, `rtm-eval`, the printers of `rtm-lang`) moves to
+it. The alternative, a packed node that makes and keeps its ordinary list
+the first time `args()` is asked, would keep the API, but any code that
+does not know packed arrays would pay the full cost of the ordinary list
+the first time it looks, and the array would be held twice.
+
+Flat byte-encoded terms (alternative 2, Phase 4) rest on the same idea,
+raw data instead of a node per element, so the new access is designed to
+serve them too. A separate RFC settles the details before Phase 3's
+implementation: the node layout; equality, hashing and the canonical order
+agreeing with ordinary lists; when lists pack and unpack; and which
+built-ins work on packed arrays first.
+
 ### Thread safety
 
 `Expr: Send + Sync`. Symbol interning uses a concurrent table. Parallel
