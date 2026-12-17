@@ -66,7 +66,11 @@ fn cmp_at(a: &Expr, b: &Expr, depth: usize) -> Ordering {
     if depth == RECURSION_LIMIT {
         return cmp_loop(a, b);
     }
-    for (p, q) in x.items.iter().zip(y.items.iter()) {
+    match cmp_at(&x.head, &y.head, depth + 1) {
+        Ordering::Equal => {}
+        unequal => return unequal,
+    }
+    for (p, q) in x.args.iter().zip(y.args.iter()) {
         match cmp_at(p, q, depth + 1) {
             Ordering::Equal => {}
             unequal => return unequal,
@@ -74,7 +78,7 @@ fn cmp_at(a: &Expr, b: &Expr, depth: usize) -> Ordering {
     }
     // One list is a prefix of the other: the shorter comes first; for
     // equal items, the normal expression.
-    x.items.len().cmp(&y.items.len()).then(tie)
+    x.len().cmp(&y.len()).then(tie)
 }
 
 /// The order with a work list instead of recursion, for any depth.
@@ -82,13 +86,14 @@ fn cmp_loop(a: &Expr, b: &Expr) -> Ordering {
     // For each pair of normal expressions or associations being walked,
     // the items (head, then arguments) of both still to compare, and the
     // order should all of them be equal (normal expression first).
-    type Walk<'a> = (slice::Iter<'a, Expr>, slice::Iter<'a, Expr>, Ordering);
+    type Items<'a> = core::iter::Chain<core::iter::Once<&'a Expr>, slice::Iter<'a, Expr>>;
+    type Walk<'a> = (Items<'a>, Items<'a>, Ordering);
     let mut pending: Vec<Walk<'_>> = Vec::new();
     let (mut a, mut b) = (a, b);
     loop {
         if !Expr::ptr_eq(a, b) {
             match compounds(&a.0, &b.0) {
-                Some((x, y, tie)) => pending.push((x.items.iter(), y.items.iter(), tie)),
+                Some((x, y, tie)) => pending.push((x.items(), y.items(), tie)),
                 None => match cmp_atoms(&a.0, &b.0) {
                     Ordering::Equal => {}
                     unequal => return unequal,

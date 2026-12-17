@@ -343,13 +343,25 @@ evaluation is not designed here, but nothing in this RFC may rule it out.
    slower than allocating when 4–8 threads use the same symbol, because they
    contend on its reference count. Storing symbols and small integers
    inside `Expr` without a node (no allocation, no shared count) is to be
-   measured in Phase 2 with real evaluation.
+   measured in Phase 2 with real evaluation. *Measured (2026-12-17, RFC
+   0007's arithmetic benchmarks):* **not done.** A call of `fib[n_] :=
+   fib[n - 1] + fib[n - 2]` makes no symbol node and 1.5 small integers
+   among its 13 allocations; its normal expressions and the evaluator's
+   own vectors are the cost.
 2. **Inline small argument lists?** Resolved (2026-12-03): **deferred to Phase 1
    benchmarks.** This is an internal detail behind the `Expr` API.
    *Measured (2026-12-09):* the separate argument array is about 4 of the
    22 ns it takes to build `f[x, y]`. Saving it needs unsafe code or a new
    dependency, so it is **deferred to Phase 4**, together with the flat
-   term representation (Alternatives, 2). Also measured: interning an
+   term representation (Alternatives, 2). *Measured again (2026-12-17,
+   with evaluation):* a safe version keeping up to three items in the node
+   gained nothing on `fib` (16.3 against 16.4 ms), because most
+   allocations were the evaluator's temporary vectors. What helped is the
+   layout of the Design section, the head apart from the arguments
+   (`Expr::normal` then takes a vector of arguments without copying it),
+   with those vectors removed: 28 allocations per `fib` call down to 17,
+   21% faster (13 once sums of numbers stopped allocating, RFC 0007). A node is 48 bytes. One allocation per node stays
+   deferred to Phase 4. Also measured: interning an
    existing name slows from 18 ns on one thread to 2 µs with 8 threads
    contending on the table's lock; parsing is single-threaded for now, and
    a sharded table can fix it when parallel evaluation needs it.

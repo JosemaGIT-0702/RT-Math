@@ -317,8 +317,8 @@ fn patterns_are_flagged() {
 }
 
 #[test]
-fn nodes_stay_at_40_bytes() {
-    assert_eq!(size_of::<Node>(), 40);
+fn nodes_stay_at_48_bytes() {
+    assert_eq!(size_of::<Node>(), 48);
 }
 
 // --- Evaluation stamps ---

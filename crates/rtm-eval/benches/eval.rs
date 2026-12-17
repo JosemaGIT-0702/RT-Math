@@ -6,7 +6,7 @@
 
 //! Benchmarks of `rtm-eval` (RFC 0007, "Performance"): the evaluation
 //! sequence on its own, then definitions, symbolic recursion, replacement
-//! and the matching functions, before arithmetic exists.
+//! and the matching functions, then arithmetic and `Expand`.
 //!
 //! Each input goes through a [`Kernel`], as programs use it, so the times
 //! include the trip to the kernel's thread and back; `kernel::round_trip`
@@ -383,5 +383,121 @@ mod expand {
         let power = Expr::normal(system::Power, [sum, int(20)]);
         let e = Expr::normal(system::Expand, [power]);
         b.bench(|| evaluate(&kernel, black_box(e.clone())));
+    }
+}
+
+/// Arithmetic (step 8f): the evaluator's overhead on small numbers, sums
+/// and products of many terms, exact numbers and machine numbers.
+mod arithmetic {
+    use rtm_num::{Integer, Number, Rational, Real};
+
+    use super::*;
+
+    /// `fib[n]` with `fib[0] = 0; fib[1] = 1;
+    /// fib[n_] := fib[n - 1] + fib[n - 2]`: about `2 fib[n + 1]` calls,
+    /// each a dispatch and three additions of small integers.
+    #[divan::bench(args = [15, 20])]
+    fn fib(b: Bencher, n: usize) {
+        let kernel = kernel("fib[0] = 0; fib[1] = 1; fib[n_] := fib[n - 1] + fib[n - 2]");
+        let fib = sym("fib");
+        b.with_inputs(|| Expr::normal(fib, [int(n)]))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `fibm[n]` remembering its values (`fibm[n_] := fibm[n] = …`), the
+    /// definitions made afresh each time and cleared after: n definitions
+    /// made, and additions of integers up to 0.7 n bits.
+    #[divan::bench(args = [1000])]
+    fn memo(b: Bencher, n: usize) {
+        let kernel = kernel("$RecursionLimit = 100000");
+        let text = format!(
+            "fibm[0] = 0; fibm[1] = 1; \
+             fibm[k_] := fibm[k] = fibm[k - 1] + fibm[k - 2]; fibm[{n}]; ClearAll[fibm]"
+        );
+        b.with_inputs(|| read(&text))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `x0 + x1 + … + x(n − 1)`, the terms out of order: sorting.
+    #[divan::bench(args = SIZES)]
+    fn terms(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        let symbols: Vec<SymbolId> = (0..n).map(|i| sym(&format!("x{i}"))).collect();
+        b.with_inputs(|| call(system::Plus, n, |i| Expr::symbol(symbols[i * 7919 % n])))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `0 x0 + 1 x1 + … + (n − 1) x(n mod 10)`: like terms collected into
+    /// ten.
+    #[divan::bench(args = SIZES)]
+    fn like_terms(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        let symbols: Vec<SymbolId> = (0..10).map(|i| sym(&format!("x{i}"))).collect();
+        b.with_inputs(|| {
+            call(system::Plus, n, |i| {
+                Expr::normal(system::Times, [int(i), Expr::symbol(symbols[i % 10])])
+            })
+        })
+        .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `1 + 1/2 + … + 1/n`: a sum of rationals with a growing denominator.
+    #[divan::bench(args = [1000])]
+    fn harmonic(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        let terms: Vec<Expr> = (1..=n)
+            .map(|i| {
+                let i = Integer::from(i64::try_from(i).unwrap());
+                Expr::number(Number::from(Rational::new(Integer::from(1), i).unwrap()))
+            })
+            .collect();
+        b.with_inputs(|| Expr::normal(system::Plus, terms.iter().cloned()))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `1 2 … n`: a product of integers, `n!`.
+    #[divan::bench(args = [1000])]
+    fn factorial(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        b.with_inputs(|| call(system::Times, n, |i| int(i + 1)))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `{Sqrt[1], …, Sqrt[n]}`: square roots in their normal form, square
+    /// factors out.
+    #[divan::bench(args = [1000])]
+    fn roots(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        b.with_inputs(|| {
+            call(system::List, n, |i| {
+                Expr::normal(system::Sqrt, [int(i + 1)])
+            })
+        })
+        .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `Sqrt[10^k + 1]` and `Sqrt[(10^k + 1)^2 2]`: the trial division of a
+    /// large integer for its square factors.
+    #[divan::bench(args = [20, 40])]
+    fn big_root(b: Bencher, k: usize) {
+        let kernel = kernel("");
+        let text = format!("{{Sqrt[10^{k} + 1], Sqrt[(10^{k} + 1)^2 2]}}");
+        b.with_inputs(|| read(&text))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `Sin[{0., 1/n, …}]` over n machine numbers, `Listable`.
+    #[divan::bench(args = SIZES)]
+    fn machine(b: Bencher, n: usize) {
+        let kernel = kernel("");
+        #[allow(clippy::cast_precision_loss)]
+        let numbers: Vec<Expr> = (0..n)
+            .map(|i| Expr::number(Number::from(Real::from_f64(i as f64 / n as f64).unwrap())))
+            .collect();
+        b.with_inputs(|| {
+            let list = Expr::normal(system::List, numbers.iter().cloned());
+            Expr::normal(system::Sin, [list])
+        })
+        .bench_refs(|e| evaluate(&kernel, e.clone()));
     }
 }

@@ -297,6 +297,57 @@ fn partial_factors() {
     }
 }
 
+/// [`Integer::partial_factors`] the plain way: each prime below 2^16 by a
+/// remainder of the whole number.
+fn partial_factors_plainly(n: &Integer) -> Vec<(Integer, u64)> {
+    let mut factors = Vec::new();
+    let mut rest = n.abs();
+    if rest.is_zero() || rest.is_one() {
+        return factors;
+    }
+    for p in (2u32..1 << 16).filter(|&p| (2..p).take_while(|d| d * d <= p).all(|d| p % d != 0)) {
+        let p = Integer::from(u64::from(p));
+        let mut k = 0;
+        while rest.rem_floor(&p).unwrap().is_zero() {
+            rest = rest.div_exact(&p);
+            k += 1;
+        }
+        if k > 0 {
+            factors.push((p, k));
+        }
+    }
+    if !rest.is_one() {
+        factors.push(rest.perfect_power());
+    }
+    factors.sort();
+    factors
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Big numbers with small prime factors (the runs of primes, and what is
+    /// left falling into `i64` range on the way) factor as the plain way.
+    #[test]
+    fn partial_factors_of_big_numbers(
+        small in prop::collection::vec((0usize..6542, 1u32..5), 0..8),
+        cofactor in any::<u64>(),
+        square in any::<bool>(),
+    ) {
+        let primes = super::factors::small_primes();
+        let mut n = Integer::from(cofactor | 1);
+        if square {
+            n = &n * &n;
+        }
+        for &(i, k) in &small {
+            for _ in 0..k {
+                n = &n * &Integer::from(u64::from(primes[i]));
+            }
+        }
+        prop_assert_eq!(n.partial_factors(), partial_factors_plainly(&n), "{}", n);
+    }
+}
+
 #[test]
 fn perfect_powers() {
     let int = |s: &str| s.parse::<Integer>().unwrap();

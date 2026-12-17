@@ -6,7 +6,10 @@
 
 //! The partial factorization that roots of numbers use, and perfect powers.
 
+use std::ops::Range;
 use std::sync::OnceLock;
+
+use dashu_int::IBig;
 
 use super::{Integer, Repr};
 
@@ -16,7 +19,7 @@ use super::{Integer, Repr};
 const TRIAL_BOUND: u32 = 1 << 16;
 
 /// The primes below [`TRIAL_BOUND`], by a sieve the first time.
-fn small_primes() -> &'static [u32] {
+pub(super) fn small_primes() -> &'static [u32] {
     static PRIMES: OnceLock<Vec<u32>> = OnceLock::new();
     PRIMES.get_or_init(|| {
         let n = TRIAL_BOUND as usize;
@@ -34,6 +37,31 @@ fn small_primes() -> &'static [u32] {
     })
 }
 
+/// The primes below [`TRIAL_BOUND`] in runs whose products fit in a
+/// `u64`, with those products: one remainder of a big integer by the
+/// product tells which primes of the run divide it.
+fn prime_runs() -> &'static [(u64, Range<usize>)] {
+    static RUNS: OnceLock<Vec<(u64, Range<usize>)>> = OnceLock::new();
+    RUNS.get_or_init(|| {
+        let primes = small_primes();
+        let mut runs = Vec::new();
+        let mut start = 0;
+        while start < primes.len() {
+            let mut product = 1u64;
+            let mut end = start;
+            while let Some(&p) = primes.get(end)
+                && let Some(next) = product.checked_mul(u64::from(p))
+            {
+                product = next;
+                end += 1;
+            }
+            runs.push((product, start..end));
+            start = end;
+        }
+        runs
+    })
+}
+
 impl Integer {
     /// `|self|` as factors `(m, k)`, `|self| = ∏ m^k`, the way exact roots
     /// take numbers apart: the primes below 2^16 by trial division, then
@@ -47,10 +75,40 @@ impl Integer {
             return factors;
         }
         let mut rest = self.abs();
+        let primes = small_primes();
+        // Above 2^63: a run of primes at a time (see `prime_runs`), until
+        // what is left fits in `i64`.
+        let mut tried = 0;
+        if let Repr::Big(big) = &rest.0 {
+            let mut n: IBig = (**big).clone();
+            'runs: for (product, run) in prime_runs() {
+                // Dividing by one prime of the run leaves the remainders by
+                // the others as they were.
+                let r = &n % *product;
+                for i in run.clone() {
+                    let p = u64::from(primes[i]);
+                    if !r.is_multiple_of(p) {
+                        continue;
+                    }
+                    let mut k = 0;
+                    while &n % p == 0 {
+                        n /= p;
+                        k += 1;
+                    }
+                    factors.push((Integer::from(p), k));
+                    if i64::try_from(&n).is_ok() {
+                        tried = i + 1;
+                        break 'runs;
+                    }
+                }
+                tried = run.end;
+            }
+            rest = Integer::from_ibig(n);
+        }
         if let Repr::Small(n) = rest.0 {
             // Below 2^63: the primes up to its square root, all in u64.
             let mut n = n.unsigned_abs();
-            for &p in small_primes() {
+            for &p in &primes[tried..] {
                 let p = u64::from(p);
                 if p * p > n {
                     break;
@@ -65,21 +123,6 @@ impl Integer {
                 }
             }
             rest = Integer::from(n);
-        } else {
-            for &p in small_primes() {
-                let p = Integer::from(p);
-                let mut k = 0;
-                while rest.rem_floor(&p).is_ok_and(|r| r.is_zero()) {
-                    rest = rest.div_exact(&p);
-                    k += 1;
-                }
-                if k > 0 {
-                    factors.push((p, k));
-                }
-                if rest.is_one() {
-                    break;
-                }
-            }
         }
         if !rest.is_one() {
             // No prime factor below 2^16 is left, so a root of `rest` is

@@ -116,7 +116,9 @@
 //!   exponents give `Ok(None)` (see [Not yet](#not-yet)): the evaluator
 //!   writes exact ones in Mathematica's form, with
 //!   [`Integer::partial_factors`], the primes below 2^16 and a perfect
-//!   power, as Mathematica takes numbers apart for roots.
+//!   power, as Mathematica takes numbers apart for roots (beyond `i64`,
+//!   with one remainder by the product of a run of primes that fits in a
+//!   machine word).
 //! - **`abs`** is exact when the result is rational (`|3 + 4 I|` is 5) and
 //!   `Ok(None)` otherwise (`|1 + I|` is `Sqrt[2]`); with inexact parts it is
 //!   a real. `floor`, `ceil` and `round` work part by part.

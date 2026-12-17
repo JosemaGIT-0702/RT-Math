@@ -169,9 +169,10 @@
 //!   `Module`.
 //! - A random hash seed, once RT-Math reads untrusted input (public servers,
 //!   remote registries).
-//! - Symbols and small integers stored inside `Expr`, with no node at all:
-//!   to be measured in Phase 2. Arguments stored inside the node: Phase 4,
-//!   with the flat term representation.
+//! - Arguments stored inside the node, one allocation per normal
+//!   expression: Phase 4, with the flat term representation, if the
+//!   benchmarks then call for it (symbols and small integers stay nodes:
+//!   measured in Phase 2, they are a small share of what evaluation makes).
 //! - A symbol table that scales with many threads interning at once (it uses
 //!   one read-write lock).
 //!
@@ -179,10 +180,13 @@
 //!
 //! `cargo bench -p rtm-core` measures the symbol table, building, and a
 //! 100 000-term sum `c x^k y_j` (Apple Silicon, release build): building it
-//! takes 6.8 ms and 408 bytes per term; `==` on two equal copies 2.9 ms and
+//! takes 6.2 ms and 432 bytes per term; `==` on two equal copies 2.4 ms and
 //! on two different ones 2 ns; a hash set of the terms 2.7 ms; sorting the
-//! terms 27 ms without allocating. `Arc` costs nothing measurable over `Rc`;
-//! a normal expression node is 40 bytes.
+//! terms 34 ms without allocating. `Arc` costs nothing measurable over `Rc`.
+//! A node is 48 bytes: a normal expression keeps its head apart from its
+//! array of arguments, so that a vector of arguments becomes the array
+//! without a copy (with the reference counts, 64 bytes, which the
+//! allocator would round 56 up to anyway).
 //!
 //! An association of 100 000 string keys is built in 5.2 ms, and looking up
 //! every key takes 1.9 ms; Mathematica 15 takes 14.8 ms and 7.1 ms (one

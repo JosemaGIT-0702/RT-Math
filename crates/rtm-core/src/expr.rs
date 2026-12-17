@@ -10,8 +10,8 @@ use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::num::NonZeroU64;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock};
 
 use rtm_num::{Integer, Number, Rational, Real};
 
@@ -58,8 +58,8 @@ enum Node {
 }
 
 /// A symbol node keeps copies of its table data, so comparing and hashing
-/// symbols never reads the table. The node is 40 bytes for numbers anyway,
-/// so this costs no memory.
+/// symbols never reads the table. The node is 48 bytes for normal
+/// expressions anyway, so this costs no memory.
 struct Symbol {
     id: SymbolId,
     /// Whether the symbol is temporary: the table counts its nodes (RFC
@@ -85,11 +85,13 @@ impl Drop for Symbol {
 const RECURSION_LIMIT: usize = 64;
 
 struct Normal {
-    /// The head, then the arguments: one allocation per node.
-    items: Box<[Expr]>,
+    head: Expr,
+    /// The arguments, apart from the head: a vector of arguments built by
+    /// the caller becomes this array without being copied.
+    args: Box<[Expr]>,
     /// Structural hash of the whole expression in the low 56 bits, flags in
     /// the top 8. Flags depend only on structure, so the whole word is still
-    /// a valid hash; sharing it keeps the node at 40 bytes.
+    /// a valid hash; sharing it keeps the node at 48 bytes.
     hash: u64,
     /// The evaluator's stamp ([`EvalStamp`]), 0 when none. The only part of
     /// a node that changes after construction; it never affects the value,
@@ -216,13 +218,14 @@ impl Expr {
     /// Arguments are stored as given: sorting the arguments of `Orderless`
     /// heads and flattening `Flat` ones is the evaluator's job, because
     /// attributes belong to a session.
+    ///
+    /// A `Vec` of arguments becomes the node's array as it is, without a
+    /// copy (when its capacity is its length).
     pub fn normal(head: impl Into<Expr>, args: impl IntoIterator<Item = Expr>) -> Expr {
-        let args = args.into_iter();
-        let mut items = Vec::with_capacity(1 + args.size_hint().0);
-        items.push(head.into());
-        items.extend(args);
+        let args: Vec<Expr> = args.into_iter().collect();
         Expr(Arc::new(Node::Normal(Normal::new(
-            items.into_boxed_slice(),
+            head.into(),
+            args.into_boxed_slice(),
         ))))
     }
 
@@ -235,8 +238,8 @@ impl Expr {
             Node::String(s) => ExprKind::String(s),
             Node::Association(a) => ExprKind::Association(a),
             Node::Normal(n) => ExprKind::Normal {
-                head: &n.items[0],
-                args: &n.items[1..],
+                head: &n.head,
+                args: &n.args,
             },
         }
     }
@@ -296,7 +299,7 @@ impl Expr {
     #[inline]
     pub fn head(&self) -> Option<&Expr> {
         match &*self.0 {
-            Node::Normal(n) => Some(&n.items[0]),
+            Node::Normal(n) => Some(&n.head),
             _ => None,
         }
     }
@@ -305,7 +308,7 @@ impl Expr {
     #[inline]
     pub fn args(&self) -> &[Expr] {
         match &*self.0 {
-            Node::Normal(n) => &n.items[1..],
+            Node::Normal(n) => &n.args,
             _ => &[],
         }
     }
@@ -349,7 +352,7 @@ impl Expr {
     #[inline]
     pub fn pattern_construct(&self) -> Option<SymbolId> {
         match &*self.0 {
-            Node::Normal(n) if n.hash & PATTERN_CONSTRUCT != 0 => n.items[0].as_symbol(),
+            Node::Normal(n) if n.hash & PATTERN_CONSTRUCT != 0 => n.head.as_symbol(),
             _ => None,
         }
     }
@@ -406,25 +409,86 @@ impl Expr {
 }
 
 impl Normal {
-    /// The node for `items` (head, then arguments), with its hash and flags.
-    /// An association's rules are kept in one too, so it hashes exactly
-    /// like the normal expression `Association[rule, ...]`.
-    fn new(items: Box<[Expr]>) -> Normal {
+    /// The node for `head[args...]`, with its hash and flags. An
+    /// association's rules are kept in one too, so it hashes exactly like
+    /// the normal expression `Association[rule, ...]`.
+    fn new(head: Expr, args: Box<[Expr]>) -> Normal {
         let mut h = StableHasher::new(Tag::Normal);
-        let mut flags = 0;
-        for item in &items {
+        h.add(head.structural_hash());
+        let mut flags = head.flags() & INHERITED;
+        for item in &args {
             h.add(item.structural_hash());
             flags |= item.flags() & INHERITED;
         }
-        if is_pattern_head(&items[0]) {
+        if is_pattern_head(&head) {
             flags |= CONTAINS_PATTERN | PATTERN_CONSTRUCT;
         }
-        h.add(items.len() as u64);
+        h.add(1 + args.len() as u64);
         Normal {
-            items,
+            head,
+            args,
             hash: (h.finish() & HASH_MASK) | flags,
             stamp: AtomicU64::new(0),
         }
+    }
+
+    /// The number of items: the head and the arguments.
+    #[inline]
+    fn len(&self) -> usize {
+        1 + self.args.len()
+    }
+
+    /// The head, then the arguments.
+    #[inline]
+    fn items(&self) -> core::iter::Chain<core::iter::Once<&Expr>, core::slice::Iter<'_, Expr>> {
+        core::iter::once(&self.head).chain(self.args.iter())
+    }
+
+    /// Takes the children of the node, dropping those it owns alone by
+    /// recursion to [`RECURSION_LIMIT`] levels below `depth` and handing
+    /// deeper ones to `deep`, a work list: no drop recurses further, and
+    /// one with nothing deep allocates nothing.
+    fn dismantle(&mut self, depth: usize, deep: &mut Vec<Expr>) {
+        for a in core::mem::take(&mut self.args) {
+            release(a, depth, deep);
+        }
+        if self.head.is_compound() {
+            let head = core::mem::replace(&mut self.head, placeholder());
+            release(head, depth, deep);
+        }
+    }
+}
+
+/// Drops `e`, taking its children apart first if it is a node owned alone
+/// (see [`Normal::dismantle`]).
+fn release(e: Expr, depth: usize, deep: &mut Vec<Expr>) {
+    if !e.is_compound() {
+        return;
+    }
+    if depth >= RECURSION_LIMIT {
+        deep.push(e);
+        return;
+    }
+    match Arc::into_inner(e.0) {
+        Some(Node::Normal(mut n)) => n.dismantle(depth + 1, deep),
+        Some(Node::Association(mut a)) => a.normal.dismantle(depth + 1, deep),
+        _ => {}
+    }
+}
+
+/// What a dismantled node keeps as its head: a symbol, which drops at
+/// once. One node shared by all, taken only for heads that are normal
+/// expressions themselves.
+fn placeholder() -> Expr {
+    static PLACEHOLDER: LazyLock<Expr> = LazyLock::new(|| Expr::symbol(system::Null));
+    PLACEHOLDER.clone()
+}
+
+impl Expr {
+    /// Whether the node is a normal expression or an association.
+    #[inline]
+    fn is_compound(&self) -> bool {
+        matches!(&*self.0, Node::Normal(_) | Node::Association(_))
     }
 }
 
@@ -458,7 +522,8 @@ impl Expr {
             _ => return self.clone(),
         };
         let normal = Normal {
-            items: n.items.iter().map(Expr::without_hashes).collect(),
+            head: n.head.without_hashes(),
+            args: n.args.iter().map(Expr::without_hashes).collect(),
             hash: 0,
             stamp: AtomicU64::new(0),
         };
@@ -488,16 +553,17 @@ fn eq_at(a: &Expr, b: &Expr, depth: usize) -> bool {
     }
     match compounds(&a.0, &b.0) {
         Some((x, y, tie)) => {
-            if x.hash != y.hash || x.items.len() != y.items.len() || tie.is_ne() {
+            if x.hash != y.hash || x.len() != y.len() || tie.is_ne() {
                 return false;
             }
             if depth == RECURSION_LIMIT {
                 return eq_loop(a, b);
             }
-            x.items
-                .iter()
-                .zip(y.items.iter())
-                .all(|(p, q)| eq_at(p, q, depth + 1))
+            eq_at(&x.head, &y.head, depth + 1)
+                && x.args
+                    .iter()
+                    .zip(y.args.iter())
+                    .all(|(p, q)| eq_at(p, q, depth + 1))
         }
         None => eq_atoms(&a.0, &b.0),
     }
@@ -522,11 +588,12 @@ fn eq_loop(a: &Expr, b: &Expr) -> bool {
         if !Expr::ptr_eq(a, b) {
             match compounds(&a.0, &b.0) {
                 Some((x, y, tie)) => {
-                    if x.hash != y.hash || x.items.len() != y.items.len() || tie.is_ne() {
+                    if x.hash != y.hash || x.len() != y.len() || tie.is_ne() {
                         return false;
                     }
                     // Reversed, so heads are compared first.
-                    pending.extend(x.items.iter().zip(y.items.iter()).rev());
+                    pending.extend(x.args.iter().zip(y.args.iter()).rev());
+                    pending.push((&x.head, &y.head));
                 }
                 None => {
                     if !eq_atoms(&a.0, &b.0) {
@@ -552,18 +619,18 @@ impl Hash for Expr {
 
 impl Drop for Normal {
     // The default drop recurses once per level and overflows the stack on
-    // deep expressions. Instead, children this node owns alone are moved to
-    // a work list and emptied before they drop, so no drop ever recurses.
+    // deep expressions. Instead, children this node owns alone are taken
+    // apart by a bounded recursion, and those deeper go to a work list.
     fn drop(&mut self) {
-        let mut pending = core::mem::take(&mut self.items).into_vec();
-        while let Some(expr) = pending.pop() {
-            match Arc::into_inner(expr.0) {
-                Some(Node::Normal(mut n)) => pending.extend(core::mem::take(&mut n.items)),
-                Some(Node::Association(mut a)) => {
-                    pending.extend(core::mem::take(&mut a.normal.items));
-                }
-                _ => {}
-            }
+        // Nothing to take apart: a call without arguments, or a node
+        // already taken apart.
+        if self.args.is_empty() && !self.head.is_compound() {
+            return;
+        }
+        let mut deep: Vec<Expr> = Vec::new();
+        self.dismantle(0, &mut deep);
+        while let Some(e) = deep.pop() {
+            release(e, 0, &mut deep);
         }
     }
 }

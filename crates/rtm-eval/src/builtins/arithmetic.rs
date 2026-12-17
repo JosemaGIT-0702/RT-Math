@@ -403,11 +403,19 @@ fn plus(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     if args.iter().any(is_infinity) {
         return Ok(infinite_sum(e));
     }
-    let mut total: Option<Number> = None;
+    let many = args.len() >= TREE_FROM;
+    let mut total = match many.then(|| combined(args, Number::checked_add)).flatten() {
+        Some(Ok(total)) => Some(total),
+        Some(Err(error)) => return Ok(number_failure(error, e).into()),
+        None => None,
+    };
     let mut numbers = 0;
-    let mut terms: Vec<Term<'_>> = Vec::with_capacity(args.len());
-    for a in args {
+    // Made at the first term that is not a number: a sum of numbers, the
+    // commonest, allocates nothing but its value.
+    let mut terms: Vec<Term<'_>> = Vec::new();
+    for (i, a) in args.iter().enumerate() {
         match a.as_number() {
+            Some(_) if many => numbers += 1,
             Some(n) => {
                 numbers += 1;
                 total = Some(match total {
@@ -418,8 +426,17 @@ fn plus(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
                     },
                 });
             }
-            None => terms.push(Term::of(a)),
+            None => {
+                if terms.capacity() == 0 {
+                    terms.reserve_exact(args.len() - i);
+                }
+                terms.push(Term::of(a));
+            }
         }
+    }
+    if terms.is_empty() {
+        let total = total.expect("two numbers or more");
+        return Ok(Outcome::Value(Expr::number(total)));
     }
     // Like terms are next to each other once sorted by their factors.
     terms.sort_by(|a, b| a.rest.cmp(b.rest));
@@ -475,6 +492,47 @@ fn plus(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         _ => Expr::normal(system::Plus, new_args),
     };
     Ok(changed(value, e))
+}
+
+/// The number of arguments from which [`combined`] adds or multiplies the
+/// numbers among them, before the other terms or factors are looked at.
+const TREE_FROM: usize = 8;
+
+/// The sum or product (`op`) of the numbers among `args`; `None` if there
+/// are none. Exact numbers are combined in a balanced tree, which gives
+/// the same value and keeps the operands of like size: `1 + 1/2 + … +
+/// 1/1000` and `1000!` take a few operations on large numbers instead of a
+/// thousand. Inexact ones are combined in order, as Mathematica does,
+/// since their rounding depends on it.
+fn combined(
+    args: &[Expr],
+    op: fn(&Number, &Number) -> Result<Number, NumError>,
+) -> Option<Result<Number, NumError>> {
+    let numbers: Vec<&Number> = args.iter().filter_map(Expr::as_number).collect();
+    let (first, rest) = numbers.split_first()?;
+    if !numbers.iter().all(|n| n.is_exact()) {
+        let mut value = (*first).clone();
+        for n in rest {
+            value = match op(&value, n) {
+                Ok(value) => value,
+                Err(error) => return Some(Err(error)),
+            };
+        }
+        return Some(Ok(value));
+    }
+    fn tree(
+        numbers: &[&Number],
+        op: fn(&Number, &Number) -> Result<Number, NumError>,
+    ) -> Result<Number, NumError> {
+        match numbers {
+            [n] => Ok((*n).clone()),
+            _ => {
+                let (a, b) = numbers.split_at(numbers.len() / 2);
+                op(&tree(a, op)?, &tree(b, op)?)
+            }
+        }
+    }
+    Some(tree(&numbers, op))
 }
 
 /// A sum with an infinity among its terms: the finite terms go, equal
@@ -559,14 +617,23 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     if let Some(outcome) = numeric_arguments(ev, e)? {
         return Ok(outcome);
     }
-    let mut coefficient: Option<Number> = None;
+    let many = args.len() >= TREE_FROM;
+    let mut coefficient = match many.then(|| combined(args, Number::checked_mul)).flatten() {
+        Some(Ok(product)) => Some(product),
+        Some(Err(error)) => return Ok(number_failure(error, e).into()),
+        None => None,
+    };
     let mut numbers = 0;
-    let mut factors: Vec<Factor<'_>> = Vec::with_capacity(args.len());
+    // Made at the first factor that is not a number: a product of
+    // numbers, the commonest, allocates nothing but its value.
+    let mut factors: Vec<Factor<'_>> = Vec::new();
     // Powers of numbers wait for `Power`, and infinities are apart.
     let mut others: Vec<&Expr> = Vec::new();
     let mut infinities = false;
-    for a in args {
-        if let Some(n) = a.as_number() {
+    for (i, a) in args.iter().enumerate() {
+        if a.as_number().is_some() && many {
+            numbers += 1;
+        } else if let Some(n) = a.as_number() {
             numbers += 1;
             coefficient = Some(match coefficient {
                 None => n.clone(),
@@ -582,6 +649,9 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
             if factor.base.as_number().is_some() {
                 others.push(a);
             } else {
+                if factors.capacity() == 0 {
+                    factors.reserve_exact(args.len() - i);
+                }
                 factors.push(factor);
             }
         }
@@ -598,6 +668,10 @@ fn times(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     }
     if infinities {
         return infinite_product(ev, e, coefficient);
+    }
+    if factors.is_empty() && others.is_empty() {
+        let product = coefficient.expect("two numbers or more");
+        return Ok(Outcome::Value(Expr::number(product)));
     }
     let mut powers: Option<Vec<Expr>> = None;
     if !others.is_empty() {

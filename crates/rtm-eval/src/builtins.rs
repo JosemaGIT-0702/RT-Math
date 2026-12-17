@@ -33,6 +33,8 @@ mod structure;
 mod symbols;
 mod values;
 
+pub(crate) use elementary::kernel as numeric_kernel;
+
 pub(crate) use values::DEFAULTS;
 
 use std::collections::HashMap;

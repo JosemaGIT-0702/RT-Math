@@ -26,7 +26,7 @@
 //! in `log.rs`, those of `Sin`, `Cos` and `Tan` in `trig.rs`.
 
 use rtm_core::Attribute::{Listable, NumericFunction, Protected, ReadProtected};
-use rtm_core::{Expr, system};
+use rtm_core::{Expr, SymbolId, system};
 use rtm_num::{NumError, Number};
 
 use super::arithmetic::{indeterminate_failure, number_failure};
@@ -80,12 +80,27 @@ pub(super) const BUILTINS: &[Builtin] = &[
     },
 ];
 
+/// The function of `rtm-num` that gives `f[x]` for an inexact number `x`,
+/// when `f` is one of these built-ins: for computing `f` over a list of
+/// numbers at once (see [`Evaluator::elementwise`](crate::eval::Evaluator)).
+pub(crate) fn kernel(f: SymbolId) -> Option<Function> {
+    [
+        (system::Exp, Number::exp as Function),
+        (system::Log, Number::ln),
+        (system::Sin, Number::sin),
+        (system::Cos, Number::cos),
+        (system::Tan, Number::tan),
+    ]
+    .into_iter()
+    .find_map(|(g, kernel)| (g == f).then_some(kernel))
+}
+
 /// The attributes of `Log`, `Sin`, `Cos` and `Tan`.
 const FUNCTION: &[rtm_core::Attribute] = &[Listable, NumericFunction, Protected];
 
 /// A function of `rtm-num`: `Ok(None)` when it has no number for the
 /// argument.
-type Function = fn(&Number) -> Result<Option<Number>, NumError>;
+pub(crate) type Function = fn(&Number) -> Result<Option<Number>, NumError>;
 
 /// `Exp[x]`: a number for an inexact number, else `E^x`.
 fn exp(_: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {

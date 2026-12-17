@@ -213,13 +213,31 @@ fn whole<'v, R: Fn() -> bool + ?Sized>(
             [one] => one.clone(),
             many => Expr::normal(system::Sequence, many.iter().cloned()),
         },
-        _ => {
+        Node::Fixed(e) => e.clone(),
+        Node::Call { head, args } => call(head, args, value, room)?,
+        Node::Association(_) => {
             let mut out = Vec::with_capacity(1);
             spliced(node, value, &mut out, room)?;
             out.pop()
                 .unwrap_or_else(|| Expr::normal(system::Sequence, []))
         }
     })
+}
+
+/// The call `head[args...]` with values put in.
+fn call<'v, R: Fn() -> bool + ?Sized>(
+    head: &Node,
+    args: &[Node],
+    value: &impl Fn(usize) -> &'v [Expr],
+    room: &R,
+) -> Result<Expr, Deep> {
+    enter(room)?;
+    let head = whole(head, value, room)?;
+    let mut items = Vec::with_capacity(args.len());
+    for a in args {
+        spliced(a, value, &mut items, room)?;
+    }
+    Ok(Expr::normal(head, items))
 }
 
 /// Pushes `node` with values put in onto `out`, splicing sequences.
@@ -232,15 +250,7 @@ fn spliced<'v, R: Fn() -> bool + ?Sized>(
     match node {
         Node::Fixed(e) => out.push(e.clone()),
         Node::Name(slot) => out.extend(value(*slot).iter().cloned()),
-        Node::Call { head, args } => {
-            enter(room)?;
-            let head = whole(head, value, room)?;
-            let mut items = Vec::with_capacity(args.len());
-            for a in args {
-                spliced(a, value, &mut items, room)?;
-            }
-            out.push(Expr::normal(head, items));
-        }
+        Node::Call { head, args } => out.push(call(head, args, value, room)?),
         Node::Association(rules) => {
             enter(room)?;
             let mut items = Vec::with_capacity(rules.len());

@@ -42,7 +42,7 @@ use rtm_core::{Attribute, Attributes, Expr, ExprKind, system};
 use rtm_lang::{Span, Spans};
 
 use crate::attributes::{self, Reshaped};
-use crate::builtins::{Kind, Outcome, REGISTRY, unavailable};
+use crate::builtins::{Kind, Outcome, REGISTRY, numeric_kernel, unavailable};
 use crate::definitions::{self, Place};
 use crate::failure::{Failure, Severity, location};
 use crate::session::Session;
@@ -193,6 +193,10 @@ impl<'s> Evaluator<'s> {
         self.stack.check()?;
         self.check_abort()?;
         if e.is_atom() {
+            // A number has no rules: it is its own value.
+            if e.as_number().is_some() {
+                return Ok(e.clone());
+            }
             return self.rewrite(e);
         }
         if e.is_evaluated(self.session.stamp) {
@@ -256,6 +260,11 @@ impl<'s> Evaluator<'s> {
             self.recursion -= 1;
         }
         let (e, attributes) = parts?;
+        if attributes.contains(Attribute::Listable)
+            && let Some(value) = self.elementwise(&e)
+        {
+            return Ok((value.clone(), Some(value)));
+        }
         let value = match attributes::reshape(e, attributes) {
             Reshaped::Call(e) => {
                 let applied = self.apply(&e, attributes)?;
@@ -265,6 +274,39 @@ impl<'s> Evaluator<'s> {
             Reshaped::Failed(failure, e) => self.fail(failure, &e),
         };
         Ok((value.clone(), Some(value)))
+    }
+
+    /// `e`, `f[{x1, x2, …}]` for a built-in `f` with a numeric kernel (see
+    /// [`numeric_kernel`]) and inexact numbers `xi`, computed at once
+    /// as `{f[x1], f[x2], …}`, without making and evaluating each call:
+    /// the analogue of Mathematica's packed arrays. `None` when `f` has
+    /// definitions of its own, which apply to each call, or when an
+    /// element has no plain value (a failure, a big real): the general way
+    /// then gives it.
+    fn elementwise(&self, e: &Expr) -> Option<Expr> {
+        let [list] = e.args() else {
+            return None;
+        };
+        if !list.has_head(system::List) {
+            return None;
+        }
+        let f = e.head()?.as_symbol()?;
+        let kernel = numeric_kernel(f)?;
+        if self.session.symbols.has_rules(f, Place::Down) {
+            return None;
+        }
+        let mut values = Vec::with_capacity(list.args().len());
+        for x in list.args() {
+            let n = x.as_number().filter(|n| !n.is_exact())?;
+            values.push(Expr::number(kernel(n).ok()??));
+        }
+        let value = Expr::normal(system::List, values);
+        // A list of numbers evaluates to itself, unless `List` has
+        // definitions: it need not be gone through again.
+        if !self.session.symbols.has_rules(system::List, Place::Down) {
+            value.mark_evaluated(self.session.stamp);
+        }
+        Some(value)
     }
 
     /// `e`, which is `head[args]`, with its head and the arguments it does
@@ -284,30 +326,47 @@ impl<'s> Evaluator<'s> {
                 || attributes.contains(Attribute::HoldAll)
                 || (i == 0 && attributes.contains(Attribute::HoldFirst))
                 || (i > 0 && attributes.contains(Attribute::HoldRest));
-            let changed: Option<Vec<Expr>> = if !held {
+            // The argument's values: one, or several for `Evaluate` of a
+            // held sequence; `None` when it stays as it is.
+            let mut one = None;
+            let mut several = None;
+            if !held {
                 let value = self.evaluate(arg)?;
-                (!Expr::ptr_eq(&value, arg)).then(|| vec![value])
+                if !Expr::ptr_eq(&value, arg) {
+                    one = Some(value);
+                }
             } else if !complete && arg.has_head(system::Evaluate) {
                 let mut values = Vec::with_capacity(arg.args().len());
                 for a in arg.args() {
                     values.push(self.evaluate(a)?);
                 }
-                Some(values)
-            } else {
-                None
+                several = Some(values);
+            }
+            let changed: Option<&[Expr]> = match (&one, &several) {
+                (Some(value), _) => Some(core::slice::from_ref(value)),
+                (_, Some(values)) => Some(values),
+                _ => None,
             };
-            let spliced = splice && arg_is_sequence(changed.as_deref(), arg);
+            let spliced = splice && arg_is_sequence(changed, arg);
             if changed.is_none() && !spliced && new.is_none() {
                 continue;
             }
-            let new = new.get_or_insert_with(|| args[..i].to_vec());
-            let values = changed.unwrap_or_else(|| vec![arg.clone()]);
-            for value in values {
+            let new = new.get_or_insert_with(|| {
+                let mut new = Vec::with_capacity(args.len());
+                new.extend_from_slice(&args[..i]);
+                new
+            });
+            let mut push = |value: Expr| {
                 if splice && value.has_head(system::Sequence) {
                     new.extend(value.args().iter().cloned());
                 } else {
                     new.push(value);
                 }
+            };
+            match (one, several) {
+                (Some(value), _) => push(value),
+                (_, Some(values)) => values.into_iter().for_each(push),
+                _ => push(arg.clone()),
             }
         }
         let e = match new {

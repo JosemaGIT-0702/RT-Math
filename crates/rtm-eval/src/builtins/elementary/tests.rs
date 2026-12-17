@@ -560,3 +560,36 @@ fn attributes_as_in_mathematica() {
     assert!(value(&k, "Sin[Log[0.]]").starts_with("Failure[\"indet\""));
     assert_eq!(value(&k, "Log[x, 0.]").get(..15), Some("Failure[\"indet\""));
 }
+
+/// Over a list of inexact numbers the values are computed at once, without
+/// a call per element (`Evaluator::elementwise`): the same values as one by
+/// one, and the general way wherever it differs.
+#[test]
+fn lists_of_numbers_take_the_same_values() {
+    let k = kernel(&[]);
+    let elements = ["0.5", "-2.", "1. + I", "30.", "0.", "1.*^300"];
+    for f in ["Exp", "Log", "Sin", "Cos", "Tan"] {
+        let elements = if f == "Exp" {
+            &elements[..5]
+        } else {
+            &elements[..]
+        };
+        let calls: Vec<String> = elements.iter().map(|x| format!("{f}[{x}]")).collect();
+        let one_by_one = value(&k, &format!("{{{}}}", calls.join(", ")));
+        let list = format!("{f}[{{{}}}]", elements.join(", "));
+        assert_eq!(value(&k, &list), one_by_one, "{f}");
+    }
+    // Exact numbers and symbols among them take the general way.
+    assert_eq!(value(&k, "Sin[{0., x, 0}]"), "{0., Sin[x], 0}");
+    // So does an element without a value, which fails as before.
+    assert_eq!(
+        messages(&k, "Log[{1., 0.}]"),
+        ["Infinity::indet: Indeterminate expression Log[0.] encountered."]
+    );
+    assert!(value(&k, "Sin[{1., 1.5`30}]").starts_with("{0.8414709848078965, Failure[\"unavail\""));
+    // Definitions of the function apply to each element, as in
+    // Mathematica: {7, 0.24740395925452294} and {7, Sin[x], Sin[2]}.
+    let k = kernel(&["Unprotect[Sin]; Sin[0.5] = 7"]);
+    assert_eq!(value(&k, "Sin[{0.5, 0.25}]"), "{7, 0.24740395925452294}");
+    assert_eq!(value(&k, "Sin[{0.5, x, 2}]"), "{7, Sin[x], Sin[2]}");
+}

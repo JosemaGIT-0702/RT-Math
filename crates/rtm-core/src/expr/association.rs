@@ -86,30 +86,29 @@ impl Expr {
     /// unevaluated.
     pub fn association(rules: impl IntoIterator<Item = Expr>) -> Result<Expr, NotARule> {
         let rules = rules.into_iter();
-        let mut items = Vec::with_capacity(1 + rules.size_hint().0);
-        items.push(Expr::symbol(system::Association));
+        let mut items: Vec<Expr> = Vec::with_capacity(rules.size_hint().0);
         let mut index: Option<Index> = None;
         for (i, rule) in rules.enumerate() {
             let key = rule_key(&rule).ok_or(NotARule { index: i })?;
             let found = match &index {
                 Some(index) => index.get(key).copied(),
-                None => scan(&items[1..], key),
+                None => scan(&items, key),
             };
             if let Some(position) = found {
-                items[1 + position] = rule;
+                items[position] = rule;
                 continue;
             }
             if let Some(index) = &mut index {
-                index.insert(key.clone(), items.len() - 1);
+                index.insert(key.clone(), items.len());
             }
             items.push(rule);
-            // `items` holds the head and the rules.
-            if index.is_none() && items.len() > INDEX_FROM {
-                index = Some(build_index(&items[1..]));
+            if index.is_none() && items.len() >= INDEX_FROM {
+                index = Some(build_index(&items));
             }
         }
+        let head = Expr::symbol(system::Association);
         let association = Association {
-            normal: Normal::new(items.into_boxed_slice()),
+            normal: Normal::new(head, items.into_boxed_slice()),
             index,
         };
         Ok(Expr(Arc::new(Node::Association(Box::new(association)))))
@@ -119,12 +118,12 @@ impl Expr {
 impl Association {
     /// The rules, in order, each key once.
     pub fn rules(&self) -> &[Expr] {
-        &self.normal.items[1..]
+        &self.normal.args
     }
 
     /// The number of rules, Mathematica's `Length`.
     pub fn len(&self) -> usize {
-        self.normal.items.len() - 1
+        self.normal.args.len()
     }
 
     /// Whether there are no rules: `<||>`.
@@ -149,7 +148,8 @@ impl Association {
     /// as `FullForm` shows the association.
     pub fn to_normal(&self) -> Expr {
         Expr(Arc::new(Node::Normal(Normal {
-            items: self.normal.items.clone(),
+            head: self.normal.head.clone(),
+            args: self.normal.args.clone(),
             hash: self.normal.hash,
             stamp: Default::default(),
         })))

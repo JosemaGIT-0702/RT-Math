@@ -150,7 +150,10 @@ RT-Math follows Mathematica's standard evaluation sequence:
 5. **Attributes** reshape the call: `Flat` flattens nested calls of the same
    head, `Listable` threads over lists (lists of different lengths are an
    error, deviation 15), `Orderless` sorts the arguments into the canonical
-   order (RFC 0001).
+   order (RFC 0001). A numeric built-in (`Exp`, `Log`, `Sin`, `Cos`,
+   `Tan`) over a list of inexact numbers gives the list of values at once,
+   without a call per element, unless it has definitions of its own or an
+   element has no plain value (see "Arithmetic" under "Performance").
 6. **Failures.** A head with the `NumericFunction` attribute returns a
    `Failure` argument unchanged; several failures combine into one that
    lists them (RFC 0002, deviation 4). The same failure twice counts once,
@@ -891,7 +894,7 @@ The evaluator's own overhead is measured too (a recursive definition, a
 `Do` loop of simple arithmetic, pattern dispatch over many definitions),
 against Mathematica with the same inputs. Representation choices RFC 0001
 left to Phase 2 (symbols and small integers inside `Expr`, a cached node per
-symbol) are decided by these benchmarks.
+symbol) are decided by these benchmarks (see "Arithmetic" below).
 
 **The evaluation sequence** *(measured 2026-12-15, Apple Silicon,
 `cargo bench -p rtm-eval`, against Mathematica 15.0.1 on the same
@@ -970,6 +973,73 @@ time to 0.7×, dispatch from 1.5× to 1.25×. Placing a definition still
 compares it with each other one, as Mathematica's times show it does
 too. Dispatch tries the rules in turn, as Mathematica does, at about
 37 ns a rule against its 31.
+
+**Arithmetic** *(measured 2026-12-17, the same way)*. `fib` is the
+doubly recursive `fib[n_] := fib[n - 1] + fib[n - 2]`, `memo` its
+memoizing form `fibm[k_] := fibm[k] = …`; the sums are `Plus` of n
+distinct symbols `x0`, `x1`, … out of order, and of n terms `i xj` with
+j = i mod 10, which collect into 10.
+
+| Input (sizes) | RT-Math | Mathematica |
+|---|---|---|
+| `fib[n]` (15 / 20) | 1.04 / 11.3 ms | 0.89 / 7.2 ms |
+| `fibm[1000]`, then `ClearAll[fibm]` | 1.64 ms | 2.5 ms |
+| `Plus` of n distinct terms (10³ / 10⁵) | 67 µs / 7.7 ms | 154 µs / 34 ms |
+| `Plus` of n like terms (10³ / 10⁵) | 184 µs / 19.4 ms | 329 µs / 42 ms |
+| `1 + 1/2 + … + 1/1000`, a `Plus` of rationals | 172 µs | 494 µs |
+| `1 2 … 1000`, a `Times` of integers | 56 µs | 81 µs |
+| `{Sqrt[1], …, Sqrt[1000]}` | 1.0 ms | 2.8 ms |
+| `{Sqrt[10^k + 1], Sqrt[(10^k + 1)^2 2]}` (k = 20 / 40) | 50 / 134 µs | 221 / 411 µs |
+| `Sin` of a list of n machine reals (10³ / 10⁵) | 32 µs / 2.5 ms | 4 µs / 267 µs |
+
+The benchmarks decided RFC 0001's representation questions *(decided
+2026-12-17)*: symbols and small integers stay nodes, as a `fib` call makes
+none of the first and 1.5 of the second among its allocations; keeping
+up to three items inside the node gained nothing, as most allocations
+were the evaluator's temporary vectors. Those were removed (an evaluated
+argument went into a vector of its own; a template put its calls
+together in another), and a node keeps its head apart from its
+arguments, so that a vector of arguments becomes the node's array without
+a copy: 28 allocations per `fib` call became 17, and `fib`, the
+recursions and the replacements above are 15–22% faster. A sum or
+product of numbers alone, every one in `fib`, now makes its vectors of
+symbolic terms only at the first such term: 13 allocations a call, 12%
+faster again. (Checking first whether all the arguments are numbers cost
+`Plus` of 10⁵ symbolic terms 5–18%, through the code's layout rather
+than the work.)
+
+Three more costs were fixed *(2026-12-17)*:
+
+- **Lists of numbers.** `Sin` over a list made and evaluated a call per
+  element, 125 ns each, a third of it the evaluation sequence. A
+  numeric built-in (`Exp`, `Log`, `Sin`, `Cos`, `Tan`) over a list of
+  inexact numbers now computes the list of values directly and marks it
+  evaluated, and evaluating a number returns it at once: 4–5× faster. The
+  general way remains whenever the result could differ: definitions of
+  the function apply to each element, as in Mathematica (`Sin[0.5] = 7`
+  makes `Sin[{0.5, 0.25}]` `{7, 0.24740395925452294}`), and an exact
+  element, a symbol or an element without a plain value (a failure, a big
+  real) takes the call per element. Mathematica's remaining 10× lead
+  comes from packed arrays, machine numbers stored as one array, which
+  RT-Math does not have.
+- **Trial division of big integers.** Roots take the primes below 2^16
+  out of a number by trial division; for a number beyond `i64` it took a
+  big remainder, and a big quotient, by each of the 6542 primes. It now
+  takes one remainder by the product of a run of primes that fits in a
+  machine word (about four), tells from it which of them divide, and
+  goes on in machine words once what is left fits: 5–10× faster.
+- **Many exact numbers.** `1 + 1/2 + … + 1/1000` and `1000!` added or
+  multiplied a thousand times a growing number by a small one. From 8
+  arguments, the exact numbers among them are now combined in a balanced
+  tree, which gives the same value with operands of like size: 3.5× and
+  2.3× faster. Inexact numbers are combined in order, as their rounding
+  depends on it.
+
+The structural hash every new node gets (RFC 0001) was measured and kept:
+building nodes without it would make `fib` 6% faster and `Sin` over a list
+9%, but `Plus` of 10⁵ like terms 18% slower, since sorting and collecting
+terms rely on it; a hash computed when first needed would win less than
+that and needs an atomic in each node.
 
 ### Phase 2 steps
 
