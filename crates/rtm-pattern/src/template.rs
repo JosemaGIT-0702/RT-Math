@@ -91,7 +91,7 @@ impl Template {
             });
         }
         let deep = |_| PatternError::new(PatternErrorKind::TooDeep, expr);
-        let renamed = renamed(expr, names, room)
+        let renamed = renamed(expr, names, false, room)
             .map_err(deep)?
             .unwrap_or_else(|| expr.clone());
         Ok(Template {
@@ -99,6 +99,54 @@ impl Template {
             names: names.iter().map(|&n| Expr::symbol(n)).collect(),
             root: node(&renamed, names, room).map_err(deep)?,
         })
+    }
+
+    /// Prepares `expr`, the body of a function whose parameters are
+    /// `names`, for putting in their values, as Mathematica's `Function`
+    /// does: as [`guarded`](Self::guarded) does, except that a scoping
+    /// construct with one of `names` among its local variables keeps that
+    /// name as it is, all through (`Function[x, Function[x, x]][1]` is
+    /// `Function[x, x]`), where the names of a rule are put in everywhere.
+    ///
+    /// # Errors
+    ///
+    /// [`TooDeep`](PatternErrorKind::TooDeep), about `expr`, when `room`
+    /// says no.
+    pub fn scoped<R: Fn() -> bool + ?Sized>(
+        expr: &Expr,
+        names: &[SymbolId],
+        room: &R,
+    ) -> Result<Template, PatternError> {
+        if names.is_empty() {
+            return Template::guarded(expr, names, room);
+        }
+        let deep = |_| PatternError::new(PatternErrorKind::TooDeep, expr);
+        let renamed = renamed(expr, names, true, room)
+            .map_err(deep)?
+            .unwrap_or_else(|| expr.clone());
+        let hidden = vec![false; names.len()];
+        Ok(Template {
+            expr: expr.clone(),
+            names: names.iter().map(|&n| Expr::symbol(n)).collect(),
+            root: scoped_node(&renamed, names, &hidden, room).map_err(deep)?,
+        })
+    }
+
+    /// The expression with `values[i]` put in for the `i`-th name, each
+    /// value as it is (a `Sequence` too), calling `room` before going one
+    /// level deeper; `None` when `room` says no.
+    ///
+    /// # Panics
+    ///
+    /// If there are fewer values than names.
+    pub fn instantiate_values<R: Fn() -> bool + ?Sized>(
+        &self,
+        values: &[Expr],
+        room: &R,
+    ) -> Option<Expr> {
+        assert!(values.len() >= self.names.len(), "a value for each name");
+        let value = |slot: usize| -> &[Expr] { core::slice::from_ref(&values[slot]) };
+        whole(&self.root, &value, room).ok()
     }
 
     /// The expression the template was made from.
@@ -201,6 +249,61 @@ fn node<R: Fn() -> bool + ?Sized>(e: &Expr, names: &[SymbolId], room: &R) -> Res
     })
 }
 
+/// The template node of `e` for [`Template::scoped`]: the names not
+/// `hidden`, which a scoping construct that has them as local variables
+/// hides from all of itself.
+fn scoped_node<R: Fn() -> bool + ?Sized>(
+    e: &Expr,
+    names: &[SymbolId],
+    hidden: &[bool],
+    room: &R,
+) -> Result<Node, Deep> {
+    Ok(match e.kind() {
+        ExprKind::Symbol(id) => match names.iter().zip(hidden).position(|(&n, &h)| n == id && !h) {
+            Some(slot) => Node::Name(slot),
+            None => Node::Fixed(e.clone()),
+        },
+        ExprKind::Normal { head, args } => {
+            enter(room)?;
+            let mut inner: Option<Vec<bool>> = None;
+            if let Some(id) = head.as_symbol()
+                && let Some((vars, _)) = locals(id, args, room)?
+            {
+                for (i, n) in names.iter().enumerate() {
+                    if !hidden[i] && vars.contains(n) {
+                        inner.get_or_insert_with(|| hidden.to_vec())[i] = true;
+                    }
+                }
+            }
+            let hidden = inner.as_deref().unwrap_or(hidden);
+            if hidden.iter().all(|&h| h) {
+                return Ok(Node::Fixed(e.clone()));
+            }
+            let head = scoped_node(head, names, hidden, room)?;
+            let args = each(args, |a| scoped_node(a, names, hidden, room))?.into_boxed_slice();
+            if matches!(head, Node::Fixed(_)) && args.iter().all(|a| matches!(a, Node::Fixed(_))) {
+                Node::Fixed(e.clone())
+            } else {
+                Node::Call {
+                    head: Box::new(head),
+                    args,
+                }
+            }
+        }
+        ExprKind::Association(a) => {
+            enter(room)?;
+            let rules =
+                each(a.rules(), |r| scoped_node(r, names, hidden, room))?.into_boxed_slice();
+            if rules.iter().all(|r| matches!(r, Node::Fixed(_))) {
+                Node::Fixed(e.clone())
+            } else {
+                Node::Association(rules)
+            }
+        }
+        ExprKind::Number(_) | ExprKind::String(_) => Node::Fixed(e.clone()),
+    })
+}
+
 /// `node` with values put in, where it stands alone: the whole template or
 /// a head.
 fn whole<'v, R: Fn() -> bool + ?Sized>(
@@ -273,13 +376,14 @@ fn spliced<'v, R: Fn() -> bool + ?Sized>(
 fn renamed<R: Fn() -> bool + ?Sized>(
     e: &Expr,
     names: &[SymbolId],
+    scoped: bool,
     room: &R,
 ) -> Result<Option<Expr>, Deep> {
     let (head, args) = match e.kind() {
         ExprKind::Normal { head, args } => (head, args),
         ExprKind::Association(a) => {
             enter(room)?;
-            let Some(rules) = each_renamed(a.rules(), names, room)? else {
+            let Some(rules) = each_renamed(a.rules(), names, scoped, room)? else {
                 return Ok(None);
             };
             return Ok(Some(Expr::association(rules).unwrap_or_else(|_| e.clone())));
@@ -292,6 +396,22 @@ fn renamed<R: Fn() -> bool + ?Sized>(
     if let Some(id) = head.as_symbol()
         && let Some((vars, bodies)) = locals(id, args, room)?
     {
+        // Scoped, a name that is one of the construct's variables is not
+        // put in inside it, so it neither counts nor is looked for.
+        let visible: Vec<SymbolId>;
+        let names = if scoped && names.iter().any(|n| vars.contains(n)) {
+            visible = names
+                .iter()
+                .copied()
+                .filter(|n| !vars.contains(n))
+                .collect();
+            if visible.is_empty() {
+                return Ok(None);
+            }
+            &visible[..]
+        } else {
+            names
+        };
         let vars: Vec<SymbolId> = vars.into_iter().filter(|v| !names.contains(v)).collect();
         if !vars.is_empty() && any_mentions(&bodies, names, room)? {
             let map: HashMap<SymbolId, Expr> = vars
@@ -299,23 +419,27 @@ fn renamed<R: Fn() -> bool + ?Sized>(
                 .filter_map(|v| Some((v, Expr::symbol(dollar(v)?))))
                 .collect();
             let e = replaced(e, &map, room)?;
-            return Ok(Some(children_renamed(&e, names, room)?.unwrap_or(e)));
+            return Ok(Some(
+                children_renamed(&e, names, scoped, room)?.unwrap_or(e),
+            ));
         }
+        return children_renamed(e, names, scoped, room);
     }
-    children_renamed(e, names, room)
+    children_renamed(e, names, scoped, room)
 }
 
 /// `e` with its head and arguments [`renamed`]; `None` when nothing is.
 fn children_renamed<R: Fn() -> bool + ?Sized>(
     e: &Expr,
     names: &[SymbolId],
+    scoped: bool,
     room: &R,
 ) -> Result<Option<Expr>, Deep> {
     let (Some(head), args) = (e.head(), e.args()) else {
         return Ok(None);
     };
-    let new_head = renamed(head, names, room)?;
-    let new_args = each_renamed(args, names, room)?;
+    let new_head = renamed(head, names, scoped, room)?;
+    let new_args = each_renamed(args, names, scoped, room)?;
     if new_head.is_none() && new_args.is_none() {
         return Ok(None);
     }
@@ -329,11 +453,12 @@ fn children_renamed<R: Fn() -> bool + ?Sized>(
 fn each_renamed<R: Fn() -> bool + ?Sized>(
     es: &[Expr],
     names: &[SymbolId],
+    scoped: bool,
     room: &R,
 ) -> Result<Option<Vec<Expr>>, Deep> {
     let mut out: Option<Vec<Expr>> = None;
     for (i, e) in es.iter().enumerate() {
-        if let Some(new) = renamed(e, names, room)? {
+        if let Some(new) = renamed(e, names, scoped, room)? {
             out.get_or_insert_with(|| es.to_vec())[i] = new;
         }
     }

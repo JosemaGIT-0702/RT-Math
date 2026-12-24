@@ -42,7 +42,9 @@ use rtm_core::{Attribute, Attributes, Expr, ExprKind, system};
 use rtm_lang::{Span, Spans};
 
 use crate::attributes::{self, Reshaped};
-use crate::builtins::{Kind, Outcome, REGISTRY, numeric_kernel, unavailable};
+use crate::builtins::{
+    Kind, Outcome, REGISTRY, apply_function, function_attributes, numeric_kernel, unavailable,
+};
 use crate::definitions::{self, Place};
 use crate::failure::{Failure, Severity, location};
 use crate::session::Session;
@@ -314,9 +316,10 @@ impl<'s> Evaluator<'s> {
     /// its new head.
     fn parts(&mut self, e: &Expr, head: &Expr, args: &[Expr]) -> Result<(Expr, Attributes)> {
         let new_head = self.evaluate(head)?;
-        let attributes = new_head
-            .as_symbol()
-            .map_or(Attributes::EMPTY, |id| self.session.symbols.attributes(id));
+        let attributes = match new_head.as_symbol() {
+            Some(id) => self.session.symbols.attributes(id),
+            None => function_attributes(&new_head),
+        };
         let complete = attributes.contains(Attribute::HoldAllComplete);
         let splice = !complete && !attributes.contains(Attribute::SequenceHold);
         // The new arguments, made only once one changes.
@@ -409,9 +412,12 @@ impl<'s> Evaluator<'s> {
                     !symbols.has_rules(f, Place::Down)
                         && matches!(REGISTRY.kind(f), Kind::Plain | Kind::Inert)
                 }
-                Some((head, None)) => definitions::innermost(head)
-                    .as_symbol()
-                    .is_none_or(|f| !symbols.has_rules(f, Place::Sub)),
+                Some((head, None)) => {
+                    !head.has_head(system::Function)
+                        && definitions::innermost(head)
+                            .as_symbol()
+                            .is_none_or(|f| !symbols.has_rules(f, Place::Sub))
+                }
                 None => true,
             };
             if none {
@@ -440,6 +446,9 @@ impl<'s> Evaluator<'s> {
             return Ok(None);
         };
         let Some(f) = head.as_symbol() else {
+            if head.has_head(system::Function) {
+                return self.apply_function(call, e);
+            }
             let sub = definitions::innermost(head)
                 .as_symbol()
                 .and_then(|f| self.session.symbols.rules(f, Place::Sub));
@@ -466,6 +475,18 @@ impl<'s> Evaluator<'s> {
         };
         let outcome = function(self, call)?;
         Ok(match outcome {
+            Outcome::Unevaluated => None,
+            Outcome::Value(value) => Some(value),
+            Outcome::Failed(failure) => Some(self.fail(failure, e)),
+        })
+    }
+
+    /// The value of `call`, `e` as rules see it, whose head is a function.
+    /// Out of line, so that the common calls keep their code as it was laid
+    /// out.
+    #[inline(never)]
+    fn apply_function(&mut self, call: &Expr, e: &Expr) -> Result<Option<Expr>> {
+        Ok(match apply_function(self, call)? {
             Outcome::Unevaluated => None,
             Outcome::Value(value) => Some(value),
             Outcome::Failed(failure) => Some(self.fail(failure, e)),

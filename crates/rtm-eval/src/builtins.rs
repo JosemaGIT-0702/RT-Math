@@ -23,6 +23,7 @@ mod attributes;
 mod control;
 mod elementary;
 mod expand;
+mod function;
 mod matching;
 mod messages;
 mod numeric;
@@ -34,6 +35,7 @@ mod symbols;
 mod values;
 
 pub(crate) use elementary::kernel as numeric_kernel;
+pub(crate) use function::{applied as apply_function, attributes as function_attributes};
 
 pub(crate) use values::DEFAULTS;
 
@@ -111,6 +113,7 @@ const TABLE: &[&[Builtin]] = &[
     order::BUILTINS,
     expand::BUILTINS,
     elementary::BUILTINS,
+    function::BUILTINS,
     numeric::BUILTINS,
 ];
 

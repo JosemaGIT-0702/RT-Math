@@ -25,7 +25,9 @@
 //! head, as rules do in `ReplaceAll` and definitions, and [`Part`] puts a
 //! value in its place. A [`Template`] puts
 //! the values of a match into an expression, such as a rule's right side,
-//! and [`substitute`] does it once.
+//! and [`substitute`] does it once; [`Template::scoped`] puts the values of
+//! a function's parameters into its body, which scoping constructs that
+//! have them as local variables keep out of.
 //!
 //! ```
 //! use core::ops::ControlFlow;

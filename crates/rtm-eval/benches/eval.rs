@@ -6,7 +6,8 @@
 
 //! Benchmarks of `rtm-eval` (RFC 0007, "Performance"): the evaluation
 //! sequence on its own, then definitions, symbolic recursion, replacement
-//! and the matching functions, then arithmetic and `Expand`.
+//! and the matching functions, then pure functions, arithmetic and
+//! `Expand`.
 //!
 //! Each input goes through a [`Kernel`], as programs use it, so the times
 //! include the trip to the kernel's thread and back; `kernel::round_trip`
@@ -371,6 +372,30 @@ mod matching {
 
 /// `Expand`, the Phase 2 milestone (RFC 0007, "Performance"; Mathematica
 /// 15.0.1 on the same machine: 14 µs, 1.75 ms and 11.5 ms).
+mod functions {
+    use super::*;
+
+    /// `{fu[0], …, fu[n − 1]}` with `fu = Function[x, g[x, x]]`: a named
+    /// parameter put in, per call.
+    #[divan::bench(args = SIZES)]
+    fn named(b: Bencher, n: usize) {
+        let kernel = kernel("fu = Function[x, g[x, x]]");
+        let fu = sym("fu");
+        b.with_inputs(|| call(system::List, n, |i| Expr::normal(fu, [int(i)])))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `{fs[0], …, fs[n − 1]}` with `fs = g[#, #] &`: slots filled, per
+    /// call.
+    #[divan::bench(args = SIZES)]
+    fn slots(b: Bencher, n: usize) {
+        let kernel = kernel("fs = g[#, #] &");
+        let fs = sym("fs");
+        b.with_inputs(|| call(system::List, n, |i| Expr::normal(fs, [int(i)])))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+}
+
 mod expand {
     use super::*;
 

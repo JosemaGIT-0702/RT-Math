@@ -43,8 +43,9 @@
 //! `cargo bench -p rtm-eval` times the evaluation sequence on fresh
 //! expressions, attributes, built-in calls and failures, then definitions
 //! (looked up, tried in turn, made), recursion through them, replacement
-//! and the matching functions; the results, and Mathematica's on the same
-//! inputs, are in RFC 0007 ("Performance").
+//! and the matching functions, pure functions, arithmetic and `Expand`;
+//! the results, and Mathematica's on the same inputs, are in RFC 0007
+//! ("Performance").
 //!
 //! # Not yet
 //!
@@ -72,10 +73,12 @@
 //! `Order` in the user order, in which sums and products also print; and
 //! `Expand`, with `$MaxResultSize` bounding the expansion before it is
 //! computed, and sums of monomials multiplied without the evaluator; and
-//! `Exp`, `Log`, `Sin`, `Cos` and `Tan`, with machine values and powers
-//! with inexact exponents (exact special values come later); and `N`,
-//! `NumericQ` and the constants `Pi` and `E` (machine values; at more
-//! digits only exact numbers until Phase 3).
+//! `Exp`, `Log`, `Sin`, `Cos` and `Tan`, with machine values, exact
+//! special values and powers with inexact exponents; and `N`, `NumericQ`
+//! and the constants `Pi` and `E` (machine values; at more digits only
+//! exact numbers until Phase 3); and `Function`, applied with named
+//! parameters or slots, scoping constructs inside renamed as in
+//! Mathematica.
 //! Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.

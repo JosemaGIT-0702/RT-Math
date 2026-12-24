@@ -549,6 +549,26 @@ arguments as a `Sequence`, and the whole expression is never deleted.
 
 ### Scoping and contexts
 
+- **`Function`** *(step 9a, 2026-12-17)* applies as in Mathematica 15.
+  Named parameters take the first arguments (the others are left out;
+  too few is `Function::fpct`) and go into the body as they are, `Hold`
+  included, but not into a scoping construct (`Function`, `Module`,
+  `With`, a rule or an assignment) that has them as local variables; the
+  local variables of a construct whose body mentions a parameter are
+  renamed with a `$`, whatever the value: `Function[x, Function[y, x +
+  y]][1]` is `Function[y$, 1 + y$]`. Slots `#n`, `#0` (the function),
+  `##n` (spliced, under `Hold` too) and `#name` (a key of an association
+  given first) belong to the innermost function without named
+  parameters, and are not renamed: `(Function[x, x + #] &)[x]` is
+  `Function[x, x + x]`, as in Mathematica. The third argument gives the
+  calls of the function attributes, as a symbol's do (`HoldAll`,
+  `Listable`, …). A call whose head is a function is applied after the
+  up-values of its arguments, as a symbol's sub-values would be. A
+  malformed function (`Function[]`, `Function[1, 2]`, duplicate
+  parameters, an unknown attribute) fails when it is evaluated, so its
+  call fails once where Mathematica gives the message twice, and a slot
+  that cannot be filled is a `Failure` (`slotn`, `slota`, `slots`, …)
+  where Mathematica leaves the slot in the body (deviation 15).
 - **`Module`** renames its local symbols to new temporary symbols
   (`x$123`, numbered by `$ModuleNumber`), which carry the `Temporary`
   creation flag (RFC 0001). **`Block`** saves and restores values and
@@ -559,7 +579,13 @@ arguments as a `Sequence`, and the whole expression is never deleted.
   count of the expression nodes of each temporary symbol (ordinary symbols
   are not counted). After each top-level evaluation, a temporary symbol
   that no expression refers to, except its own definitions, loses its
-  definitions and its id is reused.
+  definitions and its id is reused. *(Decided 2026-12-17.)* Temporaries
+  that only refer to each other are freed too: those reachable from
+  outside (an expression, or a definition of an ordinary symbol) are
+  marked through their definitions, and the others are freed.
+  Mathematica frees chains (`p = 1; q := p` inside a `Module` frees
+  both) but keeps cycles (`a[] := b; b[] := a` stays), which only
+  `Names` can tell apart.
 - **Contexts.** `Begin`, `End`, `BeginPackage`, `EndPackage`, `$Context`
   and `$ContextPath` work as in Mathematica and live in the session. Each
   statement is parsed with the session's current contexts, so ``Begin["a`"]``
@@ -953,6 +979,8 @@ deep inputs stop at 10⁴.
 | Peano addition by `//.`, n + 1 passes (10² / 10³) | 1.0 ms / 98 ms | 2.4 ms / 1.68 s |
 | `Cases[{f[0], g[1], …}, _f]` (10³ / 10⁵) | 61 µs / 5.0 ms | 74 µs / 7.4 ms |
 | `Count[f[f[…f[0]…]], _f, Infinity]` (10³ / 10⁴ deep) | 81 µs / 0.70 ms | 88 µs / 0.90 ms |
+| `{fu[0], …}`, `fu = Function[x, g[x, x]]` (10³ / 10⁵) *(2026-12-17)* | 297 µs / 28.6 ms | 396 µs / 28.5 ms |
+| `{fs[0], …}`, `fs = g[#, #] &` (10³ / 10⁵) *(2026-12-17)* | 205 µs / 19.2 ms | 170 µs / 17.9 ms |
 
 These benchmarks found and fixed *(decided 2026-12-15)*: the small
 accessors of `Expr` (`kind`, `head`, `args` …) were not inlined into the

@@ -429,3 +429,83 @@ fn deep_templates_run_out_of_room() {
     // Without names, nothing is gone into.
     assert!(Template::guarded(&rhs, &[], &budget(0)).unwrap().is_fixed());
 }
+
+/// `(body, parameters, values, Mathematica's result)` for
+/// [`Template::scoped`], as `Function[parameters, body][values]` gives it
+/// (Mathematica 15, bodies held with `Hold` where they would evaluate).
+const SCOPED: &[(&str, &str, &str, &str)] = &[
+    ("Function[y, x + y]", "x", "1", "Function[y$, 1 + y$]"),
+    ("Function[y, x + y]", "x", "y", "Function[y$, y + y$]"),
+    ("Function[y, x]", "x", "y", "Function[y$, y]"),
+    ("Function[y, 1]", "x", "y", "Function[y, 1]"),
+    ("Function[{y}, x + y]", "x", "y", "Function[{y$}, y + y$]"),
+    ("Function[y$, x + y$]", "x", "y$", "Function[y$, y$ + y$]"),
+    // A construct with the parameter as a local variable keeps it.
+    ("{x, Function[x, x]}", "x", "1", "{1, Function[x, x]}"),
+    ("Function[{x, y}, x]", "x", "1", "Function[{x, y}, x]"),
+    ("Hold[Module[{x}, x]]", "x", "1", "Hold[Module[{x}, x]]"),
+    ("Hold[With[{x = 2}, x]]", "x", "1", "Hold[With[{x = 2}, x]]"),
+    ("Hold[x_ -> x]", "x", "1", "Hold[x_ -> x]"),
+    (
+        "Hold[Module[{y}, x + y]]",
+        "x",
+        "y",
+        "Hold[Module[{y$}, y + y$]]",
+    ),
+    (
+        "Hold[With[{y = 2}, x + y]]",
+        "x",
+        "y",
+        "Hold[With[{y$ = 2}, y + y$]]",
+    ),
+    ("Hold[y_ :> x + y]", "x", "y", "Hold[y$_ :> y + y$]"),
+    ("Hold[f[y_] := x + y]", "x", "y", "Hold[f[y$_] := y + y$]"),
+    // `Block` and `Table` are not scoping constructs here.
+    (
+        "Hold[Block[{y}, x + y]]",
+        "x",
+        "y",
+        "Hold[Block[{y}, y + y]]",
+    ),
+    (
+        "Hold[Table[x + y, {y, 3}]]",
+        "x",
+        "y",
+        "Hold[Table[y + y, {y, 3}]]",
+    ),
+    // Slots are not names.
+    ("(x + #1 &)", "x", "#1", "#1 + #1 &"),
+    // A value goes in as it is, a sequence too.
+    (
+        "HoldComplete[x]",
+        "x",
+        "Sequence[1, 2]",
+        "HoldComplete[Sequence[1, 2]]",
+    ),
+    ("{x, y}", "{x, y}", "{1, 2}", "{1, 2}"),
+];
+
+#[test]
+fn scoped_templates_substitute_as_function_does() {
+    for &(body, names, values, expected) in SCOPED {
+        let names = expr(names);
+        let names: Vec<_> = if names.has_head(rtm_core::system::List) {
+            names
+                .args()
+                .iter()
+                .map(|n| n.as_symbol().unwrap())
+                .collect()
+        } else {
+            vec![names.as_symbol().unwrap()]
+        };
+        let values = expr(values);
+        let values = if values.has_head(rtm_core::system::List) && names.len() > 1 {
+            values.args().to_vec()
+        } else {
+            vec![values]
+        };
+        let template = Template::scoped(&expr(body), &names, &|| true).unwrap();
+        let got = template.instantiate_values(&values, &|| true).unwrap();
+        assert_eq!(print(&got), expected, "{body}");
+    }
+}
