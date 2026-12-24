@@ -370,6 +370,20 @@ const CASES: &[(&str, &str, &str, &str)] = &[
         "HoldComplete[Function[z, x + w]]",
         "HoldComplete[Function[z$, 1 + z]]",
     ),
+    // A name counts where a construct inside introduces it, which it does
+    // not for a function (see SCOPED).
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, Function[x, 1]]]",
+        "HoldComplete[Function[y$, Function[1, 1]]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, Module[{x}, 1]]]",
+        "HoldComplete[Function[y$, Module[{1}, 1]]]",
+    ),
     // Renaming goes on into the constructs inside, but not into initial
     // values or the rest of the left side of a rule.
     (
@@ -621,6 +635,12 @@ const SCOPED: &[(&str, &str, &str, &str)] = &[
         "x",
         "1",
         "Hold[Function[y, Function[x, x]]]",
+    ),
+    (
+        "Hold[Function[y, Function[x, 1]]]",
+        "x",
+        "1",
+        "Hold[Function[y, Function[x, 1]]]",
     ),
     (
         "Hold[Function[y, x_ -> x]]",

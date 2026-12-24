@@ -96,7 +96,8 @@ impl Template {
             });
         }
         let deep = |_| PatternError::new(PatternErrorKind::TooDeep, expr);
-        let renamed = renamed(expr, names, room)
+        let watched: Vec<Name> = names.iter().map(|&n| (n, None)).collect();
+        let renamed = walk(expr, &watched, room)
             .map_err(deep)?
             .unwrap_or_else(|| expr.clone());
         Ok(Template {
@@ -185,7 +186,23 @@ pub fn substitute_scoped<R: Fn() -> bool + ?Sized>(
     room: &R,
 ) -> Result<Expr, PatternError> {
     assert_eq!(names.len(), values.len(), "a value for each name");
-    match scoped(expr, names, values, room) {
+    // On the stack for the few names functions usually have.
+    let mut few = [(system::Null, None); 4];
+    let many: Vec<Name>;
+    let names: &[Name] = if names.len() <= few.len() {
+        for (slot, (&n, v)) in few.iter_mut().zip(names.iter().zip(values)) {
+            *slot = (n, Some(v));
+        }
+        &few[..names.len()]
+    } else {
+        many = names
+            .iter()
+            .zip(values)
+            .map(|(&n, v)| (n, Some(v)))
+            .collect();
+        &many
+    };
+    match walk(expr, names, room) {
         Ok(new) => Ok(new.unwrap_or_else(|| expr.clone())),
         Err(Deep) => Err(PatternError::new(PatternErrorKind::TooDeep, expr)),
     }
@@ -584,60 +601,36 @@ fn vars<R: Fn() -> bool + ?Sized>(
     Ok(vars)
 }
 
-/// Whether one of `names` appears in the body of the scoping construct
-/// `head[args]`: anywhere in it, or, `scoped`, where it is free
-/// ([`mentions_scoped`]).
-fn body_mentions<R: Fn() -> bool + ?Sized>(
-    shape: Shape,
-    head: &Expr,
-    args: &[Expr],
-    names: &[SymbolId],
-    scoped: bool,
-    room: &R,
-) -> Result<bool, Deep> {
-    let mut found = false;
-    parts_mapped(
-        shape,
-        head,
-        args,
-        &mut |role, part| {
-            if role == Role::Body && !found {
-                found = if scoped {
-                    mentions_scoped(part, names, room)?
-                } else {
-                    mentions(part, names, room)?
-                };
-            }
-            Ok(None)
-        },
-        room,
-    )?;
-    Ok(found)
+/// A name for [`walk`]: with a value, put in where the name is free; with
+/// none, only watched, its value to be put in everywhere later by a
+/// [`Template`].
+type Name<'v> = (SymbolId, Option<&'v Expr>);
+
+/// `names` inside a scoping construct whose local variables are `vars`:
+/// those with a value that a variable hides are left out.
+fn inside<'v>(names: &[Name<'v>], vars: &[SymbolId]) -> Vec<Name<'v>> {
+    names
+        .iter()
+        .filter(|(n, value)| value.is_none() || !vars.contains(n))
+        .cloned()
+        .collect()
 }
 
-/// Whether one of `names` appears free in `e`: not inside a scoping
-/// construct that has it as a local variable, unless out of the
-/// construct's reach.
-fn mentions_scoped<R: Fn() -> bool + ?Sized>(
-    e: &Expr,
-    names: &[SymbolId],
-    room: &R,
-) -> Result<bool, Deep> {
+/// Whether one of `names` appears in `e` where it counts: anywhere for a
+/// watched name, even where a construct introduces it, and where it is
+/// free for a name with a value.
+fn mentions<R: Fn() -> bool + ?Sized>(e: &Expr, names: &[Name], room: &R) -> Result<bool, Deep> {
+    if names.is_empty() {
+        return Ok(false);
+    }
     Ok(match e.kind() {
-        ExprKind::Symbol(id) => names.contains(&id),
+        ExprKind::Symbol(id) => names.iter().any(|(n, _)| *n == id),
         ExprKind::Normal { head, args } => {
             enter(room)?;
             let Some(shape) = shape(head, args) else {
-                return Ok(
-                    mentions_scoped(head, names, room)? || any_mentions_scoped(args, names, room)?
-                );
+                return Ok(mentions(head, names, room)? || any_mentions(args, names, room)?);
             };
-            let vars = vars(shape, head, args, room)?;
-            let inner: Vec<SymbolId> = names
-                .iter()
-                .copied()
-                .filter(|n| !vars.contains(n))
-                .collect();
+            let inner = inside(names, &vars(shape, head, args, room)?);
             let mut found = false;
             parts_mapped(
                 shape,
@@ -646,9 +639,11 @@ fn mentions_scoped<R: Fn() -> bool + ?Sized>(
                 &mut |role, part| {
                     if !found {
                         found = match role {
-                            Role::Binding => false,
-                            Role::Body => !inner.is_empty() && mentions_scoped(part, &inner, room)?,
-                            Role::Outside => mentions_scoped(part, names, room)?,
+                            Role::Binding => names
+                                .iter()
+                                .any(|(n, value)| value.is_none() && part.is_symbol(*n)),
+                            Role::Body => mentions(part, &inner, room)?,
+                            Role::Outside => mentions(part, names, room)?,
                         };
                     }
                     Ok(None)
@@ -659,56 +654,61 @@ fn mentions_scoped<R: Fn() -> bool + ?Sized>(
         }
         ExprKind::Association(a) => {
             enter(room)?;
-            any_mentions_scoped(a.rules(), names, room)?
+            any_mentions(a.rules(), names, room)?
         }
         ExprKind::Number(_) | ExprKind::String(_) => false,
     })
 }
 
-/// Whether one of `names` appears free in one of `es`.
-fn any_mentions_scoped<R: Fn() -> bool + ?Sized>(
+/// Whether one of `names` appears in one of `es` ([`mentions`]).
+fn any_mentions<R: Fn() -> bool + ?Sized>(
     es: &[Expr],
-    names: &[SymbolId],
+    names: &[Name],
     room: &R,
 ) -> Result<bool, Deep> {
     for e in es {
-        if mentions_scoped(e, names, room)? {
+        if mentions(e, names, room)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// Local variables of a scoping construct with their new names: `y` and
-/// `y$`.
-type Renames = Vec<(SymbolId, Expr)>;
-
-/// The variables among `vars` that are not among `names`, with their new
-/// names; one whose name cannot change is left out.
-fn renames(vars: &[SymbolId], names: &[SymbolId]) -> Renames {
-    vars.iter()
-        .filter(|v| !names.contains(v))
-        .filter_map(|&v| Some((v, dollar(v).filter(|&d| d != v)?)))
-        .map(|(v, d)| (v, Expr::symbol(d)))
-        .collect()
+/// Whether one of `names` appears in the body of the scoping construct
+/// `head[args]` ([`mentions`]).
+fn body_mentions<R: Fn() -> bool + ?Sized>(
+    shape: Shape,
+    head: &Expr,
+    args: &[Expr],
+    names: &[Name],
+    room: &R,
+) -> Result<bool, Deep> {
+    let mut found = false;
+    parts_mapped(
+        shape,
+        head,
+        args,
+        &mut |role, part| {
+            if role == Role::Body && !found {
+                found = mentions(part, names, room)?;
+            }
+            Ok(None)
+        },
+        room,
+    )?;
+    Ok(found)
 }
 
-/// The new name of `part`, a local variable where it is introduced, in
-/// `renames`.
-fn renamed_binding(part: &Expr, renames: &Renames) -> Option<Expr> {
-    let id = part.as_symbol()?;
-    renames
-        .iter()
-        .find(|(v, _)| *v == id)
-        .map(|(_, d)| d.clone())
-}
-
-/// `e` with `values[i]` put in, as it is, for each free `names[i]` (see
-/// [`substitute_scoped`]); `None` when nothing changes.
-fn scoped<R: Fn() -> bool + ?Sized>(
+/// `e` with the values of `names` put in where they are free and the
+/// local variables of its scoping constructs renamed where one of `names`
+/// appears in their body ([`mentions`]); `None` when nothing changes.
+///
+/// A variable is renamed with a `$` where it is introduced and in the
+/// body, the renaming going on inside as a value does; a variable that is
+/// a watched name is not, its value going in there too.
+fn walk<R: Fn() -> bool + ?Sized>(
     e: &Expr,
-    names: &[SymbolId],
-    values: &[Expr],
+    names: &[Name],
     room: &R,
 ) -> Result<Option<Expr>, Deep> {
     if names.is_empty() {
@@ -717,15 +717,15 @@ fn scoped<R: Fn() -> bool + ?Sized>(
     Ok(match e.kind() {
         ExprKind::Symbol(id) => names
             .iter()
-            .position(|&n| n == id)
-            .map(|i| values[i].clone()),
+            .find(|(n, _)| *n == id)
+            .and_then(|&(_, value)| value.cloned()),
         ExprKind::Normal { head, args } => {
             enter(room)?;
             let Some(shape) = shape(head, args) else {
-                let new_head = scoped(head, names, values, room)?;
+                let new_head = walk(head, names, room)?;
                 let mut new = Changed::new(args);
                 for (i, a) in args.iter().enumerate() {
-                    new.set(i, scoped(a, names, values, room)?);
+                    new.set(i, walk(a, names, room)?);
                 }
                 if new_head.is_none() && new.new.is_none() {
                     return Ok(None);
@@ -735,26 +735,15 @@ fn scoped<R: Fn() -> bool + ?Sized>(
                     new.new.unwrap_or_else(|| args.to_vec()),
                 )));
             };
-            // Inside, the construct's variables hide the names, and they
-            // are renamed if one of the others is free there.
             let vars = vars(shape, head, args, room)?;
-            let (mut inner_names, mut inner_values): (Vec<SymbolId>, Vec<Expr>) = names
+            let mut inner = inside(names, &vars);
+            let mut renames: Vec<(SymbolId, Expr)> = vars
                 .iter()
-                .zip(values)
-                .filter(|(n, _)| !vars.contains(n))
-                .map(|(&n, v)| (n, v.clone()))
-                .unzip();
-            // All of them: a variable that hides a name is renamed too,
-            // for what is put in for the others.
-            let mut renames = renames(&vars, &[]);
-            if !renames.is_empty()
-                && !inner_names.is_empty()
-                && body_mentions(shape, head, args, &inner_names, true, room)?
-            {
-                for (v, d) in &renames {
-                    inner_names.push(*v);
-                    inner_values.push(d.clone());
-                }
+                .filter(|&&v| !names.iter().any(|(n, value)| *n == v && value.is_none()))
+                .filter_map(|&v| Some((v, Expr::symbol(dollar(v).filter(|&d| d != v)?))))
+                .collect();
+            if !renames.is_empty() && body_mentions(shape, head, args, &inner, room)? {
+                inner.extend(renames.iter().map(|(v, d)| (*v, Some(d))));
             } else {
                 renames.clear();
             }
@@ -763,9 +752,12 @@ fn scoped<R: Fn() -> bool + ?Sized>(
                 head,
                 args,
                 &mut |role, part| match role {
-                    Role::Binding => Ok(renamed_binding(part, &renames)),
-                    Role::Body => scoped(part, &inner_names, &inner_values, room),
-                    Role::Outside => scoped(part, names, values, room),
+                    Role::Binding => Ok(renames
+                        .iter()
+                        .find(|(v, _)| part.is_symbol(*v))
+                        .map(|(_, d)| d.clone())),
+                    Role::Body => walk(part, &inner, room),
+                    Role::Outside => walk(part, names, room),
                 },
                 room,
             )?;
@@ -776,7 +768,7 @@ fn scoped<R: Fn() -> bool + ?Sized>(
             let rules = a.rules();
             let mut new = Changed::new(rules);
             for (i, r) in rules.iter().enumerate() {
-                new.set(i, scoped(r, names, values, room)?);
+                new.set(i, walk(r, names, room)?);
             }
             new.new.map(|rules| {
                 Expr::association(rules.iter().cloned())
@@ -785,123 +777,6 @@ fn scoped<R: Fn() -> bool + ?Sized>(
         }
         ExprKind::Number(_) | ExprKind::String(_) => None,
     })
-}
-
-/// `e` with the local variables of its scoping constructs renamed where
-/// their body contains one of `names` (see [`Template`]); `None` when
-/// nothing is renamed. Only the bodies of scoping constructs are searched
-/// for `names`.
-fn renamed<R: Fn() -> bool + ?Sized>(
-    e: &Expr,
-    names: &[SymbolId],
-    room: &R,
-) -> Result<Option<Expr>, Deep> {
-    let (head, args) = match e.kind() {
-        ExprKind::Normal { head, args } => (head, args),
-        ExprKind::Association(a) => {
-            enter(room)?;
-            let Some(rules) = each_renamed(a.rules(), names, room)? else {
-                return Ok(None);
-            };
-            return Ok(Some(Expr::association(rules).unwrap_or_else(|_| e.clone())));
-        }
-        _ => return Ok(None),
-    };
-    enter(room)?;
-    // Rename this construct's variables first, then look inside, where
-    // nested constructs may rename their own.
-    if let Some(shape) = shape(head, args) {
-        let vars = vars(shape, head, args, room)?;
-        let renames = renames(&vars, names);
-        if !renames.is_empty() && body_mentions(shape, head, args, names, false, room)? {
-            let (old, new): (Vec<SymbolId>, Vec<Expr>) = renames.iter().cloned().unzip();
-            let args = parts_mapped(
-                shape,
-                head,
-                args,
-                &mut |role, part| match role {
-                    Role::Binding => Ok(renamed_binding(part, &renames)),
-                    Role::Body => scoped(part, &old, &new, room),
-                    Role::Outside => Ok(None),
-                },
-                room,
-            )?;
-            if let Some(args) = args {
-                let e = Expr::normal(head.clone(), args);
-                return Ok(Some(children_renamed(&e, names, room)?.unwrap_or(e)));
-            }
-        }
-    }
-    children_renamed(e, names, room)
-}
-
-/// `e` with its head and arguments [`renamed`]; `None` when nothing is.
-fn children_renamed<R: Fn() -> bool + ?Sized>(
-    e: &Expr,
-    names: &[SymbolId],
-    room: &R,
-) -> Result<Option<Expr>, Deep> {
-    let (Some(head), args) = (e.head(), e.args()) else {
-        return Ok(None);
-    };
-    let new_head = renamed(head, names, room)?;
-    let new_args = each_renamed(args, names, room)?;
-    if new_head.is_none() && new_args.is_none() {
-        return Ok(None);
-    }
-    Ok(Some(Expr::normal(
-        new_head.unwrap_or_else(|| head.clone()),
-        new_args.unwrap_or_else(|| args.to_vec()),
-    )))
-}
-
-/// `es`, each [`renamed`]; `None` when none is.
-fn each_renamed<R: Fn() -> bool + ?Sized>(
-    es: &[Expr],
-    names: &[SymbolId],
-    room: &R,
-) -> Result<Option<Vec<Expr>>, Deep> {
-    let mut out: Option<Vec<Expr>> = None;
-    for (i, e) in es.iter().enumerate() {
-        if let Some(new) = renamed(e, names, room)? {
-            out.get_or_insert_with(|| es.to_vec())[i] = new;
-        }
-    }
-    Ok(out)
-}
-
-/// Whether one of `names` appears in `e`, heads included.
-fn mentions<R: Fn() -> bool + ?Sized>(
-    e: &Expr,
-    names: &[SymbolId],
-    room: &R,
-) -> Result<bool, Deep> {
-    Ok(match e.kind() {
-        ExprKind::Symbol(id) => names.contains(&id),
-        ExprKind::Normal { head, args } => {
-            enter(room)?;
-            mentions(head, names, room)? || any_mentions(args, names, room)?
-        }
-        ExprKind::Association(a) => {
-            enter(room)?;
-            any_mentions(a.rules(), names, room)?
-        }
-        ExprKind::Number(_) | ExprKind::String(_) => false,
-    })
-}
-
-/// Whether one of `names` appears in one of `es`.
-fn any_mentions<R: Fn() -> bool + ?Sized>(
-    es: &[Expr],
-    names: &[SymbolId],
-    room: &R,
-) -> Result<bool, Deep> {
-    for e in es {
-        if mentions(e, names, room)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// `v` renamed for a scoping construct: `y` becomes `y$` in the same
