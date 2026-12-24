@@ -185,6 +185,20 @@ impl Definitions {
     pub(crate) fn set_rules(&mut self, place: Place, rules: Rules) {
         self.rules[place as usize] = Rc::new(rules);
     }
+
+    /// Calls `f` with each expression the definitions hold, each handle
+    /// once ([`Rules::for_each_expr`]).
+    pub(crate) fn for_each_expr(&self, f: &mut dyn FnMut(&Expr)) {
+        self.rules.iter().for_each(|r| r.for_each_expr(f));
+    }
+
+    /// Whether some of the rules are held elsewhere too
+    /// ([`Rules::shared`]).
+    pub(crate) fn shared(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| Rc::strong_count(r) > 1 || r.shared())
+    }
 }
 
 /// A list of rules, in the order they are tried. Cloning it is cheap: the
@@ -340,6 +354,26 @@ impl Rules {
     /// Every rule, as `DownValues` lists them: the literal ones first.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Rule> {
         self.literal.iter().chain(&self.patterns).map(|r| &**r)
+    }
+
+    /// Calls `f` with each expression the rules hold, each handle once
+    /// (see [`Pattern::for_each_expr`]). Whether a rule is also held
+    /// elsewhere is [`shared`](Self::shared).
+    pub(crate) fn for_each_expr(&self, f: &mut dyn FnMut(&Expr)) {
+        for rule in self.literal.iter().chain(&self.patterns) {
+            rule.pattern.for_each_expr(f);
+            rule.rhs.for_each_expr(f);
+        }
+        for k in self.index.keys() {
+            f(k);
+        }
+    }
+
+    /// Whether one of the rules is held elsewhere too, as while the
+    /// evaluator tries them.
+    pub(crate) fn shared(&self) -> bool {
+        let shared = |r: &Rc<Rule>| Rc::strong_count(r) > 1;
+        self.literal.iter().any(shared) || self.patterns.iter().any(shared)
     }
 }
 

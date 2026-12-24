@@ -380,3 +380,17 @@ proptest! {
         prop_assert_eq!(a.cmp(&b), order);
     }
 }
+
+#[test]
+fn ref_count_counts_clones_not_equal_nodes() {
+    let e = f(&sym("g"), &[sym("x")]);
+    assert_eq!(e.ref_count(), 1);
+    let copy = e.clone();
+    assert_eq!(e.ref_count(), 2);
+    let inside = f(&sym("h"), std::slice::from_ref(&e));
+    assert_eq!(e.ref_count(), 3);
+    let apart = f(&sym("g"), &[sym("x")]);
+    assert_eq!((e.ref_count(), apart.ref_count()), (3, 1));
+    drop((copy, inside));
+    assert_eq!(e.ref_count(), 1);
+}

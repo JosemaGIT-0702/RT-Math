@@ -8,6 +8,7 @@
 //! definitions. Kept per session, never in the global symbol table
 //! (RFC 0001).
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use rtm_core::{Attributes, Expr, SymbolId, system};
@@ -24,6 +25,11 @@ pub(crate) struct Symbols {
     /// Whether any symbol has had up-values: until then, the evaluator
     /// does not look for them.
     up_values: bool,
+    /// The temporary symbols the session made or defined, until they are
+    /// released ([`collect`](Self::collect)).
+    temporaries: HashSet<SymbolId>,
+    /// Whether temporary symbols were made since the last collection.
+    made: bool,
 }
 
 impl Symbols {
@@ -35,6 +41,8 @@ impl Symbols {
             attributes: REGISTRY.attributes().to_vec(),
             definitions: Vec::new(),
             up_values: false,
+            temporaries: HashSet::new(),
+            made: false,
         };
         for &(f, position, value) in DEFAULTS {
             let mut lhs = vec![Expr::symbol(f)];
@@ -104,6 +112,9 @@ impl Symbols {
         if i >= self.definitions.len() {
             self.definitions.resize_with(i + 1, || None);
         }
+        if self.definitions[i].is_none() && id.is_temporary() {
+            self.temporaries.insert(id);
+        }
         self.definitions[i].get_or_insert_default()
     }
 
@@ -122,3 +133,5 @@ impl Symbols {
         cleared
     }
 }
+
+mod collect;

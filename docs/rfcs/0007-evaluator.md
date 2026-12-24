@@ -626,7 +626,25 @@ arguments as a `Sequence`, and the whole expression is never deleted.
   marked through their definitions, and the others are freed.
   Mathematica frees chains (`p = 1; q := p` inside a `Module` frees
   both) but keeps cycles (`a[] := b; b[] := a` stays), which only
-  `Names` can tell apart.
+  `Names` can tell apart. *Implemented as (step 9d, 2026-12-24):* node
+  counts alone cannot tell, because nodes are shared: `Module` puts one
+  node of each symbol everywhere in its body, so in `Module[{e}, e = 1;
+  g = Hold[e]]` the node in `e`'s own definition is the node in `g`'s
+  value. *(Decided 2026-12-24.)* Collection is exact, by trial
+  deletion: every expression handle the temporaries' definitions hold
+  (their patterns and templates included, `Pattern::for_each_expr`,
+  `Template::for_each_expr`) is counted node by node, and a node with
+  more references (`Expr::ref_count`) than handles found is held from
+  elsewhere, as is a temporary symbol with more nodes than found, and
+  rules shared with the evaluator. The temporaries under those are
+  roots, marked through their definitions; the others lose their
+  definitions, and a temporary without nodes left is released. It runs
+  after a statement, once its value is sent, if the statement made
+  temporaries or changed a definition, attribute or value; a temporary
+  only a value the caller let go of referred to waits for the next. It
+  walks the definitions of every live temporary: a statement that runs a
+  `Module` takes about 7 ms with 10⁴ of them kept alive, others nothing
+  more.
 - **Contexts.** `Begin`, `End`, `BeginPackage`, `EndPackage`, `$Context`
   and `$ContextPath` work as in Mathematica and live in the session. Each
   statement is parsed with the session's current contexts, so ``Begin["a`"]``

@@ -353,3 +353,22 @@ fn deep_patterns_run_out_of_room() {
     let e = Pattern::guarded(&expr("x_ /; g[g[x]]"), &budget(3)).expect_err("too deep");
     assert_eq!(e.kind(), PatternErrorKind::TooDeep);
 }
+
+/// `for_each_expr` gives every expression handle a pattern holds.
+#[test]
+fn every_expression_held_is_visited() {
+    // `t$1` is temporary, so that a handle never given shows too.
+    SymbolId::intern_temporary("Global`t$1").unwrap();
+    for src in [
+        "f[x_, t$1]",
+        "f[x_, y_:t$1, z___t$1] /; x > t$1",
+        "g[a_?(t$1), b:(_Integer | _t$1).., Except[t$1, c_]]",
+        "h[Longest[x__], Shortest[y___t$1], PatternSequence[u_, t$1]]",
+        "k[x_f, Optional[y_], Verbatim[t$1]] | k[x_, t$1]",
+        "x_ /; Function[y, x + y + t$1][1] > 0",
+    ] {
+        let p = pattern(src);
+        let missed = crate::test_util::unaccounted(|f| p.for_each_expr(f));
+        assert!(missed.is_empty(), "{src}: {missed:?}");
+    }
+}

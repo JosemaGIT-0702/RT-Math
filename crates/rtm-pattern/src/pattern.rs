@@ -250,6 +250,46 @@ pub(crate) enum Node {
 }
 
 impl Node {
+    /// Calls `f` with each expression the node holds, each handle once.
+    fn for_each_expr(&self, f: &mut dyn FnMut(&Expr)) {
+        match self {
+            Node::Literal(e) => f(e),
+            Node::PatternTest { pattern, test } => {
+                pattern.for_each_expr(f);
+                f(test);
+            }
+            Node::Blank { head, .. } => {
+                if let Some(h) = head {
+                    f(h);
+                }
+            }
+            Node::Named { pattern, .. }
+            | Node::Longest(pattern)
+            | Node::Shortest(pattern)
+            | Node::Repeated { pattern, .. } => pattern.for_each_expr(f),
+            Node::Call { head, args, .. } => {
+                head.for_each_expr(f);
+                args.iter().for_each(|a| a.node.for_each_expr(f));
+            }
+            Node::Sequence(items) => items.iter().for_each(|i| i.node.for_each_expr(f)),
+            Node::Alternatives { alts, .. } => alts.iter().for_each(|a| a.for_each_expr(f)),
+            Node::Except { except, pattern } => {
+                except.for_each_expr(f);
+                pattern.iter().for_each(|p| p.for_each_expr(f));
+            }
+            Node::Condition { pattern, test, .. } => {
+                pattern.for_each_expr(f);
+                test.for_each_expr(f);
+            }
+            Node::Optional { pattern, default } => {
+                pattern.for_each_expr(f);
+                if let Some(Default::Value(e)) = default {
+                    f(e);
+                }
+            }
+        }
+    }
+
     /// How many elements of a sequence the node can match.
     pub(crate) fn len(&self) -> Len {
         match self {
@@ -344,6 +384,15 @@ impl Pattern {
     /// order.
     pub fn names(&self) -> &[SymbolId] {
         &self.names
+    }
+
+    /// Calls `f` with each expression the pattern holds, each handle once:
+    /// the expression it was made from and the parts of its analysis. An
+    /// evaluator collecting temporary symbols compares what it finds with
+    /// [`Expr::ref_count`] to tell what is held from elsewhere.
+    pub fn for_each_expr(&self, f: &mut dyn FnMut(&Expr)) {
+        f(&self.expr);
+        self.root.for_each_expr(f);
     }
 
     /// Whether the pattern matches only expressions `==` to it: it contains

@@ -79,7 +79,8 @@
 //! exact numbers until Phase 3); and `Function`, applied with named
 //! parameters or slots, `With` and `Module`, their variables put in where
 //! they are free and scoping constructs inside renamed as in Mathematica,
-//! `Module`'s temporary symbols numbered by `$ModuleNumber`.
+//! `Module`'s temporary symbols numbered by `$ModuleNumber` and collected
+//! after each statement when nothing refers to them.
 //! Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.

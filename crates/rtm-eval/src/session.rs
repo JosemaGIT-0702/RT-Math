@@ -68,18 +68,22 @@ pub(crate) struct Session {
     pub(crate) log: Log,
     /// Where the events of the input being evaluated go.
     events: Option<Sender<Event>>,
+    /// The stamp when temporary symbols were last collected.
+    collected: EvalStamp,
 }
 
 impl Session {
     pub(crate) fn new(abort: AbortHandle) -> Session {
+        let stamp = EvalStamp::fresh();
         Session {
             contexts: Contexts::default(),
-            stamp: EvalStamp::fresh(),
+            stamp,
             settings: Settings::default(),
             abort,
             symbols: Symbols::new(),
             log: Log::default(),
             events: None,
+            collected: stamp,
         }
     }
 
@@ -94,6 +98,7 @@ impl Session {
                 self.start_statement();
                 let value = Evaluator::top(self, &e, None);
                 self.send(Event::Result(value));
+                self.collect();
             }
             Input::Source(src) => {
                 // Spans give the failures their locations.
@@ -125,6 +130,23 @@ impl Session {
         };
         let value = Evaluator::top(self, &parsed.expr, Some(source));
         self.send(Event::Result(value));
+        self.collect();
+    }
+
+    /// Frees the temporary symbols nothing refers to any more, after a
+    /// statement, once its value is sent (RFC 0007, "Scoping and
+    /// contexts"). Only after a statement that made temporary symbols or
+    /// changed a definition, attribute or value: a temporary symbol only
+    /// a value let go of by the caller referred to waits for the next.
+    fn collect(&mut self) {
+        if self.stamp == self.collected && !self.symbols.made_temporaries() {
+            return;
+        }
+        if self.symbols.collect() {
+            // Their definitions went.
+            self.stamp = EvalStamp::fresh();
+        }
+        self.collected = self.stamp;
     }
 
     /// Empties the log: `$MessageList` and `$MessageFailures` describe the

@@ -180,9 +180,10 @@ impl SymbolId {
     /// for an ordinary symbol, whose nodes are not counted, and for a
     /// released id.
     ///
-    /// The evaluator compares it with the nodes in the symbol's own
-    /// definitions to find temporary symbols nothing else refers to (RFC
-    /// 0007, "Scoping and contexts").
+    /// The evaluator compares it with the nodes it finds in temporary
+    /// symbols' definitions, with [`Expr::ref_count`](crate::Expr::ref_count),
+    /// to find temporary symbols nothing else refers to (RFC 0007,
+    /// "Scoping and contexts").
     pub fn node_count(self) -> Option<usize> {
         match TABLE.entry(self) {
             Entry::Temporary(t) => Some(t.nodes.load(Acquire)).filter(|&n| n != RELEASED),

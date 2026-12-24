@@ -724,3 +724,29 @@ fn scoped_templates_substitute_as_function_does() {
         assert_eq!(print(&got), expected, "{body}");
     }
 }
+
+/// `for_each_expr` gives every expression handle a template holds.
+#[test]
+fn every_expression_held_is_visited() {
+    // `t$2` is temporary, so that a handle never given shows too.
+    rtm_core::SymbolId::intern_temporary("Global`t$2").unwrap();
+    for (lhs, rhs) in [
+        ("f[x_]", "g[x, t$2]"),
+        (
+            "f[x_, y__]",
+            "HoldComplete[Function[z, x + z + t$2], <|\"a\" -> y|>]",
+        ),
+        ("f[x_]", "With[{y = t$2}, x + y]"),
+        ("f[x_]", "t$2"),
+        ("f[t$2_]", "t$2"),
+    ] {
+        let p = Pattern::new(&expr(lhs)).unwrap();
+        let t = Template::new(&expr(rhs), p.names());
+        // As a rule holds them.
+        let missed = crate::test_util::unaccounted(|f| {
+            p.for_each_expr(f);
+            t.for_each_expr(f);
+        });
+        assert!(missed.is_empty(), "{rhs}: {missed:?}");
+    }
+}

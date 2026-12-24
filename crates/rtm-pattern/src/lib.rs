@@ -78,3 +78,6 @@ pub use error::{PatternError, PatternErrorKind};
 pub use matcher::{Bindings, Host, NoEvaluation, Part};
 pub use pattern::Pattern;
 pub use template::{Template, substitute, substitute_scoped};
+
+#[cfg(test)]
+mod test_util;

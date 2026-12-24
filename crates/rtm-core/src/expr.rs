@@ -406,6 +406,14 @@ impl Expr {
     pub fn as_ptr(&self) -> *const () {
         Arc::as_ptr(&self.0).cast()
     }
+
+    /// How many expressions share this node: clones count, equal nodes
+    /// made apart do not. Collecting temporary symbols compares it with the
+    /// handles it finds, to see what is held from elsewhere (RFC 0007,
+    /// "Scoping and contexts"). Another thread may change it at any time.
+    pub fn ref_count(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
 }
 
 impl Normal {

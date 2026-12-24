@@ -165,6 +165,7 @@ fn fresh(ev: &mut Evaluator<'_>, names: &[SymbolId]) -> Vec<Expr> {
             let Ok(id) = SymbolId::intern_temporary(name) else {
                 continue 'numbers;
             };
+            ev.session.symbols.add_temporary(id);
             symbols.push(Expr::symbol(id));
         }
         return symbols;

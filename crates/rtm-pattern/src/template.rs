@@ -146,6 +146,32 @@ impl Template {
     pub fn is_fixed(&self) -> bool {
         matches!(self.root, Node::Fixed(_))
     }
+
+    /// Calls `f` with each expression the template holds, each handle
+    /// once, as [`Pattern::for_each_expr`](crate::Pattern::for_each_expr)
+    /// does.
+    pub fn for_each_expr(&self, f: &mut dyn FnMut(&Expr)) {
+        f(&self.expr);
+        for n in &self.names {
+            f(n);
+        }
+        self.root.for_each_expr(f);
+    }
+}
+
+impl Node {
+    /// Calls `f` with each expression the node holds, each handle once.
+    fn for_each_expr(&self, f: &mut dyn FnMut(&Expr)) {
+        match self {
+            Node::Fixed(e) => f(e),
+            Node::Name(_) => {}
+            Node::Call { head, args } => {
+                head.for_each_expr(f);
+                args.iter().for_each(|a| a.for_each_expr(f));
+            }
+            Node::Association(rules) => rules.iter().for_each(|r| r.for_each_expr(f)),
+        }
+    }
 }
 
 /// `expr` with the values of `bindings` put in: a [`Template`] made and

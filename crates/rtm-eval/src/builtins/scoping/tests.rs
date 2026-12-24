@@ -244,3 +244,60 @@ fn malformed_modules_fail() {
         "7"
     );
 }
+
+/// Whether `Global`name` still exists, once the statements sent before are
+/// done, their collection included.
+fn exists(k: &crate::Kernel, name: &str) -> bool {
+    value(k, "Null");
+    rtm_core::SymbolId::lookup(&format!("Global`{name}")).is_some()
+}
+
+/// Temporary symbols nothing refers to are freed after each statement, as
+/// in Mathematica; those something outside refers to stay, with their
+/// values. Unlike Mathematica, cycles are freed too.
+#[test]
+fn temporaries_are_collected() {
+    let k = kernel(&[]);
+    // A value copied out, a definition of itself, a chain: freed.
+    assert_eq!(
+        value(&k, "$ModuleNumber = 5000; Module[{c}, c = 5; c]"),
+        "5"
+    );
+    assert!(!exists(&k, "c$5000"));
+    assert_eq!(
+        value(&k, "$ModuleNumber = 5100; Module[{n}, n[j_] := j; n[2]]"),
+        "2"
+    );
+    assert!(!exists(&k, "n$5100"));
+    assert_eq!(
+        value(&k, "$ModuleNumber = 5200; Module[{p, q}, p = 1; q := p; q]"),
+        "1"
+    );
+    assert!(!exists(&k, "p$5200") && !exists(&k, "q$5200"));
+    assert_eq!(value(&k, "$ModuleNumber = 5300; Module[{x}, x]; 0"), "0");
+    assert!(!exists(&k, "x$5300"));
+    // A cycle: freed.
+    value(
+        &k,
+        "$ModuleNumber = 5400; Module[{a, b}, a[] := b; b[] := a; 0]",
+    );
+    assert!(!exists(&k, "a$5400") && !exists(&k, "b$5400"));
+    // Referred to by an ordinary symbol's definition: kept, with its value,
+    // until that goes.
+    value(&k, "$ModuleNumber = 5500; Module[{e}, e = 1; g = Hold[e]]");
+    assert!(exists(&k, "e$5500"));
+    assert_eq!(value(&k, "g /. Hold[v_] :> v"), "1");
+    value(&k, "Clear[g]");
+    assert!(!exists(&k, "e$5500"));
+    value(&k, "$ModuleNumber = 5600; Module[{m}, m = 2; h := m]");
+    assert_eq!(value(&k, "h"), "2");
+    // Through another temporary symbol's definition, sharing its nodes.
+    value(
+        &k,
+        "$ModuleNumber = 5700; Module[{a, b}, b = 5; a = Hold[b]; u = a]",
+    );
+    assert_eq!(value(&k, "u /. Hold[v_] :> v"), "5");
+    assert!(exists(&k, "b$5700") && !exists(&k, "a$5700"));
+    value(&k, "Clear[u]");
+    assert!(!exists(&k, "b$5700"));
+}
