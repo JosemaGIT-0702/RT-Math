@@ -117,7 +117,7 @@ system_symbols! {
     Shortest, Default, StringExpression,
 
     // Scoping.
-    Module, With, Block, Compile,
+    Module, With, Block, Compile, DollarModuleNumber = "$ModuleNumber",
 
     // Functions and parts.
     Function, Slot, SlotSequence, Map, MapAll, Apply, MapApply, Composition,

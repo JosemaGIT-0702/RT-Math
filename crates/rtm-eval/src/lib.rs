@@ -77,8 +77,9 @@
 //! special values and powers with inexact exponents; and `N`, `NumericQ`
 //! and the constants `Pi` and `E` (machine values; at more digits only
 //! exact numbers until Phase 3); and `Function`, applied with named
-//! parameters or slots, and `With`, their variables put in where they are
-//! free and scoping constructs inside renamed as in Mathematica.
+//! parameters or slots, `With` and `Module`, their variables put in where
+//! they are free and scoping constructs inside renamed as in Mathematica,
+//! `Module`'s temporary symbols numbered by `$ModuleNumber`.
 //! Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.

@@ -114,6 +114,16 @@ pub(super) const BUILTINS: &[Builtin] = &[
     limit(system::DollarMaxResultSize, |ev| {
         Limit::ResultSize.value(&ev.session.settings)
     }),
+    Builtin {
+        symbol: system::DollarModuleNumber,
+        attributes: &[],
+        messages: &[error(
+            "set",
+            "Cannot set `1` to `2`; value must be a positive machine integer.",
+        )],
+        function: None,
+        value: Some(|ev| Limit::ModuleNumber.value(&ev.session.settings)),
+    },
 ];
 
 const fn function(
@@ -620,7 +630,8 @@ fn unwrapped(mut e: &Expr) -> (&Expr, bool) {
     }
 }
 
-/// A limit of the session, assigned as a variable: `$RecursionLimit = 20`.
+/// A limit or a counter of the session, assigned as a variable:
+/// `$RecursionLimit = 20`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Limit {
     Recursion,
@@ -628,6 +639,8 @@ pub(super) enum Limit {
     MatchSteps,
     /// `$MaxResultSize`, in bytes.
     ResultSize,
+    /// `$ModuleNumber`, a positive machine integer without `Infinity`.
+    ModuleNumber,
 }
 
 impl Limit {
@@ -638,6 +651,7 @@ impl Limit {
             system::DollarIterationLimit => Limit::Iteration,
             system::DollarMatchStepLimit => Limit::MatchSteps,
             system::DollarMaxResultSize => Limit::ResultSize,
+            system::DollarModuleNumber => Limit::ModuleNumber,
             _ => return None,
         })
     }
@@ -648,15 +662,17 @@ impl Limit {
             Limit::Iteration => system::DollarIterationLimit,
             Limit::MatchSteps => system::DollarMatchStepLimit,
             Limit::ResultSize => system::DollarMaxResultSize,
+            Limit::ModuleNumber => system::DollarModuleNumber,
         }
     }
 
     /// The smallest value allowed: Mathematica's 20 for its limits, 1 for
-    /// RT-Math's `$MatchStepLimit` and `$MaxResultSize`.
+    /// RT-Math's `$MatchStepLimit` and `$MaxResultSize`, and 1 for
+    /// `$ModuleNumber`.
     fn min(self) -> u64 {
         match self {
             Limit::Recursion | Limit::Iteration => 20,
-            Limit::MatchSteps | Limit::ResultSize => 1,
+            Limit::MatchSteps | Limit::ResultSize | Limit::ModuleNumber => 1,
         }
     }
 
@@ -668,6 +684,7 @@ impl Limit {
             Limit::Iteration => wide(settings.iteration_limit),
             Limit::MatchSteps => settings.match_step_limit,
             Limit::ResultSize => settings.max_result_size,
+            Limit::ModuleNumber => settings.module_number,
         }
     }
 
@@ -678,6 +695,7 @@ impl Limit {
             Limit::Iteration => settings.iteration_limit = narrow(n),
             Limit::MatchSteps => settings.match_step_limit = n,
             Limit::ResultSize => settings.max_result_size = n,
+            Limit::ModuleNumber => settings.module_number = n,
         }
     }
 
@@ -690,8 +708,21 @@ impl Limit {
     }
 
     /// Sets it to `value`, an integer at least [`min`](Self::min) or
-    /// `Infinity`.
+    /// `Infinity`; for `$ModuleNumber`, a positive machine integer.
     fn set(self, settings: &mut Settings, value: &Expr) -> Result<(), Failure> {
+        if self == Limit::ModuleNumber {
+            let n = value
+                .as_number()
+                .and_then(|n| n.as_integer())
+                .and_then(|n| n.to_u64())
+                .filter(|&n| n >= 1 && i64::try_from(n).is_ok());
+            let Some(n) = n else {
+                let params = [Expr::symbol(self.symbol()), value.clone()];
+                return Err(Failure::new(self.symbol(), "set", params));
+            };
+            self.put(settings, n);
+            return Ok(());
+        }
         let n = if crate::levels::is_infinity(value) {
             Some(u64::MAX)
         } else {

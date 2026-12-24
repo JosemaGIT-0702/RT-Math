@@ -37,6 +37,8 @@ pub(crate) struct Settings {
     /// `$MaxResultSize`: the estimated size, in bytes, of the largest
     /// result allowed (RFC 0007, "Resource limits").
     pub(crate) max_result_size: u64,
+    /// `$ModuleNumber`: the number of the next `Module`'s symbols.
+    pub(crate) module_number: u64,
 }
 
 impl Default for Settings {
@@ -46,6 +48,7 @@ impl Default for Settings {
             iteration_limit: 4096,
             match_step_limit: 100_000_000,
             max_result_size: 2 << 30,
+            module_number: 1,
         }
     }
 }

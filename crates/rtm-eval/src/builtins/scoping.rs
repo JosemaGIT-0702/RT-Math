@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Scoping constructs (RFC 0007, "Scoping and contexts"), as in
-//! Mathematica 15: `With`.
+//! Mathematica 15: `With` and `Module`.
 //!
 //! `With[{x = v, y := w, …}, body]` puts the values of its variables into
 //! its held body, then evaluates it. The values given with `=` are
@@ -19,41 +19,62 @@
 //! `With`s: `With[{x = 1}, {y = x}, body]` is `With[{x = 1}, With[{y = 1},
 //! body]]`.
 //!
+//! `Module[{x, y = v, z := w, …}, body]` puts new temporary symbols in
+//! place of its variables the same way, then evaluates the body. The
+//! symbols are named after the variables and numbered by `$ModuleNumber`
+//! (``x$12`` in `x`'s context), one number for each `Module` evaluated,
+//! skipping the numbers whose names exist already. A variable given a
+//! value has it as its symbol's own value: given with `=`, evaluated
+//! before the symbols are made; with `:=`, as it is. The symbols are
+//! `Temporary`.
+//!
 //! A malformed list of variables is an error (RFC 0002, deviation 15),
-//! where Mathematica leaves the `With` as it is.
+//! where Mathematica leaves the construct as it is.
 
 use rtm_core::Attribute::{HoldAll, Protected};
 use rtm_core::{Expr, SymbolId, system};
 use rtm_pattern::substitute_scoped;
 
 use super::{Builtin, MessageText, Outcome, error};
+use crate::definitions::{Place, Rule};
 use crate::eval::{self, Evaluator, Stop};
-use crate::failure::{Failure, argument_minimum};
+use crate::failure::{Failure, argument_count, argument_minimum};
 
-pub(super) const BUILTINS: &[Builtin] = &[Builtin {
-    symbol: system::With,
-    attributes: &[HoldAll, Protected],
-    messages: LOCAL_VARIABLES,
-    function: Some(with),
-    value: None,
-}];
-
-/// The messages of malformed lists of local variables, Mathematica's.
-const LOCAL_VARIABLES: &[MessageText] = &[
-    error("lvlist", "Local variable specification `1` is not a List."),
-    error(
-        "lvws",
-        "Variable `1` in local variable specification `2` requires a value.",
-    ),
-    error(
-        "lvset",
-        "Local variable specification `1` contains `2`, which is an assignment to `3`; only assignments to symbols are allowed.",
-    ),
-    error(
-        "dup",
-        "Duplicate local variable `1` found in local variable specification `2`.",
-    ),
+pub(super) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        symbol: system::With,
+        attributes: &[HoldAll, Protected],
+        messages: &[LVLIST, LVWS, LVSET, DUP],
+        function: Some(with),
+        value: None,
+    },
+    Builtin {
+        symbol: system::Module,
+        attributes: &[HoldAll, Protected],
+        messages: &[LVLIST, LVSYM, LVSET, DUP],
+        function: Some(module),
+        value: None,
+    },
 ];
+
+// The messages of malformed lists of local variables, Mathematica's.
+const LVLIST: MessageText = error("lvlist", "Local variable specification `1` is not a List.");
+const LVWS: MessageText = error(
+    "lvws",
+    "Variable `1` in local variable specification `2` requires a value.",
+);
+const LVSYM: MessageText = error(
+    "lvsym",
+    "Local variable specification `1` contains `2`, which is not a symbol or an assignment to a symbol.",
+);
+const LVSET: MessageText = error(
+    "lvset",
+    "Local variable specification `1` contains `2`, which is an assignment to `3`; only assignments to symbols are allowed.",
+);
+const DUP: MessageText = error(
+    "dup",
+    "Duplicate local variable `1` found in local variable specification `2`.",
+);
 
 /// `With[spec, body]`: the body with the values of the variables put in,
 /// to be evaluated next.
@@ -69,14 +90,13 @@ fn with(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         Ok(variables) => variables,
         Err(failure) => return Ok(failure.into()),
     };
-    let mut names = Vec::with_capacity(variables.len());
+    let names: Vec<SymbolId> = variables.iter().map(|v| v.name).collect();
     let mut values = Vec::with_capacity(variables.len());
-    for v in variables {
-        names.push(v.name);
-        values.push(if v.delayed {
-            v.value.clone()
-        } else {
-            ev.evaluate_nested(v.value)?
+    for v in &variables {
+        values.push(match v.value {
+            Some(Value::Delayed(value)) => value.clone(),
+            Some(Value::Now(value)) => ev.evaluate_nested(value)?,
+            None => unreachable!("a variable of `With` has a value"),
         });
     }
     let body = match rest {
@@ -88,28 +108,110 @@ fn with(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     Ok(Outcome::Value(value))
 }
 
-/// A local variable with its value: `x = v`, or `x := v` (`delayed`).
+/// `Module[spec, body]`: the body with new temporary symbols in place of
+/// the variables, to be evaluated next.
+fn module(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    let args = e.args();
+    let [spec, body] = args else {
+        let failure = match args.len() {
+            n @ (0 | 1) => argument_minimum(system::Module, n, 2),
+            n => argument_count(system::Module, n, 2),
+        };
+        return Ok(failure.into());
+    };
+    let variables = match variables(system::Module, spec) {
+        Ok(variables) => variables,
+        Err(failure) => return Ok(failure.into()),
+    };
+    let names: Vec<SymbolId> = variables.iter().map(|v| v.name).collect();
+    let mut values = Vec::with_capacity(variables.len());
+    for v in &variables {
+        values.push(match v.value {
+            Some(Value::Delayed(value)) => Some(value.clone()),
+            Some(Value::Now(value)) => Some(ev.evaluate_nested(value)?),
+            None => None,
+        });
+    }
+    let symbols = fresh(ev, &names);
+    let room = ev.room();
+    for (symbol, value) in symbols.iter().zip(values) {
+        if let Some(value) = value {
+            let id = symbol.as_symbol().expect("a symbol");
+            let rule = Rule::new(symbol, &value, &room).map_err(|_| Stop::StackLimit)?;
+            ev.session
+                .define(id, Place::Own, rule, &room)
+                .map_err(|_| Stop::StackLimit)?;
+        }
+    }
+    let value = substitute_scoped(body, &names, &symbols, &room).map_err(|_| Stop::StackLimit)?;
+    Ok(Outcome::Value(value))
+}
+
+/// New temporary symbols for the variables `names`, numbered by
+/// `$ModuleNumber`: the first number from it on for which none of their
+/// names exists, after which it goes on.
+fn fresh(ev: &mut Evaluator<'_>, names: &[SymbolId]) -> Vec<Expr> {
+    'numbers: loop {
+        let settings = &mut ev.session.settings;
+        let n = settings.module_number;
+        settings.module_number = n.saturating_add(1);
+        let numbered: Vec<String> = names.iter().map(|&v| numbered(v, n)).collect();
+        if numbered.iter().any(|name| SymbolId::lookup(name).is_some()) {
+            continue;
+        }
+        let mut symbols = Vec::with_capacity(names.len());
+        for name in &numbered {
+            // Another session may have taken the name meanwhile.
+            let Ok(id) = SymbolId::intern_temporary(name) else {
+                continue 'numbers;
+            };
+            symbols.push(Expr::symbol(id));
+        }
+        return symbols;
+    }
+}
+
+/// The full name of `Module`'s `n`-th symbol for the variable `v`:
+/// ``x$12`` in `x`'s context, and ``x$12`` for `x$` too, as in
+/// Mathematica.
+fn numbered(v: SymbolId, n: u64) -> String {
+    let name = v.name();
+    let dollar = if name.short().ends_with('$') { "" } else { "$" };
+    format!("{}{}{dollar}{n}", name.context(), name.short())
+}
+
+/// A local variable with its value, if it has one.
 struct Variable<'a> {
     name: SymbolId,
-    value: &'a Expr,
-    delayed: bool,
+    value: Option<Value<'a>>,
+}
+
+/// The value of a local variable.
+#[derive(Clone, Copy)]
+enum Value<'a> {
+    /// `x = v`: evaluated first.
+    Now(&'a Expr),
+    /// `x := v`: as it is.
+    Delayed(&'a Expr),
 }
 
 /// The variables of `spec`, the list of local variables of a call of `f`,
-/// each with a value, or the failure of a malformed one.
+/// or the failure of a malformed one. `Module`'s may have no value;
+/// `With`'s must.
 fn variables(f: SymbolId, spec: &Expr) -> Result<Vec<Variable<'_>>, Failure> {
     if !spec.has_head(system::List) {
         return Err(Failure::new(f, "lvlist", [spec.clone()]));
     }
+    let bare = f == system::Module;
     let mut variables: Vec<Variable<'_>> = Vec::with_capacity(spec.args().len());
     for v in spec.args() {
-        let delayed = v.has_head(system::SetDelayed);
-        let [lhs, value] = v.args() else {
-            return Err(Failure::new(f, "lvws", [v.clone(), spec.clone()]));
+        let (lhs, value) = match v.args() {
+            [lhs, value] if v.has_head(system::Set) => (lhs, Some(Value::Now(value))),
+            [lhs, value] if v.has_head(system::SetDelayed) => (lhs, Some(Value::Delayed(value))),
+            _ if bare && v.as_symbol().is_some() => (v, None),
+            _ if bare => return Err(Failure::new(f, "lvsym", [spec.clone(), v.clone()])),
+            _ => return Err(Failure::new(f, "lvws", [v.clone(), spec.clone()])),
         };
-        if !(delayed || v.has_head(system::Set)) {
-            return Err(Failure::new(f, "lvws", [v.clone(), spec.clone()]));
-        }
         let Some(name) = lhs.as_symbol() else {
             let params = [spec.clone(), v.clone(), lhs.clone()];
             return Err(Failure::new(f, "lvset", params));
@@ -117,11 +219,7 @@ fn variables(f: SymbolId, spec: &Expr) -> Result<Vec<Variable<'_>>, Failure> {
         if variables.iter().any(|w| w.name == name) {
             return Err(Failure::new(f, "dup", [lhs.clone(), spec.clone()]));
         }
-        variables.push(Variable {
-            name,
-            value,
-            delayed,
-        });
+        variables.push(Variable { name, value });
     }
     Ok(variables)
 }

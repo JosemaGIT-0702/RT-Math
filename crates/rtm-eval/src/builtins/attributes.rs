@@ -52,7 +52,12 @@ fn attributes(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         let failure = Failure::new(system::Attributes, "ssle", [e.clone(), Expr::from(1)]);
         return Ok(failure.into());
     };
-    let attributes = ev.session.symbols.attributes(id);
+    let mut attributes = ev.session.symbols.attributes(id);
+    // `Temporary` mirrors the creation flag, the same in every session
+    // (RFC 0001).
+    if id.is_temporary() {
+        attributes.insert(Attribute::Temporary);
+    }
     let list = attributes.iter().map(|a| Expr::symbol(a.symbol()));
     Ok(Outcome::Value(Expr::normal(system::List, list)))
 }

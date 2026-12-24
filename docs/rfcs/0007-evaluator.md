@@ -108,6 +108,8 @@ A **session** holds everything a running RT-Math program changes:
   100`); as in Mathematica, a value must be `Infinity` or an integer at
   least 20 (at least 1 for `$MatchStepLimit`), else the assignment fails
   with `limset`; `Unset` and `Clear` restore the default;
+- `$ModuleNumber` (1), assigned the same way (see "Scoping and
+  contexts");
 - the input history: `$Line`, `In`, `Out`, `%`.
 
 Two sessions in one process share expressions and symbol ids but nothing
@@ -598,10 +600,22 @@ arguments as a `Sequence`, and the whole expression is never deleted.
   variable and whose condition mentions it, `With[{x = 1}, Hold[f[y_ /; y
   > x, x_] -> 2]]`, stays as it is, where Mathematica gives `f[y$_ /; y$
   > 1, x$_] -> 2`, which changes what the condition means.
-- **`Module`** renames its local symbols to new temporary symbols
-  (`x$123`, numbered by `$ModuleNumber`), which carry the `Temporary`
-  creation flag (RFC 0001). **`Block`** saves and restores values and
-  definitions.
+- **`Module`** *(step 9c, 2026-12-24)* puts new temporary symbols in
+  place of its variables, as `With` puts values (see "Free variables"),
+  then evaluates the body, as in Mathematica 15. The symbols are named
+  after the variables in their contexts and numbered by `$ModuleNumber`
+  (``x$123``; ``x$123`` for `x$` too): each `Module` evaluated takes the
+  next number, one without variables too, skipping the numbers whose
+  names exist already. A variable given a value has it as its symbol's
+  own value: with `=` evaluated before the symbols are made, with the
+  outer variables in view (`Module[{x = y, y = 2}, {x, y}]` is `{y,
+  2}`); with `:=` as it is. The symbols carry the `Temporary` creation
+  flag (RFC 0001), which `Attributes` reports in every session.
+  `$ModuleNumber` starts at 1 and takes a positive machine integer
+  (`$ModuleNumber::set` otherwise); `Unset` and `Clear` set it back to
+  1, where Mathematica refuses `Clear` (`Clear::spsym`). A malformed list
+  (`lvlist`, `lvsym`, `lvset`, `dup`) is a `Failure`, as for `With`.
+- **`Block`** saves and restores values and definitions.
 - **Temporary symbols are collected** (RFC 0001). The symbol table keeps a
   count of the expression nodes of each temporary symbol (ordinary symbols
   are not counted). After each top-level evaluation, a temporary symbol
