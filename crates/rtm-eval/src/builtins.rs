@@ -30,6 +30,7 @@ mod numeric;
 mod options;
 mod order;
 mod replace;
+mod scoping;
 mod structure;
 mod symbols;
 mod values;
@@ -114,6 +115,7 @@ const TABLE: &[&[Builtin]] = &[
     expand::BUILTINS,
     elementary::BUILTINS,
     function::BUILTINS,
+    scoping::BUILTINS,
     numeric::BUILTINS,
 ];
 
@@ -138,6 +140,14 @@ const GENERAL: &[MessageText] = &[
     error(
         "argrx",
         "`1` called with `2` arguments; `3` arguments are expected.",
+    ),
+    error(
+        "argm",
+        "`1` called with `2` arguments; `3` or more arguments are expected.",
+    ),
+    error(
+        "argmu",
+        "`1` called with 1 argument; `2` or more arguments are expected.",
     ),
     error("ssle", "Symbol or string expected at position `2` in `1`."),
     error(

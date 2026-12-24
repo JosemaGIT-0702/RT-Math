@@ -9,7 +9,7 @@ use core::ops::ControlFlow::Break;
 use rtm_core::Expr;
 use rtm_lang::{Contexts, input_form, parse};
 
-use crate::{NoEvaluation, Pattern, Template, substitute};
+use crate::{NoEvaluation, Pattern, Template, substitute, substitute_scoped};
 
 fn expr(src: &str) -> Expr {
     parse(src, &Contexts::default()).unwrap_or_else(|e| panic!("{src}: {e}"))
@@ -370,6 +370,50 @@ const CASES: &[(&str, &str, &str, &str)] = &[
         "HoldComplete[Function[z, x + w]]",
         "HoldComplete[Function[z$, 1 + z]]",
     ),
+    // Renaming goes on into the constructs inside, but not into initial
+    // values or the rest of the left side of a rule.
+    (
+        "f[y]",
+        "f[x_]",
+        "HoldComplete[f[y_, y] :> x]",
+        "HoldComplete[f[y$_, y] :> y]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, x + Function[z, y + z]]]",
+        "HoldComplete[Function[y$, 1 + Function[z$, y$ + z$]]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[With[{y = 1}, {z = x}, z + y]]",
+        "HoldComplete[With[{y$ = 1}, {z$ = 1}, z$ + y$]]",
+    ),
+    (
+        "f[y]",
+        "f[x_]",
+        "HoldComplete[With[{y = y}, x + y]]",
+        "HoldComplete[With[{y$ = y}, y + y$]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[Function[y, Function[x, x]]]",
+        "HoldComplete[Function[y$, Function[1, 1]]]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[g[y_ /; y > x] -> 2]",
+        "HoldComplete[g[y$_ /; y$ > 1] -> 2]",
+    ),
+    (
+        "f[1]",
+        "f[x_]",
+        "HoldComplete[With[{y = 1}, Function[x, x]]]",
+        "HoldComplete[With[{y$ = 1}, Function[1, 1]]]",
+    ),
 ];
 
 #[test]
@@ -483,6 +527,158 @@ const SCOPED: &[(&str, &str, &str, &str)] = &[
         "HoldComplete[Sequence[1, 2]]",
     ),
     ("{x, y}", "{x, y}", "{1, 2}", "{1, 2}"),
+    // Initial values are out of a construct's reach.
+    ("Hold[With[{x = x}, x]]", "x", "1", "Hold[With[{x = 1}, x]]"),
+    (
+        "Hold[With[{x := x}, x]]",
+        "x",
+        "1",
+        "Hold[With[{x := 1}, x]]",
+    ),
+    (
+        "Hold[Module[{x, z = x}, x]]",
+        "x",
+        "1",
+        "Hold[Module[{x, z = 1}, x]]",
+    ),
+    (
+        "Hold[With[{y = y}, x + y]]",
+        "x",
+        "y",
+        "Hold[With[{y$ = y}, y + y$]]",
+    ),
+    (
+        "Hold[Module[{y, z = y}, x]]",
+        "x",
+        "y",
+        "Hold[Module[{y$, z$ = y}, y]]",
+    ),
+    (
+        "Hold[With[{y := 2}, x + y]]",
+        "x",
+        "y",
+        "Hold[With[{y$ := 2}, y + y$]]",
+    ),
+    // Several lists of variables are nested `With`s.
+    (
+        "Hold[With[{y = 1}, {z = y}, x + z]]",
+        "x",
+        "y",
+        "Hold[With[{y$ = 1}, {z$ = y$}, y + z$]]",
+    ),
+    (
+        "Hold[With[{y = 1}, {z = x}, z]]",
+        "x",
+        "y",
+        "Hold[With[{y$ = 1}, {z = y}, z]]",
+    ),
+    (
+        "Hold[With[{y = 1}, {x = 2}, x + y]]",
+        "x",
+        "1",
+        "Hold[With[{y = 1}, {x = 2}, x + y]]",
+    ),
+    (
+        "Hold[With[{y = 1}, {z = x}, z + y]]",
+        "x",
+        "1",
+        "Hold[With[{y$ = 1}, {z$ = 1}, z$ + y$]]",
+    ),
+    (
+        "Hold[With[{y = 1}, {y = 2}, x + y]]",
+        "x",
+        "y",
+        "Hold[With[{y$ = 1}, {y$ = 2}, y + y$]]",
+    ),
+    // A function's attributes are out of its reach.
+    (
+        "Hold[Function[y, x, HoldAll]]",
+        "x",
+        "y",
+        "Hold[Function[y$, y, HoldAll]]",
+    ),
+    (
+        "Hold[Function[x, 2, x]]",
+        "x",
+        "1",
+        "Hold[Function[x, 2, 1]]",
+    ),
+    (
+        "Hold[Function[Null, x]]",
+        "x",
+        "1",
+        "Hold[Function[Null, 1]]",
+    ),
+    // Only a free name renames, and renaming goes on inside.
+    (
+        "Hold[With[{y = 1}, With[{x = 2}, x]]]",
+        "x",
+        "1",
+        "Hold[With[{y = 1}, With[{x = 2}, x]]]",
+    ),
+    (
+        "Hold[Function[y, Function[x, x]]]",
+        "x",
+        "1",
+        "Hold[Function[y, Function[x, x]]]",
+    ),
+    (
+        "Hold[Function[y, x_ -> x]]",
+        "x",
+        "1",
+        "Hold[Function[y, x_ -> x]]",
+    ),
+    (
+        "Hold[Function[y, With[{z = x}, z]]]",
+        "x",
+        "1",
+        "Hold[Function[y$, With[{z = 1}, z]]]",
+    ),
+    (
+        "Hold[Function[y, x + Function[z, y + z]]]",
+        "x",
+        "1",
+        "Hold[Function[y$, 1 + Function[z$, y$ + z$]]]",
+    ),
+    (
+        "Hold[Function[y, Function[z, y + z]]]",
+        "x",
+        "1",
+        "Hold[Function[y, Function[z, y + z]]]",
+    ),
+    // Rules: the left side but for pattern names and conditions is out of reach.
+    ("Hold[{x_ -> x, x}]", "x", "1", "Hold[{x_ -> x, 1}]"),
+    ("Hold[x_ /; x > 0 -> x]", "x", "1", "Hold[x_ /; x > 0 -> x]"),
+    ("Hold[f[x_, x] -> 2]", "x", "1", "Hold[f[x_, 1] -> 2]"),
+    ("Hold[f[y_, x] -> 2]", "x", "1", "Hold[f[y_, 1] -> 2]"),
+    ("Hold[f[y_, x] -> y]", "x", "1", "Hold[f[y_, 1] -> y]"),
+    ("Hold[f[y_, x] -> x]", "x", "1", "Hold[f[y$_, 1] -> 1]"),
+    (
+        "Hold[f[y_ /; y > x] -> 2]",
+        "x",
+        "1",
+        "Hold[f[y$_ /; y$ > 1] -> 2]",
+    ),
+    ("Hold[f[y_:x] -> y]", "x", "1", "Hold[f[y_:1] -> y]"),
+    ("Hold[f[y_, x] := 2]", "x", "y", "Hold[f[y_, y] := 2]"),
+    ("Hold[f[y_, y] :> x]", "x", "y", "Hold[f[y$_, y] :> y]"),
+    (
+        "Hold[f[y_] :> x /; y > 0]",
+        "x",
+        "y",
+        "Hold[f[y$_] :> y /; y$ > 0]",
+    ),
+    ("Hold[Pattern[x, _]]", "x", "1", "Hold[Pattern[1, _]]"),
+    ("Hold[x = 2]", "x", "1", "Hold[1 = 2]"),
+    ("Hold[x[a_] := 2]", "x", "1", "Hold[1[a_] := 2]"),
+    // Mathematica gives `f[y$_ /; y$ > 1, x$_] -> 2`, which changes what
+    // the condition means.
+    (
+        "Hold[f[y_ /; y > x, x_] -> 2]",
+        "x",
+        "1",
+        "Hold[f[y_ /; y > x, x_] -> 2]",
+    ),
 ];
 
 #[test]
@@ -504,8 +700,7 @@ fn scoped_templates_substitute_as_function_does() {
         } else {
             vec![values]
         };
-        let template = Template::scoped(&expr(body), &names, &|| true).unwrap();
-        let got = template.instantiate_values(&values, &|| true).unwrap();
+        let got = substitute_scoped(&expr(body), &names, &values, &|| true).unwrap();
         assert_eq!(print(&got), expected, "{body}");
     }
 }

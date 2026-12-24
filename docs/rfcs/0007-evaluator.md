@@ -405,7 +405,10 @@ gives `Function[1, 1]`). The local variables of `Function`, `With`,
 `Module`, `Compile`, and of rules and assignments inside, are renamed with
 a `$` (`y` to `y$`) when their body holds a name of the match, so that no
 value inserted is captured by them: `f[x_] :> Function[y, x + y]` on
-`f[y]` gives `Function[y$, y + y$]`. `Block` and `Table` are not scoping
+`f[y]` gives `Function[y$, y + y$]`. They are renamed where they are
+introduced and in the body, not in initial values or the rest of a rule's
+left side, and the renaming goes on into the constructs inside ("Scoping
+and contexts", *2026-12-24*). `Block` and `Table` are not scoping
 constructs here, as in Mathematica.
 
 **`Orderless` heads** *(checked against `ReplaceList` 2026-12-15)*. The
@@ -569,12 +572,36 @@ arguments as a `Sequence`, and the whole expression is never deleted.
   call fails once where Mathematica gives the message twice, and a slot
   that cannot be filled is a `Failure` (`slotn`, `slota`, `slots`, …)
   where Mathematica leaves the slot in the body (deviation 15).
+- **`With`** *(step 9b, 2026-12-24)* puts the values of its variables into
+  its held body and evaluates it, as in Mathematica 15: values given with
+  `=` are evaluated first, in turn, those given with `:=` are not, and
+  each goes in as it is (a `Sequence` is not spliced). Several lists of
+  variables are nested `With`s (`With[{x = 1}, {y = x}, body]`). A
+  malformed list (`lvlist`, `lvws`, `lvset`, `dup`) is a `Failure`
+  before any value is evaluated, where Mathematica leaves the `With` as
+  it is (deviation 15).
+- **Free variables.** `Function` and `With` put a value in only where its
+  variable is free: not inside a scoping construct (`Function`, `With`,
+  `Module`, `Compile`, a rule or an assignment) that has it as a local
+  variable, except in the parts out of that construct's reach, its
+  initial values (`{y = init}`), a function's attributes and the left
+  side of a rule but for its pattern names and conditions:
+  `With[{x = 1}, Hold[With[{x = x}, x]]]` is `Hold[With[{x = 1}, x]]`,
+  `With[{x = 1}, Hold[f[x_, x] -> 2]]` is `Hold[f[x_, 1] -> 2]`. The
+  variables of an inner construct whose body has one free are renamed
+  with a `$` where they are introduced and in the body, and the renaming
+  goes on into the constructs inside whose body has a renamed one free:
+  `With[{x = 1}, Hold[Function[y, x + Function[z, y + z]]]]` is
+  `Hold[Function[y$, 1 + Function[z$, y$ + z$]]]`. Rule templates rename
+  the same way, but put values in everywhere ("Right sides"). One case differs
+  from Mathematica, on purpose: a rule whose pattern names include the
+  variable and whose condition mentions it, `With[{x = 1}, Hold[f[y_ /; y
+  > x, x_] -> 2]]`, stays as it is, where Mathematica gives `f[y$_ /; y$
+  > 1, x$_] -> 2`, which changes what the condition means.
 - **`Module`** renames its local symbols to new temporary symbols
   (`x$123`, numbered by `$ModuleNumber`), which carry the `Temporary`
   creation flag (RFC 0001). **`Block`** saves and restores values and
-  definitions. **`With`** substitutes into its held body. Nested scoping
-  constructs (`Function` with named parameters, `Module`, `With`) rename
-  their variables where Mathematica does.
+  definitions.
 - **Temporary symbols are collected** (RFC 0001). The symbol table keeps a
   count of the expression nodes of each temporary symbol (ordinary symbols
   are not counted). After each top-level evaluation, a temporary symbol
@@ -979,7 +1006,7 @@ deep inputs stop at 10⁴.
 | Peano addition by `//.`, n + 1 passes (10² / 10³) | 1.0 ms / 98 ms | 2.4 ms / 1.68 s |
 | `Cases[{f[0], g[1], …}, _f]` (10³ / 10⁵) | 61 µs / 5.0 ms | 74 µs / 7.4 ms |
 | `Count[f[f[…f[0]…]], _f, Infinity]` (10³ / 10⁴ deep) | 81 µs / 0.70 ms | 88 µs / 0.90 ms |
-| `{fu[0], …}`, `fu = Function[x, g[x, x]]` (10³ / 10⁵) *(2026-12-17)* | 297 µs / 28.6 ms | 396 µs / 28.5 ms |
+| `{fu[0], …}`, `fu = Function[x, g[x, x]]` (10³ / 10⁵) *(2026-12-24)* | 202 µs / 19.3 ms | 396 µs / 28.5 ms |
 | `{fs[0], …}`, `fs = g[#, #] &` (10³ / 10⁵) *(2026-12-17)* | 205 µs / 19.2 ms | 170 µs / 17.9 ms |
 
 These benchmarks found and fixed *(decided 2026-12-15)*: the small

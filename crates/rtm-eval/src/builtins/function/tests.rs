@@ -29,6 +29,8 @@ const CASES: &[(&str, &str)] = &[
     ("Function[x, Hold[Module[{y}, x + y]]][y]", "Hold[Module[{y$}, y + y$]]"),
     ("Function[x, Hold[y_ :> x + y]][y]", "Hold[y$_ :> y + y$]"),
     ("Function[x, Hold[Block[{y}, x + y]]][y]", "Hold[Block[{y}, y + y]]"),
+    ("Function[x, Hold[With[{x = x}, x]]][1]", "Hold[With[{x = 1}, x]]"),
+    ("Function[x, Hold[Module[{x = x}, x]]][1]", "Hold[Module[{x = 1}, x]]"),
     // Slots.
     ("(#^2 &)[3]", "9"),
     ("(# + #2 &)[1, 2, 3]", "3"),

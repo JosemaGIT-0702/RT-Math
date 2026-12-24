@@ -165,6 +165,17 @@ pub(crate) fn argument_count(f: SymbolId, given: usize, expected: usize) -> Fail
     }
 }
 
+/// The failure for a call of `f` with `given` arguments when `min` or more
+/// are expected: Mathematica's `argmu` (one given) or `argm`.
+pub(crate) fn argument_minimum(f: SymbolId, given: usize, min: usize) -> Failure {
+    let f_ = Expr::symbol(f);
+    if given == 1 {
+        Failure::new(f, "argmu", [f_, count(min)])
+    } else {
+        Failure::new(f, "argm", [f_, count(given), count(min)])
+    }
+}
+
 /// The failure for a call of `f` with `given` arguments when `min` to
 /// `max` are expected: Mathematica's `argt` (`min` or `max`) or `argb`
 /// (between `min` and `max`).

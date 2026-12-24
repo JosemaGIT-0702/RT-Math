@@ -15,7 +15,7 @@
 //!   parameter as a local variable; the local variables of a construct
 //!   whose body mentions a parameter are renamed with a `$`, so that no
 //!   value is captured: `Function[x, Function[y, x + y]][y]` is
-//!   `Function[y$, y + y$]` ([`Template::scoped`]).
+//!   `Function[y$, y + y$]` ([`substitute_scoped`]).
 //! - **Slots** `#n` take the `n`-th argument and `#0` the function itself,
 //!   `##n` the arguments from the `n`-th on, spliced (under `Hold` too),
 //!   and `#name` the value of the key `"name"` in an association given as
@@ -36,7 +36,7 @@
 use rtm_core::Attribute::{HoldAll, Protected};
 use rtm_core::{Attribute, Attributes, Expr, ExprKind, SymbolId, system};
 use rtm_num::{Integer, Number};
-use rtm_pattern::Template;
+use rtm_pattern::substitute_scoped;
 
 use super::{Builtin, Outcome, error};
 use crate::eval::{self, Evaluator, Stop};
@@ -164,10 +164,8 @@ pub(crate) fn applied(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome>
                 let spec = Expr::normal(system::List, names.iter().map(|&n| Expr::symbol(n)));
                 return Ok(Failure::new(system::Function, "fpct", [spec, e.clone()]).into());
             }
-            let template = Template::scoped(body, &names, &room).map_err(|_| Stop::StackLimit)?;
-            let value = template
-                .instantiate_values(&args[..names.len()], &room)
-                .ok_or(Stop::StackLimit)?;
+            let value = substitute_scoped(body, &names, &args[..names.len()], &room)
+                .map_err(|_| Stop::StackLimit)?;
             Ok(Outcome::Value(value))
         }
         Parameters::Slots => {
