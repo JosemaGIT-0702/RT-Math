@@ -55,6 +55,17 @@ impl fmt::Display for InvalidContext {
 
 impl std::error::Error for InvalidContext {}
 
+/// The context names of `path`, checked.
+fn checked_path<I>(path: I) -> Result<Box<[Box<str>]>, InvalidContext>
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+{
+    path.into_iter()
+        .map(|c| check_context(c.as_ref()).map(|()| c.as_ref().into()))
+        .collect()
+}
+
 fn check_context(name: &str) -> Result<(), InvalidContext> {
     let valid = name.strip_suffix('`').is_some_and(|parts| {
         parts.split('`').all(|part| {
@@ -94,14 +105,37 @@ impl Contexts {
         I::Item: AsRef<str>,
     {
         check_context(context)?;
-        let path = path
-            .into_iter()
-            .map(|c| check_context(c.as_ref()).map(|()| c.as_ref().into()))
-            .collect::<Result<_, _>>()?;
         Ok(Contexts {
             context: context.into(),
-            path,
+            path: checked_path(path)?,
         })
+    }
+
+    /// Sets `$Context` to `context`.
+    ///
+    /// # Errors
+    ///
+    /// If `context` is not a context name, as for [`new`](Self::new); then
+    /// nothing changes.
+    pub fn set_context(&mut self, context: &str) -> Result<(), InvalidContext> {
+        check_context(context)?;
+        self.context = context.into();
+        Ok(())
+    }
+
+    /// Sets `$ContextPath` to `path`.
+    ///
+    /// # Errors
+    ///
+    /// If a name is not a context, as for [`new`](Self::new); then nothing
+    /// changes.
+    pub fn set_path<I>(&mut self, path: I) -> Result<(), InvalidContext>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        self.path = checked_path(path)?;
+        Ok(())
     }
 
     /// `$Context`: where new symbols are created.
@@ -145,6 +179,18 @@ impl Contexts {
         full.push_str(&self.context);
         full.push_str(name);
         SymbolId::intern(&full)
+    }
+
+    /// The symbol a name means by the rules of [`resolve`](Self::resolve),
+    /// if it exists: none is created.
+    pub fn find(&self, name: &str) -> Option<SymbolId> {
+        if let Some(relative) = name.strip_prefix('`') {
+            return SymbolId::lookup(&format!("{}{relative}", self.context));
+        }
+        if name.contains('`') {
+            return SymbolId::lookup(name);
+        }
+        self.lookup_short(name)
     }
 
     /// The symbol a short name means, if it exists, without creating one.

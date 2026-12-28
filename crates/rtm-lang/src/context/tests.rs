@@ -130,3 +130,40 @@ fn short_or_full_names() {
     assert!(!ctx("TRes6`", &["System`"]).prints_short(pi));
     assert!(ctx("TRes6`", &["System`"]).prints_short(id("TRes6`aπ")));
 }
+
+#[test]
+fn setting_contexts() {
+    let mut ctx = ctx("TRes7`", &["System`"]);
+    ctx.set_context("TRes7A`").unwrap();
+    ctx.set_path(["TRes7B`", "System`", "System`"]).unwrap();
+    assert_eq!(ctx.context(), "TRes7A`");
+    assert_eq!(
+        ctx.path().collect::<Vec<_>>(),
+        ["TRes7B`", "System`", "System`"]
+    );
+    // A name that is not a context changes nothing.
+    assert_eq!(ctx.set_context("bad"), Err(InvalidContext("bad".into())));
+    assert!(ctx.set_path(["TRes7C`", "bad"]).is_err());
+    assert_eq!(ctx.context(), "TRes7A`");
+    assert_eq!(
+        ctx.path().collect::<Vec<_>>(),
+        ["TRes7B`", "System`", "System`"]
+    );
+}
+
+#[test]
+fn finding_names() {
+    let ctx = ctx("TRes8`", &["System`", "TRes8A`"]);
+    let in_path = id("TRes8A`x");
+    let own = id("TRes8`y");
+    assert_eq!(ctx.find("Sin"), Some(system::Sin));
+    assert_eq!(ctx.find("x"), Some(in_path));
+    assert_eq!(ctx.find("y"), Some(own));
+    assert_eq!(ctx.find("`y"), Some(own));
+    assert_eq!(ctx.find("TRes8A`x"), Some(in_path));
+    // Nothing is created.
+    for name in ["z", "`z", "TRes8B`z", "a b"] {
+        assert_eq!(ctx.find(name), None, "{name}");
+    }
+    assert_eq!(SymbolId::lookup("TRes8`z"), None);
+}

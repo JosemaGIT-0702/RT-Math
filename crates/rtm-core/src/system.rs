@@ -119,6 +119,10 @@ system_symbols! {
     // Scoping.
     Module, With, Block, Compile, DollarModuleNumber = "$ModuleNumber",
 
+    // Contexts.
+    Begin, End, BeginPackage, EndPackage, Context, DollarContext = "$Context",
+    DollarContextPath = "$ContextPath",
+
     // Functions and parts.
     Function, Slot, SlotSequence, Map, MapAll, Apply, MapApply, Composition,
     RightComposition, Part, Span, All, Out, MessageName, General, Get, Put, PutAppend,

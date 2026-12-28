@@ -58,6 +58,11 @@ impl Default for Settings {
 pub(crate) struct Session {
     /// `$Context` and `$ContextPath`.
     pub(crate) contexts: Contexts,
+    /// The contexts each `Begin` left, the last one's last, for `End`.
+    pub(crate) begun: Vec<Box<str>>,
+    /// The contexts as each `BeginPackage` found them, with its package's
+    /// context, the last one's last, for `EndPackage`.
+    pub(crate) packages: Vec<(Contexts, Box<str>)>,
     /// The stamp of expressions evaluated under the current definitions;
     /// a fresh one whenever a definition, attribute or value changes.
     pub(crate) stamp: EvalStamp,
@@ -77,6 +82,8 @@ impl Session {
         let stamp = EvalStamp::fresh();
         Session {
             contexts: Contexts::default(),
+            begun: Vec::new(),
+            packages: Vec::new(),
             stamp,
             settings: Settings::default(),
             abort,

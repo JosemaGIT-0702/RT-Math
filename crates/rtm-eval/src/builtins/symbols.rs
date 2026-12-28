@@ -12,7 +12,7 @@
 use rtm_core::Attribute::{HoldAll, Locked, Protected};
 use rtm_core::{Attributes, Expr, ExprKind, SymbolId, system};
 
-use super::assignment::Limit;
+use super::assignment::Setting;
 use super::{Builtin, MessageText, Outcome, error};
 use crate::definitions::Place;
 use crate::eval::{self, Evaluator};
@@ -74,7 +74,7 @@ fn clear_symbols(ev: &mut Evaluator<'_>, e: &Expr, f: SymbolId) -> eval::Result<
         }
     }
     for &id in &ids {
-        if Limit::of(id).is_some() {
+        if Setting::of(id).is_some() {
             continue;
         }
         let attributes = ev.session.symbols.attributes(id);
@@ -86,8 +86,8 @@ fn clear_symbols(ev: &mut Evaluator<'_>, e: &Expr, f: SymbolId) -> eval::Result<
         }
     }
     for id in ids {
-        if let Some(limit) = Limit::of(id) {
-            limit.reset(&mut ev.session.settings);
+        if let Some(setting) = Setting::of(id) {
+            setting.reset(ev.session);
             continue;
         }
         if all {

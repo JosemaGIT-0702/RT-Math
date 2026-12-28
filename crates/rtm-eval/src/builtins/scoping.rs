@@ -33,7 +33,8 @@
 //! given their values, then gives them back what they had and evaluates
 //! the body's value again. The values given with `=` are evaluated first,
 //! with the outer variables in view. A session setting such as
-//! `$RecursionLimit` is set back to its default instead, then to its value.
+//! `$RecursionLimit` or `$Context` is set back to its default instead,
+//! then to its value.
 //! The built-in code of a symbol stays.
 //!
 //! A malformed list of variables is an error (RFC 0002, deviation 15),
@@ -43,7 +44,7 @@ use rtm_core::Attribute::{HoldAll, Locked, Protected};
 use rtm_core::{EvalStamp, Expr, SymbolId, system};
 use rtm_pattern::substitute_scoped;
 
-use super::assignment::Limit;
+use super::assignment::Setting;
 use super::{Builtin, MessageText, Outcome, error};
 use crate::definitions::{Place, Rule};
 use crate::eval::{self, Evaluator, Stop};
@@ -202,24 +203,28 @@ fn block(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
         });
     }
     let session = &mut *ev.session;
+    // The settings as they were, if a variable is one.
+    let before = variables
+        .iter()
+        .any(|v| Setting::of(v.name).is_some())
+        .then(|| (session.settings, session.contexts.clone()));
     let saved: Vec<_> = variables
         .iter()
         .map(|v| {
-            let limit = Limit::of(v.name).map(|limit| {
-                let was = limit.get(&session.settings);
-                limit.reset(&mut session.settings);
-                (limit, was)
-            });
-            (v.name, session.symbols.take(v.name), limit)
+            let setting = Setting::of(v.name);
+            if let Some(setting) = setting {
+                setting.reset(session);
+            }
+            (v.name, session.symbols.take(v.name), setting)
         })
         .collect();
     session.stamp = EvalStamp::fresh();
     let value = local(ev, &variables, values, body);
     let session = &mut *ev.session;
-    for (id, definitions, limit) in saved {
+    for (id, definitions, setting) in saved {
         session.symbols.put_back(id, definitions);
-        if let Some((limit, was)) = limit {
-            limit.put(&mut session.settings, was);
+        if let (Some(setting), Some((settings, contexts))) = (setting, &before) {
+            setting.restore(session, settings, contexts);
         }
     }
     session.stamp = EvalStamp::fresh();
@@ -240,8 +245,8 @@ fn local(
     let room = ev.room();
     for (v, value) in variables.iter().zip(values) {
         let Some(value) = value else { continue };
-        if let Some(limit) = Limit::of(v.name) {
-            if let Err(failure) = limit.set(&mut ev.session.settings, &value) {
+        if let Some(setting) = Setting::of(v.name) {
+            if let Err(failure) = setting.set(ev.session, &value) {
                 return Ok(Err(failure));
             }
             continue;

@@ -20,6 +20,7 @@ mod arithmetic;
 mod assignment;
 mod association;
 mod attributes;
+mod contexts;
 mod control;
 mod elementary;
 mod expand;
@@ -103,6 +104,7 @@ const TABLE: &[&[Builtin]] = &[
     structure::BUILTINS,
     arithmetic::BUILTINS,
     control::BUILTINS,
+    contexts::BUILTINS,
     attributes::BUILTINS,
     association::BUILTINS,
     messages::BUILTINS,

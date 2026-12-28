@@ -34,13 +34,14 @@
 
 use rtm_core::Attribute::{HoldAll, HoldFirst, Protected, ReadProtected, SequenceHold};
 use rtm_core::{Expr, ExprKind, SymbolId, system};
+use rtm_lang::Contexts;
 
 use super::values;
 use super::{Builtin, MessageText, Outcome, Value, error};
 use crate::definitions::{self, Place, Rule, Rules};
 use crate::eval::{self, Evaluator};
 use crate::failure::{Failure, argument_count, count, pattern_failure};
-use crate::session::Settings;
+use crate::session::{Session, Settings};
 
 const SET: &[MessageText] = &[
     error("setraw", "Cannot assign to raw object `1`."),
@@ -295,9 +296,9 @@ fn assign(
         Err(failure) => return Ok(Err(failure)),
     };
     let places = match target {
-        Target::Limit(limit) => {
+        Target::Setting(setting) => {
             let value = evaluated(ev, rhs, how)?;
-            return Ok(limit.set(&mut ev.session.settings, &value));
+            return Ok(setting.set(ev.session, &value));
         }
         Target::Values(id, place) => {
             let value = evaluated(ev, rhs, how)?;
@@ -442,7 +443,7 @@ fn remove(ev: &mut Evaluator<'_>, lhs: &Expr, how: How) -> eval::Result<Result<(
         Err(failure) => return Ok(Err(failure)),
     };
     match target {
-        Target::Limit(limit) => limit.reset(&mut ev.session.settings),
+        Target::Setting(setting) => setting.reset(ev.session),
         Target::Values(id, place) => ev.session.clear(id, &[place]),
         Target::Rules(places) => {
             let room = ev.room();
@@ -464,8 +465,8 @@ fn remove(ev: &mut Evaluator<'_>, lhs: &Expr, how: How) -> eval::Result<Result<(
 /// Where an assignment to a left side goes.
 #[derive(Debug, Clone)]
 enum Target {
-    /// A session limit.
-    Limit(Limit),
+    /// A session setting.
+    Setting(Setting),
     /// All the rules of a symbol at a place: `DownValues[f] = …`.
     Values(SymbolId, Place),
     /// A rule for each of these symbols, at these places.
@@ -494,7 +495,7 @@ fn target(
     };
     let protected = |id| ev.session.symbols.attributes(id).contains(Protected);
     let refused = match &target {
-        Target::Limit(_) => None,
+        Target::Setting(_) => None,
         Target::Values(id, _) => Some(*id).filter(|&id| protected(id)),
         Target::Rules(places) => places
             .iter()
@@ -518,8 +519,8 @@ fn plain(core: &Expr, wrapped: bool, how: How) -> Result<Target, Failure> {
     let one = |id, place| Ok(Target::Rules(vec![(id, place)]));
     let head = match core.kind() {
         ExprKind::Symbol(id) => {
-            return match Limit::of(id) {
-                Some(limit) if !wrapped => Ok(Target::Limit(limit)),
+            return match Setting::of(id) {
+                Some(setting) if !wrapped => Ok(Target::Setting(setting)),
                 _ => one(id, Place::Own),
             };
         }
@@ -630,6 +631,72 @@ fn unwrapped(mut e: &Expr) -> (&Expr, bool) {
     }
 }
 
+/// A setting of the session, assigned as a variable: a limit or a
+/// counter (`$RecursionLimit = 20`), `$Context` or `$ContextPath`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Setting {
+    Limit(Limit),
+    Context,
+    ContextPath,
+}
+
+impl Setting {
+    /// The setting `id` names, if it names one.
+    pub(super) fn of(id: SymbolId) -> Option<Setting> {
+        match id {
+            system::DollarContext => Some(Setting::Context),
+            system::DollarContextPath => Some(Setting::ContextPath),
+            _ => Limit::of(id).map(Setting::Limit),
+        }
+    }
+
+    /// Sets it to `value`; the failure if it cannot take it, and then
+    /// nothing changes.
+    pub(super) fn set(self, session: &mut Session, value: &Expr) -> Result<(), Failure> {
+        let set = match self {
+            Setting::Limit(limit) => return limit.set(&mut session.settings, value),
+            Setting::Context => value
+                .as_str()
+                .is_some_and(|c| session.contexts.set_context(c).is_ok()),
+            Setting::ContextPath => {
+                let path: Option<Vec<&str>> = value
+                    .has_head(system::List)
+                    .then(|| value.args().iter().map(Expr::as_str).collect())
+                    .flatten();
+                path.is_some_and(|path| session.contexts.set_path(path).is_ok())
+            }
+        };
+        if set {
+            return Ok(());
+        }
+        let (symbol, tag) = match self {
+            Setting::Context => (system::DollarContext, "cxset"),
+            _ => (system::DollarContextPath, "cxlist"),
+        };
+        let params = [Expr::symbol(symbol), value.clone(), Expr::string("`")];
+        Err(Failure::new(symbol, tag, params))
+    }
+
+    /// Sets it back to its default.
+    pub(super) fn reset(self, session: &mut Session) {
+        self.restore(session, &Settings::default(), &Contexts::default());
+    }
+
+    /// Gives it back the value it has in `settings` and `contexts`, taken
+    /// from the session before (`Block`).
+    pub(super) fn restore(self, session: &mut Session, settings: &Settings, contexts: &Contexts) {
+        let restored = match self {
+            Setting::Limit(limit) => {
+                limit.put(&mut session.settings, limit.get(settings));
+                Ok(())
+            }
+            Setting::Context => session.contexts.set_context(contexts.context()),
+            Setting::ContextPath => session.contexts.set_path(contexts.path()),
+        };
+        restored.expect("a value the session had");
+    }
+}
+
 /// A limit or a counter of the session, assigned as a variable:
 /// `$RecursionLimit = 20`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -645,7 +712,7 @@ pub(super) enum Limit {
 
 impl Limit {
     /// The limit `id` names, if it names one.
-    pub(super) fn of(id: SymbolId) -> Option<Limit> {
+    fn of(id: SymbolId) -> Option<Limit> {
         Some(match id {
             system::DollarRecursionLimit => Limit::Recursion,
             system::DollarIterationLimit => Limit::Iteration,
@@ -677,7 +744,7 @@ impl Limit {
     }
 
     /// Its value in `settings`; `u64::MAX` for no limit.
-    pub(super) fn get(self, settings: &Settings) -> u64 {
+    fn get(self, settings: &Settings) -> u64 {
         let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         match self {
             Limit::Recursion => wide(settings.recursion_limit),
@@ -688,7 +755,7 @@ impl Limit {
         }
     }
 
-    pub(super) fn put(self, settings: &mut Settings, n: u64) {
+    fn put(self, settings: &mut Settings, n: u64) {
         let narrow = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
         match self {
             Limit::Recursion => settings.recursion_limit = narrow(n),
@@ -709,7 +776,7 @@ impl Limit {
 
     /// Sets it to `value`, an integer at least [`min`](Self::min) or
     /// `Infinity`; for `$ModuleNumber`, a positive machine integer.
-    pub(super) fn set(self, settings: &mut Settings, value: &Expr) -> Result<(), Failure> {
+    fn set(self, settings: &mut Settings, value: &Expr) -> Result<(), Failure> {
         if self == Limit::ModuleNumber {
             let n = value
                 .as_number()
@@ -747,11 +814,6 @@ impl Limit {
                 Err(Failure::new(symbol, "limset", params))
             }
         }
-    }
-
-    /// Sets it back to its default.
-    pub(super) fn reset(self, settings: &mut Settings) {
-        self.put(settings, self.get(&Settings::default()));
     }
 }
 

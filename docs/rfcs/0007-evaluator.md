@@ -668,6 +668,27 @@ arguments as a `Sequence`, and the whole expression is never deleted.
   statement is parsed with the session's current contexts, so ``Begin["a`"]``
   changes how the next statement reads. The REPL's highlighter, completer
   and input validator read the session's contexts instead of their own copy.
+  *Implemented as (step 9f, 2026-12-28), as in Mathematica 15:* `Begin`
+  makes a context current and `End[]` goes back, giving the context it
+  ends; `BeginPackage` makes a context current with only it and
+  ``System` `` on the path, and `EndPackage[]` goes back to the contexts
+  before, with the package's context first on the path, once. A context
+  starting with a backtick is relative to the current one. A statement is
+  read whole before it is evaluated, so in ``Begin["a`"]; x`` the `x` is
+  still ``Global`x``. `Context[x]` (`HoldFirst`) is the context of a
+  symbol, or of the symbol a name means if it exists (`notfound`
+  otherwise); `Context[]` is `$Context`. `$Context` and `$ContextPath`
+  are assigned as variables (`cxset`, `cxlist`), set back to their
+  defaults by `=.`, and by `Block` before it gives them its values, like
+  the session's limits. Malformed calls fail with Mathematica's messages
+  (`cxt`, `noctx`, `argx`, …). *Deviations and later steps (2026-12-28):*
+  a value `$Context` cannot take is refused, where Mathematica takes
+  ``"`a`"`` as it is; `Clear` sets them back to their defaults, where
+  Mathematica refuses (`Clear::spsym`), as for `$ModuleNumber`;
+  `BeginPackage` with needed packages and `$Packages` come with `Needs`
+  (step 12), and until then a second argument fails (`argx`); results
+  print with the default contexts until the REPL reads the session's (step
+  11).
 
 ### Messages and failures
 
