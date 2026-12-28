@@ -16,6 +16,14 @@ use rtm_core::{Attributes, Expr, SymbolId, system};
 use crate::builtins::{DEFAULTS, REGISTRY};
 use crate::definitions::{Definitions, Place, Rule, Rules};
 
+/// The attributes and definitions of a symbol, taken away by
+/// [`Symbols::take`].
+#[derive(Debug)]
+pub(crate) struct Saved {
+    attributes: Attributes,
+    definitions: Option<Box<Definitions>>,
+}
+
 /// The per-symbol state of a session, indexed by symbol id.
 #[derive(Debug, Clone)]
 pub(crate) struct Symbols {
@@ -116,6 +124,28 @@ impl Symbols {
             self.temporaries.insert(id);
         }
         self.definitions[i].get_or_insert_default()
+    }
+
+    /// Takes the attributes and definitions of `id` away, leaving it
+    /// without any, for [`put_back`](Self::put_back) (`Block`).
+    pub(crate) fn take(&mut self, id: SymbolId) -> Saved {
+        let i = id.index();
+        Saved {
+            attributes: self.attributes.get_mut(i).map_or(Attributes::EMPTY, |a| {
+                std::mem::replace(a, Attributes::EMPTY)
+            }),
+            definitions: self.definitions.get_mut(i).and_then(Option::take),
+        }
+    }
+
+    /// Gives `id` back what [`take`](Self::take) took, dropping what it
+    /// got meanwhile.
+    pub(crate) fn put_back(&mut self, id: SymbolId, saved: Saved) {
+        self.set_attributes(id, saved.attributes);
+        // Without a slot, it had no definitions to give back.
+        if let Some(d) = self.definitions.get_mut(id.index()) {
+            *d = saved.definitions;
+        }
     }
 
     /// Removes the definitions of `id` at `places`; whether it had any.

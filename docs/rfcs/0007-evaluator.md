@@ -615,7 +615,25 @@ arguments as a `Sequence`, and the whole expression is never deleted.
   (`$ModuleNumber::set` otherwise); `Unset` and `Clear` set it back to
   1, where Mathematica refuses `Clear` (`Clear::spsym`). A malformed list
   (`lvlist`, `lvsym`, `lvset`, `dup`) is a `Failure`, as for `With`.
-- **`Block`** saves and restores values and definitions.
+- **`Block`** saves and restores values and definitions. *Implemented as
+  (step 9e, 2026-12-24), as in Mathematica 15:* the values given with
+  `=` are evaluated first, all with the outer variables in view
+  (`Block[{x = 2, y = x}, y]` is the outer `x`); then each variable loses
+  its attributes and definitions (`Protected` too, so `Block[{Sin}, Sin[1]
+  = 3; Sin[1]]` is 3), takes its value, and the body is evaluated. On
+  every way out, a failure or a stopped evaluation included, the
+  variables get back what they had, with a fresh stamp, and the body's
+  value is evaluated again (`x = 5; Block[{x}, x]` is 5). A session
+  setting (`$RecursionLimit`, `$IterationLimit`, `$MatchStepLimit`,
+  `$MaxResultSize`, `$ModuleNumber`) is set back to its default and then
+  to its value; a limit reached inside reports the value in force there.
+  `Block` is not a scoping construct for `Function`, `With` or rules.
+  Malformed lists fail as for `Module`, and a `Locked` variable with
+  `lockv` or `lockt`. *Deviations (2026-12-24):* a value a setting cannot
+  take is a `Failure` (deviation 15), where Mathematica goes on with the
+  default; and the built-in code of a symbol stays, where Mathematica
+  keeps it for some symbols (`Block[{Plus}, 1 + 1]` is 2) and not others
+  (`Block[{Sin}, Sin[0]]` stays as it is).
 - **Temporary symbols are collected** (RFC 0001). The symbol table keeps a
   count of the expression nodes of each temporary symbol (ordinary symbols
   are not counted). After each top-level evaluation, a temporary symbol

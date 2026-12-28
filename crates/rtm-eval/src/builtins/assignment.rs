@@ -677,7 +677,7 @@ impl Limit {
     }
 
     /// Its value in `settings`; `u64::MAX` for no limit.
-    fn get(self, settings: &Settings) -> u64 {
+    pub(super) fn get(self, settings: &Settings) -> u64 {
         let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         match self {
             Limit::Recursion => wide(settings.recursion_limit),
@@ -688,7 +688,7 @@ impl Limit {
         }
     }
 
-    fn put(self, settings: &mut Settings, n: u64) {
+    pub(super) fn put(self, settings: &mut Settings, n: u64) {
         let narrow = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
         match self {
             Limit::Recursion => settings.recursion_limit = narrow(n),
@@ -709,7 +709,7 @@ impl Limit {
 
     /// Sets it to `value`, an integer at least [`min`](Self::min) or
     /// `Infinity`; for `$ModuleNumber`, a positive machine integer.
-    fn set(self, settings: &mut Settings, value: &Expr) -> Result<(), Failure> {
+    pub(super) fn set(self, settings: &mut Settings, value: &Expr) -> Result<(), Failure> {
         if self == Limit::ModuleNumber {
             let n = value
                 .as_number()

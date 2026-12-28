@@ -73,6 +73,7 @@ impl Host for Evaluator<'_> {
         self.check_stack()?;
         self.match_steps += 1;
         if self.match_steps > self.session.settings.match_step_limit {
+            self.stopped_with = Some(self.session.settings);
             return Err(Stop::MatchStepLimit);
         }
         if self.match_steps.is_multiple_of(ABORT_CHECKS) {

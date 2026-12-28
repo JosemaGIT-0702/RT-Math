@@ -47,7 +47,7 @@ use crate::builtins::{
 };
 use crate::definitions::{self, Place};
 use crate::failure::{Failure, Severity, location};
-use crate::session::Session;
+use crate::session::{Session, Settings};
 
 use limits::StackGuard;
 pub(crate) use limits::{MESSAGES, Stop};
@@ -78,6 +78,9 @@ pub(crate) struct Evaluator<'s> {
     path: Vec<*const ()>,
     /// The innermost expression being evaluated when a limit was reached.
     stopped_at: Option<Expr>,
+    /// The settings when a limit was reached: a `Block` may have set them
+    /// back by the time the failure is made.
+    stopped_with: Option<Settings>,
     /// How deeply evaluations nest, as `$RecursionLimit` counts them.
     recursion: usize,
     /// The steps of the match in progress, for `$MatchStepLimit`.
@@ -95,13 +98,14 @@ impl<'s> Evaluator<'s> {
             source,
             path: Vec::new(),
             stopped_at: None,
+            stopped_with: None,
             recursion: 0,
             match_steps: 0,
             stack: StackGuard::here(),
         };
         match ev.evaluate(e) {
             Ok(value) => value,
-            Err(stop) => match stop.failure(&ev.session.settings) {
+            Err(stop) => match stop.failure(&ev.stopped_with.unwrap_or(ev.session.settings)) {
                 None => Expr::symbol(system::DollarAborted),
                 Some(failure) => {
                     let at = ev.stopped_at.take().unwrap_or_else(|| e.clone());
@@ -235,6 +239,7 @@ impl<'s> Evaluator<'s> {
             // 20th rule applied.
             iterations += 1;
             if iterations >= self.session.settings.iteration_limit {
+                self.stopped_with = Some(self.session.settings);
                 return Err(Stop::IterationLimit);
             }
             if next.is_evaluated(stamp) {
@@ -513,6 +518,7 @@ impl<'s> Evaluator<'s> {
     fn deeper(&mut self) -> Result<()> {
         self.recursion += 1;
         if self.recursion > self.session.settings.recursion_limit {
+            self.stopped_with = Some(self.session.settings);
             return Err(Stop::RecursionLimit);
         }
         Ok(())

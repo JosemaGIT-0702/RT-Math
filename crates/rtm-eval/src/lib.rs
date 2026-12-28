@@ -80,7 +80,8 @@
 //! parameters or slots, `With` and `Module`, their variables put in where
 //! they are free and scoping constructs inside renamed as in Mathematica,
 //! `Module`'s temporary symbols numbered by `$ModuleNumber` and collected
-//! after each statement when nothing refers to them.
+//! after each statement when nothing refers to them; and `Block`, which
+//! clears its variables and session settings for the time of its body.
 //! Operator
 //! forms (`ReplaceAll[rules]`) come later, `Off`, `On`, `Quiet` and
 //! `Check` with step 10.

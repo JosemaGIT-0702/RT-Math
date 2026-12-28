@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Scoping constructs (RFC 0007, "Scoping and contexts"), as in
-//! Mathematica 15: `With` and `Module`.
+//! Mathematica 15: `With`, `Module` and `Block`.
 //!
 //! `With[{x = v, y := w, …}, body]` puts the values of its variables into
 //! its held body, then evaluates it. The values given with `=` are
@@ -28,13 +28,22 @@
 //! before the symbols are made; with `:=`, as it is. The symbols are
 //! `Temporary`.
 //!
+//! `Block[{x, y = v, z := w, …}, body]` evaluates its body with the
+//! variables themselves cleared, without attributes or definitions, and
+//! given their values, then gives them back what they had and evaluates
+//! the body's value again. The values given with `=` are evaluated first,
+//! with the outer variables in view. A session setting such as
+//! `$RecursionLimit` is set back to its default instead, then to its value.
+//! The built-in code of a symbol stays.
+//!
 //! A malformed list of variables is an error (RFC 0002, deviation 15),
 //! where Mathematica leaves the construct as it is.
 
-use rtm_core::Attribute::{HoldAll, Protected};
-use rtm_core::{Expr, SymbolId, system};
+use rtm_core::Attribute::{HoldAll, Locked, Protected};
+use rtm_core::{EvalStamp, Expr, SymbolId, system};
 use rtm_pattern::substitute_scoped;
 
+use super::assignment::Limit;
 use super::{Builtin, MessageText, Outcome, error};
 use crate::definitions::{Place, Rule};
 use crate::eval::{self, Evaluator, Stop};
@@ -53,6 +62,13 @@ pub(super) const BUILTINS: &[Builtin] = &[
         attributes: &[HoldAll, Protected],
         messages: &[LVLIST, LVSYM, LVSET, DUP],
         function: Some(module),
+        value: None,
+    },
+    Builtin {
+        symbol: system::Block,
+        attributes: &[HoldAll, Protected],
+        messages: &[LVLIST, LVSYM, LVSET, DUP, LOCKV, LOCKT],
+        function: Some(block),
         value: None,
     },
 ];
@@ -74,6 +90,14 @@ const LVSET: MessageText = error(
 const DUP: MessageText = error(
     "dup",
     "Duplicate local variable `1` found in local variable specification `2`.",
+);
+const LOCKV: MessageText = error(
+    "lockv",
+    "Cannot localize locked symbol `1` in local variable specification `2`.",
+);
+const LOCKT: MessageText = error(
+    "lockt",
+    "Cannot localize locked symbol `1` in assignment `2` from local variable specification `3`.",
 );
 
 /// `With[spec, body]`: the body with the values of the variables put in,
@@ -147,6 +171,89 @@ fn module(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
     Ok(Outcome::Value(value))
 }
 
+/// `Block[spec, body]`: the value of the body evaluated with the
+/// variables cleared and given their values, to be evaluated again once
+/// they have back what they had.
+fn block(ev: &mut Evaluator<'_>, e: &Expr) -> eval::Result<Outcome> {
+    let args = e.args();
+    let [spec, body] = args else {
+        return Ok(argument_count(system::Block, args.len(), 2).into());
+    };
+    let variables = match variables(system::Block, spec) {
+        Ok(variables) => variables,
+        Err(failure) => return Ok(failure.into()),
+    };
+    for (v, item) in variables.iter().zip(spec.args()) {
+        if ev.session.symbols.attributes(v.name).contains(Locked) {
+            let name = Expr::symbol(v.name);
+            let failure = match v.value {
+                None => Failure::new(system::Block, "lockv", [name, spec.clone()]),
+                Some(_) => Failure::new(system::Block, "lockt", [name, item.clone(), spec.clone()]),
+            };
+            return Ok(failure.into());
+        }
+    }
+    let mut values = Vec::with_capacity(variables.len());
+    for v in &variables {
+        values.push(match v.value {
+            Some(Value::Delayed(value)) => Some(value.clone()),
+            Some(Value::Now(value)) => Some(ev.evaluate_nested(value)?),
+            None => None,
+        });
+    }
+    let session = &mut *ev.session;
+    let saved: Vec<_> = variables
+        .iter()
+        .map(|v| {
+            let limit = Limit::of(v.name).map(|limit| {
+                let was = limit.get(&session.settings);
+                limit.reset(&mut session.settings);
+                (limit, was)
+            });
+            (v.name, session.symbols.take(v.name), limit)
+        })
+        .collect();
+    session.stamp = EvalStamp::fresh();
+    let value = local(ev, &variables, values, body);
+    let session = &mut *ev.session;
+    for (id, definitions, limit) in saved {
+        session.symbols.put_back(id, definitions);
+        if let Some((limit, was)) = limit {
+            limit.put(&mut session.settings, was);
+        }
+    }
+    session.stamp = EvalStamp::fresh();
+    Ok(match value? {
+        Ok(value) => Outcome::Value(value),
+        Err(failure) => failure.into(),
+    })
+}
+
+/// `Block`'s body evaluated once its variables, cleared, have their
+/// `values`; the failure of a value a setting cannot take.
+fn local(
+    ev: &mut Evaluator<'_>,
+    variables: &[Variable<'_>],
+    values: Vec<Option<Expr>>,
+    body: &Expr,
+) -> eval::Result<Result<Expr, Failure>> {
+    let room = ev.room();
+    for (v, value) in variables.iter().zip(values) {
+        let Some(value) = value else { continue };
+        if let Some(limit) = Limit::of(v.name) {
+            if let Err(failure) = limit.set(&mut ev.session.settings, &value) {
+                return Ok(Err(failure));
+            }
+            continue;
+        }
+        let rule = Rule::new(&Expr::symbol(v.name), &value, &room).map_err(|_| Stop::StackLimit)?;
+        ev.session
+            .define(v.name, Place::Own, rule, &room)
+            .map_err(|_| Stop::StackLimit)?;
+    }
+    ev.evaluate_nested(body).map(Ok)
+}
+
 /// New temporary symbols for the variables `names`, numbered by
 /// `$ModuleNumber`: the first number from it on for which none of their
 /// names exists, after which it goes on.
@@ -197,13 +304,13 @@ enum Value<'a> {
 }
 
 /// The variables of `spec`, the list of local variables of a call of `f`,
-/// or the failure of a malformed one. `Module`'s may have no value;
-/// `With`'s must.
+/// or the failure of a malformed one. `Module`'s and `Block`'s may have
+/// no value; `With`'s must.
 fn variables(f: SymbolId, spec: &Expr) -> Result<Vec<Variable<'_>>, Failure> {
     if !spec.has_head(system::List) {
         return Err(Failure::new(f, "lvlist", [spec.clone()]));
     }
-    let bare = f == system::Module;
+    let bare = f != system::With;
     let mut variables: Vec<Variable<'_>> = Vec::with_capacity(spec.args().len());
     for v in spec.args() {
         let (lhs, value) = match v.args() {

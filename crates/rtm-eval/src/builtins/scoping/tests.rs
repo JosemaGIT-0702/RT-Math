@@ -301,3 +301,116 @@ fn temporaries_are_collected() {
     value(&k, "Clear[u]");
     assert!(!exists(&k, "b$5700"));
 }
+
+/// Input and Mathematica 15's result in `InputForm`.
+#[rustfmt::skip]
+const BLOCKS: &[(&str, &str)] = &[
+    // The body's value is evaluated again once the variables are back.
+    ("bx = 5; Block[{bx}, bx]", "5"),
+    ("bx = 5; Block[{bx}, Hold[bx]]", "Hold[bx]"),
+    ("bx = 5; Block[{bx}, Hold[Evaluate[bx]]]", "Hold[bx]"),
+    ("bx = 5; Block[{bx}, Unevaluated[bx]]", "5"),
+    ("bf[1] = 2; Block[{bf}, {bf[1]}]", "{2}"),
+    ("bf[1] = 2; Block[{bf}, {bf[1], Attributes[bf]}]", "{2, {}}"),
+    // Values: given with `=`, evaluated first, all with the outer
+    // variables in view; with `:=`, as they are.
+    ("bx = 5; Block[{bx = bx + 1}, bx]", "6"),
+    ("bx = 5; Block[{bx = 2, by = bx}, by]", "5"),
+    ("bx = 5; {Block[{bx = 1}, bx = 2; bx], bx}", "{2, 5}"),
+    ("bx = 5; Block[{bx = 1}, Hold[Evaluate[OwnValues[bx]]]]", "Hold[{HoldPattern[bx] :> 1}]"),
+    ("bx = 5; Block[{bx := 1 + 1}, Hold[Evaluate[OwnValues[bx]]]]", "Hold[{HoldPattern[bx] :> 1 + 1}]"),
+    ("bx = 5; Block[{bx}, Hold[Evaluate[OwnValues[bx]]]]", "Hold[{}]"),
+    ("bx = 5; Block[{bx}, bx = 7; Block[{bx = 8}, bx]]", "8"),
+    // Every definition and attribute goes, and comes back.
+    ("bf[1] = 2; SetAttributes[bf, Listable]; Block[{bf}, Hold[Evaluate[{bf[1], Attributes[bf]}]]]", "Hold[{bf[1], {}}]"),
+    ("bf[1] = 2; SetAttributes[bf, Listable]; Block[{bf}, bf[1] = 3]; {bf[1], Attributes[bf]}", "{2, {Listable}}"),
+    ("bg /: bh[bg] = 3; Block[{bg}, Hold[Evaluate[bh[bg]]]]", "Hold[bh[bg]]"),
+    ("bf::m = \"hi\"; Block[{bf}, Hold[Evaluate[Messages[bf]]]]", "Hold[{}]"),
+    ("bf::m = \"hi\"; Messages[bf]", "{HoldPattern[bf::m] :> \"hi\"}"),
+    ("Block[{Sin}, Hold[Evaluate[{Attributes[Sin], Sin[1] = 3; Sin[1]}]]]", "Hold[{{}, 3}]"),
+    ("Sin[1]", "Sin[1]"),
+    ("Attributes[Sin]", "{Listable, NumericFunction, Protected}"),
+    // Settings: set back to their default, then to the value.
+    ("Block[{$RecursionLimit = 50}, Block[{$RecursionLimit}, Hold[Evaluate[$RecursionLimit]]]]", "Hold[1024]"),
+    ("Block[{$IterationLimit = 50}, Block[{$IterationLimit}, Hold[Evaluate[$IterationLimit]]]]", "Hold[4096]"),
+    ("Block[{$RecursionLimit = 50}, $RecursionLimit = 60; $RecursionLimit]", "60"),
+    ("{Block[{$RecursionLimit = 50}, 0], $RecursionLimit}", "{0, 1024}"),
+    ("$ModuleNumber = 6000; Block[{$ModuleNumber}, Hold[Evaluate[$ModuleNumber]]]", "Hold[1]"),
+    ("$ModuleNumber = 6001; Block[{$ModuleNumber = 6100}, Module[{z}, Hold[z]]]", "Hold[z$6100]"),
+    ("$ModuleNumber = 6002; Block[{$ModuleNumber = 6200}, 0]; $ModuleNumber", "6002"),
+    // Not a scoping construct: nothing is renamed.
+    ("With[{bx = 1}, Hold[Block[{bx}, bx]]]", "Hold[Block[{1}, 1]]"),
+    ("$ModuleNumber = 6300; Module[{bx}, Hold[Block[{bx}, bx]]]", "Hold[Block[{bx$6300}, bx$6300]]"),
+    ("Block[{}, 1 + 1]", "2"),
+];
+
+#[test]
+fn block_localizes_as_in_mathematica() {
+    let k = kernel(&[]);
+    let wrong: Vec<String> = BLOCKS
+        .iter()
+        .filter_map(|&(input, expected)| {
+            let got = value(&k, &format!("ClearAll[bx, by, bf, bg, bh]; {input}"));
+            (got != expected).then(|| format!("{input}: {got}, expected {expected}"))
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Mathematica's messages; where it leaves the `Block` as it is, or goes
+/// on with a setting's default, RT-Math fails (RFC 0002, deviation 15).
+#[test]
+fn malformed_blocks_fail() {
+    let k = kernel(&[]);
+    value(&k, "lk = 3; SetAttributes[lk, Locked]");
+    for (input, expected) in [
+        ("Block[]", failure("Block", "argrx", "Block, 0, 2")),
+        ("Block[{x}]", failure("Block", "argr", "Block, 2")),
+        ("Block[{x}, 1, 2]", failure("Block", "argrx", "Block, 3, 2")),
+        ("Block[x, 1]", failure("Block", "lvlist", "x")),
+        ("Block[{1}, 2]", failure("Block", "lvsym", "{1}, 1")),
+        ("Block[{x, x}, 1]", failure("Block", "dup", "x, {x, x}")),
+        (
+            "Block[{1 = 2}, 1]",
+            failure("Block", "lvset", "{1 = 2}, 1 = 2, 1"),
+        ),
+        ("Block[{lk}, 1]", failure("Block", "lockv", "lk, {lk}")),
+        (
+            "Block[{lk = 4}, 1]",
+            failure("Block", "lockt", "lk, lk = 4, {lk = 4}"),
+        ),
+        // Before the values are evaluated.
+        (
+            "Block[{x = Sin[1, 2], lk}, 1]",
+            failure("Block", "lockv", "lk, {x = Sin[1, 2], lk}"),
+        ),
+        (
+            "Block[{$RecursionLimit = -1}, 1]",
+            failure("$RecursionLimit", "limset", "$RecursionLimit, -1, 20"),
+        ),
+    ] {
+        assert_eq!(value(&k, input), expected, "{input}");
+        assert_eq!(messages(&k, input).len(), 1, "{input}");
+    }
+    // A failure or a limit reached inside gives everything back.
+    assert_eq!(
+        value(
+            &k,
+            "{Block[{$RecursionLimit = 50, lk2 = 1}, 1]; $RecursionLimit, lk2}"
+        ),
+        "{1024, lk2}"
+    );
+    assert_eq!(
+        value(
+            &k,
+            "Block[{$RecursionLimit = 30, rx = 1}, rg[n_] := 1 + rg[n - 1]; rg[100]]"
+        ),
+        failure("$RecursionLimit", "reclim", "30")
+    );
+    assert_eq!(value(&k, "{$RecursionLimit, rx}"), "{1024, rx}");
+}
