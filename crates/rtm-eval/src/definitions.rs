@@ -164,9 +164,23 @@ impl Place {
 
 /// The definitions of a symbol. Each list is shared, so that the
 /// evaluator can try it while a rule's condition changes definitions.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Definitions {
     rules: [Rc<Rules>; Place::ALL.len()],
+}
+
+impl Default for Definitions {
+    /// No rules: the places share one empty list, copied when one gets a
+    /// rule ([`rules_mut`](Self::rules_mut)), so that a symbol with one
+    /// definition makes and frees one list, not six.
+    fn default() -> Definitions {
+        thread_local! {
+            static EMPTY: Rc<Rules> = Rc::default();
+        }
+        EMPTY.with(|empty| Definitions {
+            rules: std::array::from_fn(|_| Rc::clone(empty)),
+        })
+    }
 }
 
 impl Definitions {
@@ -193,11 +207,12 @@ impl Definitions {
     }
 
     /// Whether some of the rules are held elsewhere too
-    /// ([`Rules::shared`]).
+    /// ([`Rules::shared`]); the empty list every place starts with is not
+    /// a rule.
     pub(crate) fn shared(&self) -> bool {
         self.rules
             .iter()
-            .any(|r| Rc::strong_count(r) > 1 || r.shared())
+            .any(|r| !r.is_empty() && (Rc::strong_count(r) > 1 || r.shared()))
     }
 }
 

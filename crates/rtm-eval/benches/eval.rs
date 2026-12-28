@@ -6,8 +6,8 @@
 
 //! Benchmarks of `rtm-eval` (RFC 0007, "Performance"): the evaluation
 //! sequence on its own, then definitions, symbolic recursion, replacement
-//! and the matching functions, then pure functions, arithmetic and
-//! `Expand`.
+//! and the matching functions, then pure functions, scoping constructs,
+//! `Expand` and arithmetic.
 //!
 //! Each input goes through a [`Kernel`], as programs use it, so the times
 //! include the trip to the kernel's thread and back; `kernel::round_trip`
@@ -370,8 +370,7 @@ mod matching {
     }
 }
 
-/// `Expand`, the Phase 2 milestone (RFC 0007, "Performance"; Mathematica
-/// 15.0.1 on the same machine: 14 µs, 1.75 ms and 11.5 ms).
+/// Pure functions applied.
 mod functions {
     use super::*;
 
@@ -396,6 +395,50 @@ mod functions {
     }
 }
 
+/// Scoping constructs, one per call: values put in, temporary symbols
+/// made and collected, variables cleared and given back.
+mod scoping {
+    use super::*;
+
+    /// `{h[0], …, h[n − 1]}` with `h[x_] := scope[{y = x}, body]`.
+    fn calls(b: Bencher, n: usize, scope: &str, body: &str) {
+        let kernel = kernel(&format!("h[x_] := {scope}[{{y = x}}, {body}]"));
+        let h = sym("h");
+        b.with_inputs(|| call(system::List, n, |i| Expr::normal(h, [int(i)])))
+            .bench_refs(|e| evaluate(&kernel, e.clone()));
+    }
+
+    /// `With[{y = x}, g[y, y]]`: the value put in.
+    #[divan::bench(args = SIZES)]
+    fn with(b: Bencher, n: usize) {
+        calls(b, n, "With", "g[y, y]");
+    }
+
+    /// `Module[{y = x}, g[y, y]]`: a temporary symbol with a value, made
+    /// and put in, then collected after the statement.
+    #[divan::bench(args = SIZES)]
+    fn module(b: Bencher, n: usize) {
+        calls(b, n, "Module", "g[y, y]");
+    }
+
+    /// `Module[{y = x}, Hold[y]]`: the temporary symbols outlive the
+    /// statement, held by its value; each collection walks their
+    /// definitions, and frees those of the run before.
+    #[divan::bench(args = SIZES)]
+    fn module_kept(b: Bencher, n: usize) {
+        calls(b, n, "Module", "Hold[y]");
+    }
+
+    /// `Block[{y = x}, g[y, y]]`: `y` cleared, given a value, and given
+    /// back what it had.
+    #[divan::bench(args = SIZES)]
+    fn block(b: Bencher, n: usize) {
+        calls(b, n, "Block", "g[y, y]");
+    }
+}
+
+/// `Expand`, the Phase 2 milestone (RFC 0007, "Performance"; Mathematica
+/// 15.0.1 on the same machine: 14 µs, 1.75 ms and 11.5 ms).
 mod expand {
     use super::*;
 

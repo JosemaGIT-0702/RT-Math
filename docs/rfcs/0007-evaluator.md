@@ -1167,6 +1167,41 @@ building nodes without it would make `fib` 6% faster and `Sin` over a list
 terms rely on it; a hash computed when first needed would win less than
 that and needs an atomic in each node.
 
+**Scoping** *(measured 2026-12-28, the same way)*. Each input is a list
+of n calls `h[i]`, with `h[x_] := scope[{y = x}, body]`; the `Module`
+times include collecting its temporary symbols after the statement, and
+with `Hold[y]` as the body the symbols outlive it, held by its value.
+
+| Input (n = 10³ / 10⁵) | RT-Math | Mathematica |
+|---|---|---|
+| `With[{y = x}, g[y, y]]` | 0.41 ms / 40 ms | 0.85 ms / 43 ms |
+| `Module[{y = x}, g[y, y]]` | 1.45 ms / 267 ms | 1.70 ms / 98 ms |
+| `Module[{y = x}, Hold[y]]` | 2.04 ms / 428 ms | 1.35 ms / 100 ms |
+| `Block[{y = x}, g[y, y]]` | 0.73 ms / 72 ms | 0.56 ms / 45 ms |
+
+`Module` evaluates about as fast as Mathematica's (1.2 µs a call against
+its 1.0 µs, collection included); RT-Math's extra time is collection, 1.6
+µs a temporary symbol at 10⁵, against Mathematica's reference counts,
+which free a symbol as its last reference goes. A collection walks the
+definitions of every live temporary symbol, counts their nodes in a hash
+map (a fifth of its time), drops the definitions of the unreachable ones
+(two fifths) and releases their ids (a tenth); the walks reach memory not
+touched since the symbols were made, which costs more per symbol as n
+grows (1.4 µs a call at 10³, 2.7 µs at 10⁵). Two costs were fixed
+*(2026-12-28)*: a symbol's definitions made an empty list of rules for
+each of their six places, where they now share one until a place gets a
+rule (5–9% on `Module` and `Block`, and two allocations instead of seven
+for any symbol's first definition), and marking what is kept made a hash
+map for each kept symbol, where one walk now visits each node once (4%
+with the symbols kept). Two more were tried and left out: a check of each
+temporary symbol on its own, to free those referred to only by their own
+definitions without the global counts, does not apply when a value is
+shared with anything else, as each value in this benchmark is (an input's
+integer), and so saves nothing here; and releasing the ids under one lock
+of the symbol table would save little, the lock being a small part of a
+release. Collecting less often would trade memory for time; it waits for
+a program that needs it.
+
 ### Phase 2 steps
 
 Each step is designed, implemented and reviewed on its own, like the Phase 1

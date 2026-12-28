@@ -116,18 +116,24 @@ impl Symbols {
                 roots.push(id);
             }
         }
-        roots.extend(found_temporaries(outside));
-        // Through the definitions.
+        // From those, through the definitions: one walk, each node once.
         let mut kept = HashSet::new();
-        while let Some(t) = roots.pop() {
-            if !defined.contains(&t) || !kept.insert(t) {
-                continue;
+        let mut seen = HashSet::new();
+        let mut stack = outside;
+        loop {
+            while let Some(e) = stack.pop() {
+                if seen.insert(e.as_ptr()) {
+                    roots.extend(temporary(&e));
+                    push_parts(&e, &mut stack);
+                }
             }
-            let mut handles = Vec::new();
-            self.for_each_expr(t, &mut |e| handles.push(e.clone()));
-            roots.extend(found_temporaries(handles));
+            let Some(t) = roots.pop() else {
+                return kept;
+            };
+            if defined.contains(&t) && kept.insert(t) {
+                self.for_each_expr(t, &mut |e| stack.push(e.clone()));
+            }
         }
-        kept
     }
 }
 
@@ -139,26 +145,23 @@ fn found(mut handles: Vec<Expr>) -> HashMap<*const (), (Expr, usize)> {
     while let Some(e) = handles.pop() {
         let entry = found.entry(e.as_ptr()).or_insert_with(|| (e.clone(), 0));
         entry.1 += 1;
-        if entry.1 > 1 {
-            continue;
-        }
-        match e.kind() {
-            ExprKind::Normal { head, args } => {
-                handles.push(head.clone());
-                handles.extend(args.iter().cloned());
-            }
-            ExprKind::Association(a) => handles.extend(a.rules().iter().cloned()),
-            ExprKind::Symbol(_) | ExprKind::Number(_) | ExprKind::String(_) => {}
+        if entry.1 == 1 {
+            push_parts(&e, &mut handles);
         }
     }
     found
 }
 
-/// The temporary symbols under `handles`.
-fn found_temporaries(handles: Vec<Expr>) -> impl Iterator<Item = SymbolId> {
-    found(handles)
-        .into_values()
-        .filter_map(|(e, _)| temporary(&e))
+/// Pushes the parts of `e` onto `stack`.
+fn push_parts(e: &Expr, stack: &mut Vec<Expr>) {
+    match e.kind() {
+        ExprKind::Normal { head, args } => {
+            stack.push(head.clone());
+            stack.extend(args.iter().cloned());
+        }
+        ExprKind::Association(a) => stack.extend(a.rules().iter().cloned()),
+        ExprKind::Symbol(_) | ExprKind::Number(_) | ExprKind::String(_) => {}
+    }
 }
 
 /// The symbol `e` is, if it is a temporary one.
